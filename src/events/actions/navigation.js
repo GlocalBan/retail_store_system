@@ -17,6 +17,10 @@ function handleNavigationAction(a) {
       break;
     }
 
+    case 'open-profile':
+      profileModal();
+      break;
+
     case 'open-change-password':
       changePasswordModal();
       break;
@@ -67,6 +71,10 @@ function handleNavigationAction(a) {
     }
 
     case 'close-modal':
+      if (modalContext && modalContext.forced) {
+        notify('Bạn cần hoàn tất đổi mật khẩu bắt buộc hoặc chọn Đăng xuất.', true);
+        break;
+      }
       closeModal();
       break;
 

@@ -45,6 +45,8 @@ function loginScreen(initialError = '') {
     },
   ];
 
+  const demoMode = store?.data?.settings?.demoMode !== false;
+
   $('#root').innerHTML = `<main class="login">
     <section class="login-story">
       <div class="login-story-inner">
@@ -75,12 +77,14 @@ function loginScreen(initialError = '') {
         <h2>Đăng nhập hệ thống</h2>
         <p class="login-sub">Xác thực tài khoản qua máy chủ để truy cập đúng phạm vi vai trò được phân quyền.</p>
         <form id="login-form">
-          ${field('Tên đăng nhập (*)', 'username', 'admin', 'text', 'required autocomplete="username"')}
-          ${field('Mật khẩu (*)', 'password', '123456', 'password', 'required autocomplete="current-password"')}
+          ${field('Tên đăng nhập (*)', 'username', demoMode ? 'admin' : '', 'text', 'required autocomplete="username" placeholder="Nhập tên đăng nhập"')}
+          ${field('Mật khẩu (*)', 'password', demoMode ? '123456' : '', 'password', 'required autocomplete="current-password" placeholder="Nhập mật khẩu"')}
           <div id="login-error" class="error-text" role="alert">${e(errMsg)}</div>
           <button type="submit" class="btn primary wide login-submit">Đăng nhập ${icon('arrow')}</button>
         </form>
-        <div class="login-hint">
+        ${
+          demoMode
+            ? `<div class="login-hint">
           <div class="login-hint-head">
             <strong>Tài khoản trải nghiệm (5 vai trò)</strong>
             <span class="badge gray">Mật khẩu chung: <code>123456</code></span>
@@ -101,7 +105,9 @@ function loginScreen(initialError = '') {
               )
               .join('')}
           </div>
-        </div>
+        </div>`
+            : ''
+        }
         <div class="login-footer">© 2026 RetailFlow · Hệ thống Quản lý Cửa hàng Bán lẻ</div>
       </div>
     </section>
@@ -121,16 +127,37 @@ function loginScreen(initialError = '') {
   if (typeof hydrateIcons === 'function') hydrateIcons();
 }
 
-function changePasswordModal() {
+function changePasswordModal(forced = false) {
   if (!store.user) return;
-  modalContext = { type: 'change-password' };
+  modalContext = { type: 'change-password', forced: Boolean(forced) };
+  const notice = forced
+    ? `<div class="note yellow full"><strong>Yêu cầu bảo mật bắt buộc:</strong> Tài khoản của bạn cần đổi mật khẩu mới trước khi tiếp tục sử dụng các chức năng khác.</div>`
+    : '';
   const fields =
+    notice +
     field('Mật khẩu hiện tại (*)', 'currentPassword', '', 'password', 'required autocomplete="current-password"', true) +
     field('Mật khẩu mới (tối thiểu 6 ký tự) (*)', 'newPassword', '', 'password', 'required minlength="6" maxlength="100" autocomplete="new-password"', true) +
     field('Xác nhận mật khẩu mới (*)', 'confirmPassword', '', 'password', 'required minlength="6" maxlength="100" autocomplete="new-password"', true) +
     formError();
+  const cancelBtn = forced ? action('logout', 'Đăng xuất', 'logout') : action('close-modal', 'Hủy');
   showModal(
-    `Đổi mật khẩu · ${e(store.user.username)}`,
-    `<form id="change-password-form"><div class="modal-content form-grid">${fields}</div><div class="modal-footer">${action('close-modal', 'Hủy')}<button class="btn primary" type="submit">${icon('check')}Lưu mật khẩu mới</button></div></form>`,
+    forced ? `Bắt buộc đổi mật khẩu · ${e(store.user.username)}` : `Đổi mật khẩu · ${e(store.user.username)}`,
+    `<form id="change-password-form"><div class="modal-content form-grid">${fields}</div><div class="modal-footer">${cancelBtn}<button class="btn primary" type="submit">${icon('check')}Lưu mật khẩu mới</button></div></form>`,
+  );
+}
+
+function profileModal() {
+  if (!store.user) return;
+  const u = store.user;
+  modalContext = { type: 'profile' };
+  const fields =
+    `<div class="note full"><strong>Tài khoản:</strong> <code>${e(u.username)}</code> &nbsp;·&nbsp; <strong>Vai trò:</strong> ${badge(e(ROLE_SHORT[u.role] || u.role), 'blue')} <span class="sub">${e(ROLES[u.role] || u.role)}</span></div>` +
+    field('Họ và tên (*)', 'fullName', u.fullName || u.name || '', 'text', 'required minlength="2" maxlength="150"', true) +
+    field('Số điện thoại', 'phone', u.phone || '', 'tel', 'maxlength="18" placeholder="VD: 0901234567"') +
+    field('Email', 'email', u.email || '', 'email', 'maxlength="150" placeholder="ten@retailflow.vn"') +
+    formError();
+  showModal(
+    `Hồ sơ cá nhân · ${e(u.username)}`,
+    `<form id="profile-form"><div class="modal-content form-grid">${fields}</div><div class="modal-footer">${action('close-modal', 'Đóng')}<button class="btn primary" type="submit">${icon('check')}Cập nhật hồ sơ</button></div></form>`,
   );
 }

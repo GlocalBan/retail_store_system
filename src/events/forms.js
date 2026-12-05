@@ -35,7 +35,12 @@ document.addEventListener('submit', async (event) => {
           page = defaultPage;
           window.location.hash = `#/${defaultPage}`;
           shell();
-          notify(`Chào ${res.user.fullName}, đăng nhập thành công (${res.user.roleShortName}).`);
+          if (res.user.mustChangePassword && typeof changePasswordModal === 'function') {
+            changePasswordModal(true);
+            notify('Vui lòng đổi mật khẩu mặc định để kích hoạt phiên làm việc.', true);
+          } else {
+            notify(`Chào ${res.user.fullName}, đăng nhập thành công (${res.user.roleShortName}).`);
+          }
         } finally {
           setSubmitLoading(submitBtn, false);
         }
@@ -47,13 +52,36 @@ document.addEventListener('submit', async (event) => {
         }
         setSubmitLoading(submitBtn, true);
         try {
+          const wasForced = Boolean(modalContext?.forced);
           await api.changePassword({
             currentPassword: v.currentPassword,
             newPassword: v.newPassword,
             confirmPassword: v.confirmPassword,
           });
+          if (store.user) store.user.mustChangePassword = false;
+          modalContext.forced = false;
           closeModal();
+          if (wasForced) {
+            navigate(page);
+          }
           notify('Đổi mật khẩu thành công. Nhật ký kiểm toán đã ghi nhận.');
+        } finally {
+          setSubmitLoading(submitBtn, false);
+        }
+        break;
+      }
+      case 'profile-form': {
+        setSubmitLoading(submitBtn, true);
+        try {
+          const res = await api.updateProfile({
+            fullName: (v.fullName || '').trim(),
+            phone: (v.phone || '').trim(),
+            email: (v.email || '').trim(),
+          });
+          store.setAuthenticatedUser(res.user);
+          closeModal();
+          shell();
+          notify('Đã cập nhật hồ sơ cá nhân và ghi Nhật ký kiểm toán.');
         } finally {
           setSubmitLoading(submitBtn, false);
         }

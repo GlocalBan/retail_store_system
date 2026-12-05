@@ -7,10 +7,20 @@ const { CatalogService } = require('../bll/catalogService.js');
 const { WarehouseService } = require('../bll/warehouseService.js');
 const { SalesService } = require('../bll/salesService.js');
 const { ReportService } = require('../bll/reportService.js');
-const { ForbiddenException, NotFoundException } = require('../bll/errors.js');
-const { sendJson, sendError, readJsonBody, createAuthGuards } = require('../middleware/rbac.js');
+const { NghiepVuException, ForbiddenException, NotFoundException } = require('../bll/errors.js');
+const {
+  SECURITY_HEADERS,
+  sendJson,
+  sendError,
+  readJsonBody,
+  getClientIp,
+  createLoginRateLimiter,
+  createAuthGuards,
+} = require('../middleware/rbac.js');
 
-function createApiRouter(db) {
+const MAX_RESTORE_BODY_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function createApiRouter(db, options = {}) {
   const repos = createRepositories(db);
   const authService = new AuthService(db, repos);
   const staffService = new StaffService(db, repos);
@@ -20,6 +30,7 @@ function createApiRouter(db) {
   const salesService = new SalesService(db, repos, systemService);
   const reportService = new ReportService(db, repos, systemService);
   const { authenticate, authorize } = createAuthGuards(repos);
+  const loginRateLimiter = createLoginRateLimiter(options.rateLimit);
 
   return async function handleApiRequest(req, res, urlObj) {
     const pathname = urlObj.pathname;
@@ -39,12 +50,32 @@ function createApiRouter(db) {
       // ─── AUTH ROUTES ───────────────────────────────────────────────────────
       if (method === 'POST' && pathname === '/api/auth/login') {
         const body = await readJsonBody(req);
-        const result = authService.login(body.username, body.password);
-        return sendJson(res, 200, result);
+        const clientIp = getClientIp(req);
+        const rateStatus = loginRateLimiter.check(clientIp, body.username);
+        if (!rateStatus.allowed) {
+          const err = new NghiepVuException(
+            `Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau ${rateStatus.retryAfterSeconds} giây.`,
+            429,
+            'TOO_MANY_REQUESTS',
+            { retryAfterSeconds: rateStatus.retryAfterSeconds },
+          );
+          err.headers = { 'Retry-After': String(rateStatus.retryAfterSeconds) };
+          throw err;
+        }
+        try {
+          const result = authService.login(body.username, body.password);
+          loginRateLimiter.reset(clientIp, body.username);
+          return sendJson(res, 200, result);
+        } catch (loginErr) {
+          if (loginErr && loginErr.statusCode === 401) {
+            loginRateLimiter.recordFailure(clientIp, body.username);
+          }
+          throw loginErr;
+        }
       }
 
       if (method === 'GET' && pathname === '/api/auth/me') {
-        const auth = authenticate(req);
+        const auth = authenticate(req, { allowMustChangePassword: true });
         const user = authService.getProfile(auth.user.id);
         return sendJson(res, 200, {
           user,
@@ -52,14 +83,21 @@ function createApiRouter(db) {
         });
       }
 
-      if (method === 'POST' && pathname === '/api/auth/logout') {
+      if (method === 'PATCH' && pathname === '/api/auth/me') {
         const auth = authenticate(req);
+        const body = await readJsonBody(req);
+        const user = authService.updateOwnProfile(auth.user, body);
+        return sendJson(res, 200, { user });
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/logout') {
+        const auth = authenticate(req, { allowMustChangePassword: true });
         const result = authService.logout(auth.user, auth.tokenPayload);
         return sendJson(res, 200, result);
       }
 
       if (method === 'POST' && pathname === '/api/auth/change-password') {
-        const auth = authenticate(req);
+        const auth = authenticate(req, { allowMustChangePassword: true });
         const body = await readJsonBody(req);
         const result = authService.changePassword(auth.user, body);
         return sendJson(res, 200, result);
@@ -85,6 +123,23 @@ function createApiRouter(db) {
       }
 
       // ─── STAFF MANAGEMENT (Admin only — soft-delete via ACTIVE/LOCKED) ────
+      if (method === 'GET' && pathname === '/api/staff/export') {
+        authorize(req, 'STAFF_MANAGE');
+        const csv = staffService.exportStaffCsv({
+          search: urlObj.searchParams.get('search') || '',
+          role: urlObj.searchParams.get('role') || '',
+          status: urlObj.searchParams.get('status') || '',
+        });
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="RetailFlow-nhan-vien.csv"',
+          'Cache-Control': 'no-store',
+          ...SECURITY_HEADERS,
+        });
+        res.end(csv);
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/staff') {
         authorize(req, 'STAFF_MANAGE');
         const items = staffService.listStaff({
@@ -147,6 +202,13 @@ function createApiRouter(db) {
       if (method === 'GET' && pathname === '/api/system/backup') {
         const auth = authorize(req, 'THAM_SO_MANAGE');
         return sendJson(res, 200, systemService.exportBackupSnapshot(auth.user));
+      }
+
+      if (method === 'POST' && pathname === '/api/system/restore') {
+        const auth = authorize(req, 'THAM_SO_MANAGE');
+        const body = await readJsonBody(req, MAX_RESTORE_BODY_BYTES);
+        const result = systemService.restoreBackupSnapshot(auth.user, body);
+        return sendJson(res, 200, result);
       }
 
       // ─── IMMUTABLE AUDIT LOGS (Admin read-only; forbid delete/edit) ────────

@@ -70,10 +70,14 @@ function settingsView() {
           </div>
         </section>
         <section class="panel">
-          <div class="panel-head"><h2>Sao lưu CSDL SQLite</h2>${badge('Chỉ Admin', 'blue')}</div>
+          <div class="panel-head"><h2>Sao lưu &amp; Phục hồi CSDL SQLite</h2>${badge('Chỉ Admin', 'blue')}</div>
           <div class="panel-body stack">
-            <p class="sub">Xuất bản sao lưu toàn bộ bảng dữ liệu thực tế từ SQLite (Sản phẩm, Hóa đơn, Trả hàng, Nhập kho, Kiểm kê, THAM_SO, Audit Log) dưới định dạng JSON và tự động ghi Nhật ký kiểm toán.</p>
-            ${action('backup', 'Xuất bản sao lưu SQLite (JSON)', 'download', 'primary')}
+            <p class="sub">Xuất bản sao lưu toàn bộ 35 bảng nghiệp vụ SQLite dưới dạng JSON, hoặc phục hồi nguyên tử (ACID — tự kiểm tra toàn vẹn khóa ngoại và rollback 100% nếu tệp lỗi). Nhật ký kiểm toán và tài khoản Admin luôn được bảo toàn.</p>
+            <div class="row gap8 wrap">
+              ${action('backup', 'Xuất bản sao lưu (JSON)', 'download', 'primary')}
+              ${action('restore-backup-trigger', 'Phục hồi từ tệp sao lưu', 'upload', '')}
+            </div>
+            <input type="file" id="restore-backup-file" accept=".json,application/json" hidden />
           </div>
         </section>
       </div>

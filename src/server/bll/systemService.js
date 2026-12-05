@@ -1,8 +1,66 @@
 'use strict';
 const { withTransaction } = require('../dal/database.js');
-const { NotFoundException, assertRule } = require('./errors.js');
+const { NghiepVuException, NotFoundException, assertRule } = require('./errors.js');
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const SUPPORTED_BACKUP_VERSIONS = new Set(['retailflow-sqlite-v1', 'retailflow-sqlite-v2']);
+const REQUIRED_BACKUP_KEYS = ['thamSo', 'categories', 'units', 'products'];
+
+// Complete allowlist of operational tables (excludes auth/RBAC & append-only audit_logs).
+// Ordered in parent-first dependency order; deletions run in reverse order.
+const BACKUP_TABLES = [
+  { key: 'thamSo', table: 'tham_so', orderBy: 'ma_tham_so' },
+  { key: 'categories', table: 'categories', orderBy: 'code' },
+  { key: 'units', table: 'units', orderBy: 'code' },
+  { key: 'branches', table: 'branches', orderBy: 'id' },
+  { key: 'suppliers', table: 'suppliers', orderBy: 'id' },
+  { key: 'branchSuppliers', table: 'branch_suppliers', orderBy: 'branch_id, supplier_id' },
+  { key: 'customers', table: 'customers', orderBy: 'id' },
+  { key: 'products', table: 'products', orderBy: 'id' },
+  { key: 'productBatches', table: 'product_batches', orderBy: 'id' },
+  { key: 'batchWriteoffs', table: 'batch_writeoffs', orderBy: 'id' },
+  { key: 'batchWriteoffItems', table: 'batch_writeoff_items', orderBy: 'id' },
+  { key: 'promotions', table: 'promotions', orderBy: 'id' },
+  { key: 'promotionProducts', table: 'promotion_products', orderBy: 'promotion_id, product_id' },
+  { key: 'vouchers', table: 'vouchers', orderBy: 'id' },
+  { key: 'cashierShifts', table: 'cashier_shifts', orderBy: 'id' },
+  { key: 'purchases', table: 'purchases', orderBy: 'created_at DESC' },
+  { key: 'purchaseItems', table: 'purchase_items', orderBy: 'id' },
+  { key: 'purchaseNegotiations', table: 'purchase_negotiations', orderBy: 'id' },
+  { key: 'purchaseReceipts', table: 'purchase_receipts', orderBy: 'id' },
+  { key: 'purchaseReceiptItems', table: 'purchase_receipt_items', orderBy: 'id' },
+  { key: 'supplierPayables', table: 'supplier_payables', orderBy: 'id' },
+  { key: 'supplierCredits', table: 'supplier_credits', orderBy: 'id' },
+  { key: 'supplierPayments', table: 'supplier_payments', orderBy: 'id' },
+  { key: 'supplierReturns', table: 'supplier_returns', orderBy: 'id' },
+  { key: 'supplierReturnItems', table: 'supplier_return_items', orderBy: 'id' },
+  { key: 'orders', table: 'orders', orderBy: 'created_at DESC' },
+  { key: 'orderItems', table: 'order_items', orderBy: 'id' },
+  { key: 'orderItemBatches', table: 'order_item_batches', orderBy: 'id' },
+  { key: 'voucherRedemptions', table: 'voucher_redemptions', orderBy: 'id' },
+  { key: 'returns', table: 'returns', orderBy: 'created_at DESC' },
+  { key: 'returnItems', table: 'return_items', orderBy: 'id' },
+  { key: 'stockAudits', table: 'stock_audits', orderBy: 'created_at DESC' },
+  { key: 'stockAuditItems', table: 'stock_audit_items', orderBy: 'id' },
+  { key: 'stockAuditRounds', table: 'stock_audit_rounds', orderBy: 'id' },
+  { key: 'stockMovements', table: 'stock_movements', orderBy: 'created_at DESC' },
+];
+
+const BACKUP_KEY_SET = new Set(BACKUP_TABLES.map((t) => t.key));
+
+const RECREATE_STOCK_MOVEMENT_TRIGGERS_SQL = `
+CREATE TRIGGER IF NOT EXISTS trg_stock_movements_no_update
+BEFORE UPDATE ON stock_movements
+BEGIN
+  SELECT RAISE(ABORT, 'stock_movements (LichSuTonKho) là bảng bất biến (append-only), cấm UPDATE.');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_stock_movements_no_delete
+BEFORE DELETE ON stock_movements
+BEGIN
+  SELECT RAISE(ABORT, 'stock_movements (LichSuTonKho) là bảng bất biến (append-only), cấm DELETE.');
+END;
+`;
 
 function castThamSoValue(row) {
   if (row.kieu_du_lieu === 'NUMBER') {
@@ -42,6 +100,7 @@ class SystemService {
     for (const r of rows) {
       map[r.ma_tham_so] = castThamSoValue(r);
     }
+    const isProduction = String(process.env.NODE_ENV || 'development').trim().toLowerCase() === 'production';
     return {
       name: map.TenCuaHang || 'RetailFlow',
       address: map.DiaChiCuaHang || '',
@@ -54,6 +113,7 @@ class SystemService {
       bankAccount: map.SoTaiKhoanVietQR || '',
       bankOwner: map.ChuTaiKhoanVietQR || '',
       receiptNote: map.LoiNhanHoaDon || '',
+      demoMode: !isProduction,
     };
   }
 
@@ -149,34 +209,21 @@ class SystemService {
 
   exportBackupSnapshot(actor) {
     const exportedAt = new Date().toISOString();
+    const data = {};
+    const counts = {};
+    for (const def of BACKUP_TABLES) {
+      const rows = this.db.prepare(`SELECT * FROM "${def.table}" ORDER BY ${def.orderBy}`).all();
+      data[def.key] = rows;
+      counts[def.key] = rows.length;
+    }
     const snapshot = {
-      schemaVersion: 'retailflow-sqlite-v1',
+      schemaVersion: 'retailflow-sqlite-v2',
       exportedAt,
       exportedBy: actor.username,
       storeConfig: this.getPublicStoreConfig(),
-      counts: {},
-      data: {
-        thamSo: this.db.prepare('SELECT * FROM tham_so ORDER BY ma_tham_so').all(),
-        categories: this.db.prepare('SELECT * FROM categories ORDER BY code').all(),
-        units: this.db.prepare('SELECT * FROM units ORDER BY code').all(),
-        suppliers: this.db.prepare('SELECT * FROM suppliers ORDER BY id').all(),
-        products: this.db.prepare('SELECT * FROM products ORDER BY id').all(),
-        customers: this.db.prepare('SELECT * FROM customers ORDER BY id').all(),
-        promotions: this.db.prepare('SELECT * FROM promotions ORDER BY id').all(),
-        purchases: this.db.prepare('SELECT * FROM purchases ORDER BY created_at DESC').all(),
-        purchaseItems: this.db.prepare('SELECT * FROM purchase_items ORDER BY id').all(),
-        orders: this.db.prepare('SELECT * FROM orders ORDER BY created_at DESC').all(),
-        orderItems: this.db.prepare('SELECT * FROM order_items ORDER BY id').all(),
-        returns: this.db.prepare('SELECT * FROM returns ORDER BY created_at DESC').all(),
-        returnItems: this.db.prepare('SELECT * FROM return_items ORDER BY id').all(),
-        stockAudits: this.db.prepare('SELECT * FROM stock_audits ORDER BY created_at DESC').all(),
-        stockAuditItems: this.db.prepare('SELECT * FROM stock_audit_items ORDER BY id').all(),
-        stockMovements: this.db.prepare('SELECT * FROM stock_movements ORDER BY created_at DESC').all(),
-      },
+      counts,
+      data,
     };
-    for (const [k, rows] of Object.entries(snapshot.data)) {
-      snapshot.counts[k] = rows.length;
-    }
     this.repos.auditLogs.append({
       actor,
       action: 'SYSTEM_BACKUP',
@@ -186,6 +233,170 @@ class SystemService {
     });
     return snapshot;
   }
+
+  restoreBackupSnapshot(actor, snapshot) {
+    assertRule(
+      Boolean(snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)),
+      'Tệp sao lưu không đúng định dạng JSON đối tượng.',
+      400,
+      'INVALID_BACKUP_SCHEMA',
+    );
+    assertRule(
+      SUPPORTED_BACKUP_VERSIONS.has(String(snapshot.schemaVersion || '')),
+      `Phiên bản sao lưu "${snapshot.schemaVersion || ''}" không được hỗ trợ.`,
+      400,
+      'INVALID_BACKUP_VERSION',
+    );
+    const data = snapshot.data;
+    assertRule(
+      Boolean(data && typeof data === 'object' && !Array.isArray(data)),
+      'Thiếu mục dữ liệu (data) trong tệp sao lưu.',
+      400,
+      'INVALID_BACKUP_SCHEMA',
+    );
+
+    for (const key of Object.keys(data)) {
+      assertRule(
+        BACKUP_KEY_SET.has(key),
+        `Bản sao lưu chứa bảng không hợp lệ hoặc không được phép phục hồi: "${key}".`,
+        400,
+        'INVALID_BACKUP_TABLE',
+      );
+      assertRule(
+        Array.isArray(data[key]),
+        `Dữ liệu bảng "${key}" trong bản sao lưu phải là một danh sách (Array).`,
+        400,
+        'INVALID_BACKUP_SCHEMA',
+      );
+    }
+
+    for (const reqKey of REQUIRED_BACKUP_KEYS) {
+      assertRule(
+        Array.isArray(data[reqKey]) && data[reqKey].length > 0,
+        `Bản sao lưu thiếu dữ liệu cốt lõi bắt buộc ("${reqKey}").`,
+        400,
+        'INVALID_BACKUP_SCHEMA',
+      );
+    }
+
+    // Build column allowlist from live SQLite schema and validate all rows upfront
+    const tableColumns = new Map();
+    for (const def of BACKUP_TABLES) {
+      const cols = this.db.prepare(`PRAGMA table_info("${def.table}")`).all().map((c) => c.name);
+      tableColumns.set(def.key, new Set(cols));
+      const rows = data[def.key];
+      if (!rows) continue;
+      const colSet = tableColumns.get(def.key);
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        assertRule(
+          Boolean(row && typeof row === 'object' && !Array.isArray(row)),
+          `Dòng #${i + 1} của bảng "${def.key}" không hợp lệ.`,
+          400,
+          'INVALID_BACKUP_ROW',
+        );
+        const rowKeys = Object.keys(row);
+        assertRule(rowKeys.length > 0, `Dòng #${i + 1} của bảng "${def.key}" bị rỗng.`, 400, 'INVALID_BACKUP_ROW');
+        for (const col of rowKeys) {
+          assertRule(
+            colSet.has(col),
+            `Cột "${col}" không tồn tại trong bảng "${def.table}".`,
+            400,
+            'INVALID_BACKUP_COLUMN',
+          );
+        }
+      }
+    }
+
+    const restoredCounts = {};
+    let totalRows = 0;
+
+    // SQLite requires foreign_keys PRAGMA to be toggled outside a transaction;
+    // PRAGMA foreign_key_check inside the transaction enforces 100% integrity before COMMIT.
+    this.db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      withTransaction(this.db, () => {
+        this.db.exec('DROP TRIGGER IF EXISTS trg_stock_movements_no_update');
+        this.db.exec('DROP TRIGGER IF EXISTS trg_stock_movements_no_delete');
+
+        // Clear all operational tables in reverse dependency order
+        for (let i = BACKUP_TABLES.length - 1; i >= 0; i--) {
+          const def = BACKUP_TABLES[i];
+          this.db.prepare(`DELETE FROM "${def.table}"`).run();
+        }
+
+        // Insert restored rows using strictly allowlisted table/column identifiers and bound parameters
+        for (const def of BACKUP_TABLES) {
+          const rows = data[def.key] || [];
+          restoredCounts[def.key] = rows.length;
+          totalRows += rows.length;
+          if (rows.length === 0) continue;
+
+          const stmtCache = new Map();
+          for (const row of rows) {
+            const cols = Object.keys(row);
+            const sig = cols.join(',');
+            let stmt = stmtCache.get(sig);
+            if (!stmt) {
+              const colSql = cols.map((c) => `"${c}"`).join(', ');
+              const phSql = cols.map(() => '?').join(', ');
+              stmt = this.db.prepare(`INSERT INTO "${def.table}" (${colSql}) VALUES (${phSql})`);
+              stmtCache.set(sig, stmt);
+            }
+            const vals = cols.map((c) => {
+              const v = row[c];
+              return v === undefined ? null : v;
+            });
+            try {
+              stmt.run(...vals);
+            } catch (err) {
+              throw new NghiepVuException(
+                `Không thể phục hồi bảng "${def.table}": dữ liệu vi phạm ràng buộc CSDL (${err.message}).`,
+                400,
+                'INVALID_BACKUP_DATA',
+              );
+            }
+          }
+        }
+
+        // Recreate immutable triggers on stock_movements inside the same transaction
+        this.db.exec(RECREATE_STOCK_MOVEMENT_TRIGGERS_SQL);
+
+        // Verify 100% foreign-key referential integrity before committing
+        const fkViolations = this.db.prepare('PRAGMA foreign_key_check').all();
+        if (fkViolations.length > 0) {
+          throw new NghiepVuException(
+            `Bản sao lưu vi phạm ${fkViolations.length} ràng buộc toàn vẹn khóa ngoại (ví dụ bảng "${fkViolations[0].table}"). Đã hủy phục hồi và giữ nguyên dữ liệu cũ.`,
+            400,
+            'INVALID_BACKUP_FK',
+            { count: fkViolations.length, sample: fkViolations.slice(0, 5) },
+          );
+        }
+
+        this.repos.auditLogs.append({
+          actor,
+          action: 'SYSTEM_RESTORE',
+          entityType: 'Database',
+          entityId: 'retailflow.db',
+          detail: `Phục hồi bản sao lưu SQLite JSON (${restoredCounts.products || 0} sản phẩm, ${restoredCounts.orders || 0} hóa đơn, tổng ${totalRows} bản ghi).`,
+          after: {
+            schemaVersion: snapshot.schemaVersion,
+            exportedAt: snapshot.exportedAt || null,
+            counts: restoredCounts,
+          },
+        });
+      });
+    } finally {
+      this.db.exec('PRAGMA foreign_keys = ON');
+    }
+
+    return {
+      restoredAt: new Date().toISOString(),
+      totalRows,
+      counts: restoredCounts,
+      storeConfig: this.getPublicStoreConfig(),
+    };
+  }
 }
 
-module.exports = { SystemService };
+module.exports = { SystemService, BACKUP_TABLES };

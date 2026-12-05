@@ -294,6 +294,7 @@ function syncStoreSettingsFromServer(storeConfig) {
     bankAccount: storeConfig.bankAccount || store.data.settings.bankAccount,
     bankOwner: storeConfig.bankOwner || store.data.settings.bankOwner,
     receiptNote: storeConfig.receiptNote ?? store.data.settings.receiptNote,
+    demoMode: storeConfig.demoMode !== undefined ? Boolean(storeConfig.demoMode) : store.data.settings.demoMode,
   });
 }
 
@@ -339,6 +340,11 @@ async function apiRequest(method, url, body = null, options = {}) {
       if (typeof loginScreen === 'function') {
         loginScreen(message);
       }
+    } else if (res.status === 403 && err.code === 'MUST_CHANGE_PASSWORD') {
+      if (store.user) store.user.mustChangePassword = true;
+      if (typeof changePasswordModal === 'function') {
+        changePasswordModal(true);
+      }
     }
     throw err;
   }
@@ -351,6 +357,7 @@ const api = {
   login: (username, password) =>
     apiRequest('POST', '/api/auth/login', { username, password }, { skipAuthRedirect: true }),
   me: () => apiRequest('GET', '/api/auth/me', null, { skipAuthRedirect: true }),
+  updateProfile: (data) => apiRequest('PATCH', '/api/auth/me', data),
   logout: () => apiRequest('POST', '/api/auth/logout', {}, { skipAuthRedirect: true }),
   changePassword: (data) => apiRequest('POST', '/api/auth/change-password', data),
   listRoles: () => apiRequest('GET', '/api/roles'),
@@ -362,6 +369,7 @@ const api = {
   listThamSo: () => apiRequest('GET', '/api/tham-so'),
   updateThamSo: (items) => apiRequest('PUT', '/api/tham-so', { items }),
   exportBackup: () => apiRequest('GET', '/api/system/backup'),
+  restoreBackup: (snapshot) => apiRequest('POST', '/api/system/restore', snapshot),
   queryAuditLogs: (params = {}) => apiRequest('GET', `/api/audit-logs${buildQuery(params)}`),
 
   // M2 Catalog & Stock Ledger

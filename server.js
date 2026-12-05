@@ -20,9 +20,15 @@ const MIME_TYPES = {
   '.woff': 'font/woff',
 };
 
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+};
+
 function createServer(options = {}) {
   const db = options.db || openDatabase(options.dbPath);
-  const handleApi = createApiRouter(db);
+  const handleApi = createApiRouter(db, options);
 
   const server = http.createServer((req, res) => {
     let urlObj;
@@ -30,7 +36,7 @@ function createServer(options = {}) {
       urlObj = new URL(req.url, 'http://localhost');
       urlObj.pathname = decodeURIComponent(urlObj.pathname);
     } catch {
-      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
       res.end('Bad request');
       return;
     }
@@ -50,21 +56,21 @@ function createServer(options = {}) {
       blockedPrefixes.some((p) => relativeTarget === p || relativeTarget.startsWith(p + path.sep)) ||
       !MIME_TYPES[path.extname(target)]
     ) {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
       res.end('Not found');
       return;
     }
 
     fs.readFile(target, (err, data) => {
       if (err) {
-        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
         res.end('Not found');
         return;
       }
       res.writeHead(200, {
         'Content-Type': MIME_TYPES[path.extname(target)],
         'Cache-Control': 'no-store',
-        'X-Content-Type-Options': 'nosniff',
+        ...SECURITY_HEADERS,
       });
       res.end(data);
     });

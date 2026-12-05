@@ -3,6 +3,12 @@
   try {
     const token = getAuthToken();
     if (!token) {
+      try {
+        const cfg = await api.getStoreConfig();
+        syncStoreSettingsFromServer(cfg.storeConfig);
+      } catch {
+        // fallback to default local config
+      }
       loginScreen();
       return;
     }
@@ -24,6 +30,9 @@
       window.location.hash = `#/${defaultPage}`;
     }
     shell();
+    if (res.user?.mustChangePassword && typeof changePasswordModal === 'function') {
+      changePasswordModal(true);
+    }
   } catch (error) {
     setAuthToken('');
     store.setAuthenticatedUser(null);

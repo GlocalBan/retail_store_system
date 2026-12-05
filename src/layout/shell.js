@@ -62,6 +62,7 @@ function shell() {
           <small>${e(ROLES[u.role] || u.role)}</small>
         </div>
         <div class="sidebar-user-actions">
+          ${ib('open-profile', 'user', 'Hồ sơ cá nhân')}
           ${ib('open-change-password', 'key', 'Đổi mật khẩu')}
           ${ib('logout', 'logout', 'Đăng xuất')}
         </div>
@@ -83,6 +84,7 @@ function shell() {
       <div class="topbar-right">
         <span class="badge green"><i class="dot"></i>${e(roleShort)}</span>
         ${ib('notifications', 'bell', 'Thông báo cửa hàng')}
+        ${ib('open-profile', 'user', 'Hồ sơ cá nhân')}
         ${ib('open-change-password', 'key', 'Đổi mật khẩu')}
         <div class="topbar-user">
           <div class="avatar">${e(u.username.slice(0, 2).toUpperCase())}</div>

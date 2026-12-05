@@ -12,6 +12,36 @@ function handleSettingsAction(a) {
       loadStaffData(true);
       break;
 
+    case 'staff-export-csv': {
+      store.requirePermission('STAFF_MANAGE');
+      const allStaff = apiState.staff || [];
+      const searchQuery = filters.staffSearch || '';
+      const roleFilter = filters.staffRole || '';
+      const statusFilter = filters.staffStatus || '';
+      const filtered = allStaff.filter((u) => {
+        const okSearch = match(`${u.id} ${u.fullName || u.name} ${u.username} ${u.phone || ''} ${u.email || ''}`, searchQuery);
+        const okRole = !roleFilter || u.role === roleFilter;
+        const okStatus = !statusFilter || u.status === statusFilter;
+        return okSearch && okRole && okStatus;
+      });
+      const rows = [
+        ['Mã NV', 'Họ và tên', 'Tên đăng nhập', 'Vai trò', 'Trạng thái', 'Điện thoại', 'Email', 'Đăng nhập gần nhất'],
+        ...filtered.map((u) => [
+          u.id,
+          u.fullName || u.name || '',
+          u.username,
+          u.roleDisplayName || ROLES[u.role] || u.role,
+          u.status === 'ACTIVE' ? 'Đang hoạt động' : 'Bị khóa',
+          u.phone || '',
+          u.email || '',
+          u.lastLoginAt ? date(u.lastLoginAt) : 'Chưa đăng nhập',
+        ]),
+      ];
+      exportCSV(rows, `RetailFlow-nhan-vien-${dayKey(new Date())}.csv`);
+      notify(`Đã xuất ${filtered.length} tài khoản nhân viên ra tệp CSV (UTF-8 BOM).`);
+      break;
+    }
+
     case 'staff-toggle-status': {
       store.requirePermission('STAFF_MANAGE');
       const targetStatus = a.status === 'ACTIVE' ? 'ACTIVE' : 'LOCKED';
@@ -79,6 +109,44 @@ function handleSettingsAction(a) {
           notify('Đã xuất bản sao lưu CSDL SQLite (JSON) và ghi Nhật ký kiểm toán.');
         })
         .catch((err) => notify(err?.message || 'Không thể xuất sao lưu hệ thống.', true));
+      break;
+    }
+
+    case 'restore-backup-trigger': {
+      store.requirePermission('THAM_SO_MANAGE');
+      const fileInput = $('#restore-backup-file');
+      if (!fileInput) break;
+      fileInput.value = '';
+      fileInput.onchange = async () => {
+        const file = fileInput.files?.[0];
+        if (!file) return;
+        try {
+          const text = await file.text();
+          const snapshot = JSON.parse(text);
+          if (!snapshot || typeof snapshot !== 'object' || !snapshot.data || typeof snapshot.data !== 'object') {
+            throw new Error('Tệp JSON không đúng cấu trúc bản sao lưu RetailFlow.');
+          }
+          const prodCount = Array.isArray(snapshot.data.products) ? snapshot.data.products.length : 0;
+          const orderCount = Array.isArray(snapshot.data.orders) ? snapshot.data.orders.length : 0;
+          const purchaseCount = Array.isArray(snapshot.data.purchases) ? snapshot.data.purchases.length : 0;
+          const exportedLabel = snapshot.exportedAt ? date(snapshot.exportedAt) : 'Không rõ thời gian';
+          confirmation(
+            'Xác nhận phục hồi dữ liệu từ bản sao lưu?',
+            `Tệp <strong>${e(file.name)}</strong> (xuất lúc ${e(exportedLabel)}) gồm <strong>${number(prodCount)} sản phẩm</strong>, <strong>${number(orderCount)} hóa đơn</strong> và <strong>${number(purchaseCount)} phiếu nhập</strong>.<br><br>Toàn bộ dữ liệu nghiệp vụ hiện tại sẽ được thay thế nguyên tử trong một giao dịch SQLite (tự động hủy bỏ nếu phát hiện sai lệch khóa ngoại). Nhật ký kiểm toán và tài khoản hiện tại được giữ nguyên.`,
+            async () => {
+              const result = await api.restoreBackup(snapshot);
+              resetApiCaches();
+              syncStoreSettingsFromServer(result.storeConfig);
+              await loadThamSoData(true);
+              render();
+              notify(`Phục hồi thành công ${number(result.totalRows || 0)} bản ghi và đã ghi Nhật ký kiểm toán.`);
+            },
+          );
+        } catch (err) {
+          notify(err?.message || 'Không thể đọc tệp sao lưu JSON.', true);
+        }
+      };
+      fileInput.click();
       break;
     }
 

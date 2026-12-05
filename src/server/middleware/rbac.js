@@ -3,13 +3,18 @@ const { verifyToken } = require('../bll/security.js');
 const { NghiepVuException, UnauthorizedException, ForbiddenException } = require('../bll/errors.js');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+};
 
 function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff',
+    ...SECURITY_HEADERS,
     ...extraHeaders,
   });
   res.end(body);
@@ -17,13 +22,18 @@ function sendJson(res, statusCode, payload, extraHeaders = {}) {
 
 function sendError(res, err) {
   if (err instanceof NghiepVuException) {
-    return sendJson(res, err.statusCode, {
-      error: {
-        code: err.code,
-        message: err.message,
-        details: err.details || undefined,
+    return sendJson(
+      res,
+      err.statusCode,
+      {
+        error: {
+          code: err.code,
+          message: err.message,
+          details: err.details || undefined,
+        },
       },
-    });
+      err.headers || {},
+    );
   }
   console.error('[RetailFlow API Error]', err);
   return sendJson(res, 500, {
@@ -34,13 +44,13 @@ function sendError(res, err) {
   });
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     let total = 0;
     const chunks = [];
     req.on('data', (chunk) => {
       total += chunk.length;
-      if (total > MAX_BODY_BYTES) {
+      if (total > maxBytes) {
         reject(new NghiepVuException('Dữ liệu gửi lên vượt quá giới hạn cho phép.', 413, 'PAYLOAD_TOO_LARGE'));
         req.destroy();
         return;
@@ -62,6 +72,85 @@ function readJsonBody(req) {
   });
 }
 
+function getClientIp(req) {
+  return String(req?.socket?.remoteAddress || 'unknown').trim() || 'unknown';
+}
+
+function createLoginRateLimiter(options = {}) {
+  const maxFailedAttempts = Math.max(1, Number(options.maxFailedAttempts ?? 5));
+  const ipMaxFailedAttempts = Math.max(maxFailedAttempts, Number(options.ipMaxFailedAttempts ?? maxFailedAttempts * 5));
+  const windowMs = Math.max(1000, Number(options.windowMs ?? 15 * 60 * 1000));
+  const lockMs = Math.max(1000, Number(options.lockMs ?? 5 * 60 * 1000));
+  const maxKeys = Math.max(100, Number(options.maxKeys ?? 5000));
+
+  const userBuckets = new Map();
+  const ipBuckets = new Map();
+
+  function pruneMap(map, now) {
+    if (map.size <= maxKeys) return;
+    for (const [k, entry] of map.entries()) {
+      const activeTimestamps = entry.timestamps.filter((t) => now - t < windowMs);
+      if (activeTimestamps.length === 0 && (!entry.lockedUntil || entry.lockedUntil <= now)) {
+        map.delete(k);
+      }
+    }
+    while (map.size > maxKeys) {
+      const oldestKey = map.keys().next().value;
+      if (oldestKey === undefined) break;
+      map.delete(oldestKey);
+    }
+  }
+
+  function makeUserKey(ip, username) {
+    const cleanUser = String(username || '').trim().toLowerCase();
+    return `${ip}::${cleanUser || '_empty_'}`;
+  }
+
+  function checkBucket(map, key, now) {
+    const entry = map.get(key);
+    if (!entry) return { allowed: true, retryAfterSeconds: 0 };
+    if (entry.lockedUntil && entry.lockedUntil > now) {
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(1, Math.ceil((entry.lockedUntil - now) / 1000)),
+      };
+    }
+    entry.timestamps = entry.timestamps.filter((t) => now - t < windowMs);
+    if (entry.timestamps.length === 0) {
+      map.delete(key);
+    }
+    return { allowed: true, retryAfterSeconds: 0 };
+  }
+
+  function bumpBucket(map, key, limit, now) {
+    pruneMap(map, now);
+    const entry = map.get(key) || { timestamps: [], lockedUntil: 0 };
+    entry.timestamps = entry.timestamps.filter((t) => now - t < windowMs);
+    entry.timestamps.push(now);
+    if (entry.timestamps.length >= limit) {
+      entry.lockedUntil = now + lockMs;
+    }
+    map.set(key, entry);
+  }
+
+  return {
+    check(ip, username) {
+      const now = Date.now();
+      const userCheck = checkBucket(userBuckets, makeUserKey(ip, username), now);
+      if (!userCheck.allowed) return userCheck;
+      return checkBucket(ipBuckets, `ip::${ip}`, now);
+    },
+    recordFailure(ip, username) {
+      const now = Date.now();
+      bumpBucket(userBuckets, makeUserKey(ip, username), maxFailedAttempts, now);
+      bumpBucket(ipBuckets, `ip::${ip}`, ipMaxFailedAttempts, now);
+    },
+    reset(ip, username) {
+      userBuckets.delete(makeUserKey(ip, username));
+    },
+  };
+}
+
 function extractToken(req) {
   const authHeader = req.headers.authorization || req.headers.Authorization || '';
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
@@ -76,7 +165,7 @@ function extractToken(req) {
 }
 
 function createAuthGuards(repos) {
-  function authenticate(req) {
+  function authenticate(req, options = {}) {
     const token = extractToken(req);
     if (!token) {
       throw new UnauthorizedException('Vui lòng đăng nhập để truy cập chức năng này.');
@@ -94,6 +183,13 @@ function createAuthGuards(repos) {
     }
     if (user.status !== 'ACTIVE') {
       throw new UnauthorizedException('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên.');
+    }
+    if (user.must_change_password && !options.allowMustChangePassword) {
+      throw new NghiepVuException(
+        'Tài khoản yêu cầu đổi mật khẩu trước khi tiếp tục sử dụng hệ thống.',
+        403,
+        'MUST_CHANGE_PASSWORD',
+      );
     }
     const permissions = repos.roles.getPermissionsForRole(user.role_code);
     return {
@@ -117,9 +213,12 @@ function createAuthGuards(repos) {
 }
 
 module.exports = {
+  SECURITY_HEADERS,
   sendJson,
   sendError,
   readJsonBody,
+  getClientIp,
+  createLoginRateLimiter,
   extractToken,
   createAuthGuards,
 };

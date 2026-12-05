@@ -31,25 +31,48 @@ async function main() {
   }
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
-  const browserPath =
-    process.env.EDGE_PATH || 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+  const detectBrowserPath = () => {
+    const candidates = [
+      process.env.EDGE_PATH,
+      process.env.CHROME_PATH,
+      process.env.CHROMIUM_PATH,
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/usr/bin/google-chrome',
+      '/usr/bin/microsoft-edge',
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return '';
+  };
+
+  const browserPath = detectBrowserPath();
+  if (!browserPath) {
+    throw new Error(
+      'No Chromium/Edge/Chrome binary found. Install Chromium/Edge or set EDGE_PATH / CHROME_PATH environment variable.',
+    );
+  }
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'retailflow-browser-'));
   const output = path.join(__dirname, '..', 'preview');
   fs.mkdirSync(output, { recursive: true });
-  const child = spawn(
-    browserPath,
-    [
-      '--headless=new',
-      '--disable-gpu',
-      '--no-first-run',
-      '--no-default-browser-check',
-      '--remote-debugging-port=0',
-      `--user-data-dir=${profile}`,
-      '--window-size=1440,1000',
-      'about:blank',
-    ],
-    { windowsHide: true, stdio: 'ignore' },
-  );
+  const browserArgs = [
+    '--headless=new',
+    '--disable-gpu',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--remote-debugging-port=0',
+    `--user-data-dir=${profile}`,
+    '--window-size=1440,1000',
+    ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
+    'about:blank',
+  ];
+  const child = spawn(browserPath, browserArgs, { windowsHide: true, stdio: 'ignore' });
   let ws;
   const errors = [];
   let sequence = 0;
@@ -58,7 +81,7 @@ async function main() {
   try {
     const active = path.join(profile, 'DevToolsActivePort');
     for (let n = 0; n < 100 && !fs.existsSync(active); n++) await delay(100);
-    if (!fs.existsSync(active)) throw new Error('Edge did not start. ' + errors.join('; '));
+    if (!fs.existsSync(active)) throw new Error('Browser did not start. ' + errors.join('; '));
     const debugPort = fs.readFileSync(active, 'utf8').split('\n')[0];
     const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
     ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);

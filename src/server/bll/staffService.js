@@ -8,6 +8,18 @@ const USERNAME_REGEX = /^[a-zA-Z0-9_.-]{3,40}$/;
 const PHONE_REGEX = /^$|^\+?[\d\s().-]{8,18}$/;
 const EMAIL_REGEX = /^$|^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+function escapeCsvCell(value) {
+  let s = String(value ?? '');
+  if (/^[=+@\-\t\r]/.test(s)) {
+    s = "'" + s;
+  }
+  return '"' + s.replace(/"/g, '""') + '"';
+}
+
+function formatCsv(rows) {
+  return '\uFEFF' + rows.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
+}
+
 class StaffService {
   constructor(db, repos) {
     this.db = db;
@@ -17,6 +29,25 @@ class StaffService {
   listStaff(filters = {}) {
     const rows = this.repos.users.list(filters);
     return rows.map((row) => sanitizeUser(row));
+  }
+
+  exportStaffCsv(filters = {}) {
+    const staff = this.listStaff(filters);
+    const rows = [
+      ['Mã NV', 'Họ và tên', 'Tên đăng nhập', 'Vai trò', 'Trạng thái', 'Điện thoại', 'Email', 'Đăng nhập gần nhất', 'Ngày tạo'],
+      ...staff.map((u) => [
+        u.id,
+        u.fullName,
+        u.username,
+        u.roleDisplayName || u.role,
+        u.status === 'ACTIVE' ? 'Đang hoạt động' : 'Bị khóa',
+        u.phone || '',
+        u.email || '',
+        u.lastLoginAt || '',
+        u.createdAt || '',
+      ]),
+    ];
+    return formatCsv(rows);
   }
 
   listRoles() {
@@ -31,6 +62,7 @@ class StaffService {
     const phone = String(input.phone || '').trim();
     const email = String(input.email || '').trim();
     const status = input.status === 'LOCKED' || input.active === false ? 'LOCKED' : 'ACTIVE';
+    const mustChangePassword = Boolean(input.mustChangePassword || input.must_change_password);
 
     assertRule(fullName.length >= 2 && fullName.length <= 150, 'Họ và tên nhân viên phải từ 2 đến 150 ký tự.', 400);
     assertRule(
@@ -65,6 +97,7 @@ class StaffService {
         role_code: roleCode,
         supplier_id: roleCode === 'SUPPLIER' ? supplierId : null,
         status,
+        must_change_password: mustChangePassword ? 1 : 0,
       });
       this.repos.auditLogs.append({
         actor,
@@ -132,6 +165,11 @@ class StaffService {
       status: nextStatus,
     };
 
+    if (input.mustChangePassword !== undefined || input.must_change_password !== undefined) {
+      const rawFlag = input.mustChangePassword !== undefined ? input.mustChangePassword : input.must_change_password;
+      updateFields.must_change_password = rawFlag ? 1 : 0;
+    }
+
     const newPassword = typeof input.password === 'string' ? input.password : '';
     if (newPassword.length > 0) {
       assertRule(newPassword.length >= 6 && newPassword.length <= 100, 'Mật khẩu mới phải từ 6 đến 100 ký tự.', 400);
@@ -167,4 +205,4 @@ class StaffService {
   }
 }
 
-module.exports = { StaffService };
+module.exports = { StaffService, escapeCsvCell, formatCsv };

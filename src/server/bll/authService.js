@@ -1,7 +1,25 @@
 'use strict';
 const { withTransaction } = require('../dal/database.js');
 const { hashPassword, verifyPassword, signToken } = require('./security.js');
-const { NghiepVuException, UnauthorizedException, assertRule } = require('./errors.js');
+const { NghiepVuException, UnauthorizedException, ForbiddenException, assertRule } = require('./errors.js');
+
+const PROFILE_PHONE_REGEX = /^$|^\+?[\d\s().-]{8,18}$/;
+const PROFILE_EMAIL_REGEX = /^$|^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const FORBIDDEN_PROFILE_FIELDS = new Set([
+  'id',
+  'username',
+  'role',
+  'role_code',
+  'status',
+  'active',
+  'supplierId',
+  'supplier_id',
+  'password',
+  'password_hash',
+  'mustChangePassword',
+  'must_change_password',
+  'permissions',
+]);
 
 function sanitizeUser(userRow, permissions = []) {
   if (!userRow) return null;
@@ -81,6 +99,52 @@ class AuthService {
     }
     const permissions = this.repos.roles.getPermissionsForRole(user.role_code);
     return sanitizeUser(user, permissions);
+  }
+
+  updateOwnProfile(actor, input = {}) {
+    assertRule(input && typeof input === 'object' && !Array.isArray(input), 'Dữ liệu hồ sơ không hợp lệ.', 400);
+    for (const key of Object.keys(input)) {
+      if (FORBIDDEN_PROFILE_FIELDS.has(key)) {
+        throw new ForbiddenException(
+          `Không được phép tự thay đổi trường "${key}" qua chức năng cập nhật hồ sơ cá nhân.`,
+        );
+      }
+    }
+
+    const existing = this.repos.users.findById(actor.id);
+    if (!existing || existing.status !== 'ACTIVE') {
+      throw new UnauthorizedException('Tài khoản không tồn tại hoặc đã bị khóa.');
+    }
+
+    const rawName = input.fullName !== undefined ? input.fullName : input.name !== undefined ? input.name : existing.full_name;
+    const fullName = String(rawName ?? '').trim();
+    const phone = input.phone !== undefined ? String(input.phone ?? '').trim() : existing.phone || '';
+    const email = input.email !== undefined ? String(input.email ?? '').trim() : existing.email || '';
+
+    assertRule(fullName.length >= 2 && fullName.length <= 150, 'Họ và tên phải từ 2 đến 150 ký tự.', 400);
+    assertRule(PROFILE_PHONE_REGEX.test(phone), 'Số điện thoại không đúng định dạng hợp lệ.', 400);
+    assertRule(PROFILE_EMAIL_REGEX.test(email), 'Email không đúng định dạng hợp lệ.', 400);
+
+    const updated = withTransaction(this.db, () => {
+      const rec = this.repos.users.update(existing.id, {
+        full_name: fullName,
+        email,
+        phone,
+      });
+      this.repos.auditLogs.append({
+        actor: rec,
+        action: 'AUTH_UPDATE_PROFILE',
+        entityType: 'User',
+        entityId: rec.id,
+        detail: `Nhân viên ${rec.full_name} (${rec.username}) cập nhật hồ sơ cá nhân.`,
+        before: { fullName: existing.full_name, email: existing.email || '', phone: existing.phone || '' },
+        after: { fullName: rec.full_name, email: rec.email || '', phone: rec.phone || '' },
+      });
+      return rec;
+    });
+
+    const permissions = this.repos.roles.getPermissionsForRole(updated.role_code);
+    return sanitizeUser(updated, permissions);
   }
 
   changePassword(actor, { currentPassword, newPassword, confirmPassword }) {
