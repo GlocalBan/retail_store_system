@@ -7,9 +7,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-    env:
-      REPO_USER: GlocalBan
-      REPO_NAME: cuahangbanle
     steps:
       - uses: actions/checkout@v4
         with:
@@ -18,7 +15,7 @@ jobs:
         run: |
           git config user.name "GlocalBan"
           git config user.email "actions@github.com"
-          git remote add upstream "https://github.com{REPO_USER}/${REPO_NAME}.git"
+          git remote add upstream https://github.com
           git fetch upstream
           git merge upstream/main --allow-unrelated-histories -X theirs
           git push
