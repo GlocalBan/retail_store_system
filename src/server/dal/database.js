@@ -62,7 +62,7 @@ const PERMISSION_DEFINITIONS = [
   { code: 'THAM_SO_MANAGE', module: 'Quản trị Hệ thống', description: 'Cấu hình bảng THAM_SO hệ thống' },
   { code: 'AUDIT_LOG_VIEW', module: 'Quản trị Hệ thống', description: 'Xem nhật ký kiểm toán bất biến (Audit Log)' },
   { code: 'BACKUP_MANAGE', module: 'Quản trị Hệ thống', description: 'Sao lưu và phục hồi dữ liệu hệ thống' },
-  { code: 'BATCH_MANAGE', module: 'Quản lý Kho', description: 'Quản lý lô hàng, hàng cận date và duyệt hủy hàng hết hạn/hư hỏng' },
+  { code: 'BATCH_MANAGE', module: 'Quản lý Kho', description: 'Quản lý lô hàng, hàng cận date và lập phiếu đề nghị hủy hàng hết hạn/hư hỏng' },
   { code: 'VOUCHER_MANAGE', module: 'Khuyến mãi & Đối tác', description: 'Tạo, phát hành hàng loạt và quản lý mã Voucher giảm giá' },
   { code: 'SHIFT_MANAGE', module: 'Bán hàng (POS)', description: 'Mở ca, chốt ca và đối soát tiền mặt quầy thu ngân' },
   { code: 'PAYABLE_MANAGE', module: 'Quản lý Kho', description: 'Quản lý công nợ nhà cung cấp, thanh toán và trả hàng NCC' },
@@ -988,6 +988,9 @@ function runSafeMigrations(db) {
   ensureColumn('returns', 'refund_shift_id', 'TEXT');
   ensureColumn('supplier_payables', 'credit_amount', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('suppliers', 'payment_terms_days', 'INTEGER NOT NULL DEFAULT 30');
+  ensureColumn('users', 'token_version', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('stock_audit_items', 'applied_delta', 'INTEGER');
+  ensureColumn('stock_audit_items', 'unit_cost_snapshot', 'INTEGER');
   db.exec('CREATE INDEX IF NOT EXISTS idx_returns_refund_shift ON returns(refund_shift_id)');
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency_key ON orders(idempotency_key) WHERE idempotency_key IS NOT NULL',

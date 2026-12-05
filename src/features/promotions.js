@@ -233,8 +233,8 @@ function promotionModal(promoId = '') {
     notify('Bạn không có quyền quản lý chương trình khuyến mãi (PROMOTION_MANAGE).', true);
     return;
   }
-  const today = new Date().toISOString().slice(0, 10);
-  const nextMonth = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const today = todayVnYmd();
+  const nextMonth = addVnDaysYmd(30);
   const v = (promoId && (apiState.promotions || []).find((x) => x.id === promoId)) || {
     code: '',
     name: '',
@@ -364,8 +364,8 @@ function voucherModal(voucherId = '') {
     notify('Bạn không có quyền quản lý Voucher (VOUCHER_MANAGE).', true);
     return;
   }
-  const today = new Date().toISOString().slice(0, 10);
-  const nextMonth = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const today = todayVnYmd();
+  const nextMonth = addVnDaysYmd(30);
   const v = (voucherId && (apiState.vouchers || []).find((x) => x.id === voucherId)) || {
     code: '',
     name: '',
@@ -431,8 +431,8 @@ function voucherBulkModal() {
     notify('Bạn không có quyền phát hành Voucher (VOUCHER_MANAGE).', true);
     return;
   }
-  const today = new Date().toISOString().slice(0, 10);
-  const nextMonth = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const today = todayVnYmd();
+  const nextMonth = addVnDaysYmd(30);
   modalContext = { type: 'voucher-bulk' };
   showModal(
     'Phát hành hàng loạt mã Voucher',

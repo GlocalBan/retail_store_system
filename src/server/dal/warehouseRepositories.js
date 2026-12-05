@@ -350,6 +350,7 @@ class StockAuditRepository {
                 sai.system_qty, sai.actual_qty, sai.diff_qty,
                 sai.round1_qty, sai.round2_qty,
                 sai.movements_since_snapshot, sai.effective_system_qty,
+                sai.applied_delta, sai.unit_cost_snapshot,
                 sai.reason_code, sai.reason,
                 pr.sku, pr.name AS product_name, pr.image_url,
                 pr.stock_qty AS live_stock_qty, pr.cost_price,
@@ -455,6 +456,8 @@ class StockAuditRepository {
       'round2_qty',
       'movements_since_snapshot',
       'effective_system_qty',
+      'applied_delta',
+      'unit_cost_snapshot',
       'reason_code',
       'reason',
     ];

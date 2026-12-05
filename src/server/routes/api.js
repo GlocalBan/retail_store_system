@@ -200,12 +200,12 @@ function createApiRouter(db, options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/system/backup') {
-        const auth = authorize(req, 'THAM_SO_MANAGE');
+        const auth = authorize(req, 'BACKUP_MANAGE');
         return sendJson(res, 200, systemService.exportBackupSnapshot(auth.user));
       }
 
       if (method === 'POST' && pathname === '/api/system/restore') {
-        const auth = authorize(req, 'THAM_SO_MANAGE');
+        const auth = authorize(req, 'BACKUP_MANAGE');
         const body = await readJsonBody(req, MAX_RESTORE_BODY_BYTES);
         const result = systemService.restoreBackupSnapshot(auth.user, body);
         return sendJson(res, 200, result);
@@ -512,12 +512,10 @@ function createApiRouter(db, options = {}) {
 
       const purchaseRespondMatch = /^\/api\/purchases\/([^/]+)\/respond$/.exec(pathname);
       if (method === 'POST' && purchaseRespondMatch) {
-        const auth = authenticate(req);
-        const canRespond =
-          auth.permissions.includes('SUPPLIER_PORTAL') || auth.permissions.includes('PURCHASE_CREATE');
-        if (!canRespond) {
+        const auth = authorize(req, 'SUPPLIER_PORTAL');
+        if (auth.user.role_code !== 'SUPPLIER') {
           throw new ForbiddenException(
-            `Vai trò ${auth.user.role_short_name} không có quyền phản hồi đơn đặt hàng NCC.`,
+            'Chỉ tài khoản Nhà cung cấp (SUPPLIER) sở hữu đơn hàng mới được gửi phản hồi xác nhận/báo giá ngược.',
           );
         }
         const body = await readJsonBody(req);
@@ -729,7 +727,9 @@ function createApiRouter(db, options = {}) {
       const auditApproveMatch = /^\/api\/stock-audits\/([^/]+)\/approve$/.exec(pathname);
       if (method === 'POST' && auditApproveMatch) {
         const auth = authorize(req, 'INVENTORY_APPROVE');
-        const item = warehouseService.approveStockAudit(auth.user, decodeURIComponent(auditApproveMatch[1]));
+        const item = warehouseService.approveStockAudit(auth.user, decodeURIComponent(auditApproveMatch[1]), {
+          canAdminApprove: auth.permissions.includes('AUDIT_ADMIN_APPROVE'),
+        });
         return sendJson(res, 200, { item });
       }
 
@@ -1192,6 +1192,7 @@ function createApiRouter(db, options = {}) {
 
       // ─── M5: DASHBOARD, FINANCIAL & INVENTORY REPORTS (BR-08 + RBAC) ───────
       if (method === 'GET' && pathname === '/api/reports/dashboard') {
+        authorize(req, 'DASHBOARD_VIEW');
         authorize(req, 'REPORT_VIEW');
         authorize(req, 'REPORT_PROFIT');
         const result = reportService.getDashboard({
@@ -1215,10 +1216,15 @@ function createApiRouter(db, options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/reports/inventory') {
-        authorize(req, 'INVENTORY_VIEW');
-        const result = reportService.getInventoryReport({
-          categoryCode: urlObj.searchParams.get('categoryCode') || '',
-        });
+        const auth = authorize(req, 'INVENTORY_VIEW');
+        const canViewValuation =
+          auth.permissions.includes('REPORT_VIEW') &&
+          auth.permissions.includes('REPORT_PROFIT') &&
+          auth.permissions.includes('PRODUCT_COST_VIEW');
+        const result = reportService.getInventoryReport(
+          { categoryCode: urlObj.searchParams.get('categoryCode') || '' },
+          { canViewValuation },
+        );
         return sendJson(res, 200, result);
       }
 

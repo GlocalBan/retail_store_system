@@ -46,6 +46,15 @@ document.addEventListener('keydown', (event) => {
     return;
   }
 
+  // Enter tại ô nhập mã Voucher POS → áp dụng ngay
+  if (event.key === 'Enter' && target && target.id === 'pos-voucher-code' && page === 'pos') {
+    event.preventDefault();
+    if (typeof applyPosVoucherCode === 'function') {
+      applyPosVoucherCode(target.value).catch((err) => notify(err.message, true));
+    }
+    return;
+  }
+
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
     $('#global-search')?.focus();
@@ -69,16 +78,16 @@ document.addEventListener('keydown', (event) => {
   }
 });
 
-window.addEventListener('storage', (event) => {
-  if (event.key === Retail.KEY)
-    notify(
-      'Dữ liệu đã thay đổi ở tab khác. Hãy tải lại trang để cập nhật trước khi thao tác tiếp.',
-      true,
-    );
+$('#modal').addEventListener('cancel', (event) => {
+  if (modalContext && modalContext.forced) {
+    event.preventDefault();
+    notify('Bạn cần hoàn tất đổi mật khẩu bắt buộc hoặc chọn Đăng xuất.', true);
+  }
 });
 
 $('#modal').addEventListener('click', (event) => {
   if (event.target === $('#modal')) {
+    if (modalContext && modalContext.forced) return;
     const r = event.target.getBoundingClientRect();
     if (
       event.clientX < r.left ||

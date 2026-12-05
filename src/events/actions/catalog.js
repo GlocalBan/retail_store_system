@@ -35,6 +35,8 @@ function handleCatalogAction(a) {
       delete filters.productStock;
       delete filters.productMinPrice;
       delete filters.productMaxPrice;
+      delete filters.productFlag;
+      delete filters.productSort;
       apiState.productError = '';
       pagination.products = 1;
       loadProductsData(true);

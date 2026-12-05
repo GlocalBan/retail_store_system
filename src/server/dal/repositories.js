@@ -113,7 +113,18 @@ class UserRepository {
     const nowIso = new Date().toISOString();
     const sets = [];
     const params = [];
-    const allowed = ['full_name', 'email', 'phone', 'role_code', 'supplier_id', 'status', 'password_hash', 'must_change_password', 'last_login_at'];
+    const allowed = [
+      'full_name',
+      'email',
+      'phone',
+      'role_code',
+      'supplier_id',
+      'status',
+      'password_hash',
+      'must_change_password',
+      'last_login_at',
+      'token_version',
+    ];
     for (const key of allowed) {
       if (fields[key] !== undefined) {
         sets.push(`${key} = ?`);

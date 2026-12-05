@@ -606,6 +606,11 @@ class WarehouseService {
           `Chỉ được duyệt phiếu ở trạng thái Nháp (Draft). Phiếu "${id}" hiện đang ở trạng thái ${existing.status}.`,
         );
       }
+      if (existing.created_by && existing.created_by === actor.id) {
+        throw new ForbiddenException(
+          `Người lập phiếu nhập "${id}" không được tự duyệt nhập kho (nguyên tắc tách bạch nhiệm vụ). Vui lòng để Quản lý / Admin khác phê duyệt.`,
+        );
+      }
 
       // F-01A: Mutual exclusion — block direct PO receiving if any active GRN or AP payable already exists
       const activeGrns = this.repos.supplierOps
@@ -1343,12 +1348,14 @@ class WarehouseService {
         });
       }
 
+      const hasAdminApprove =
+        options?.canAdminApprove !== undefined ? Boolean(options.canAdminApprove) : actor.role_code === 'ADMIN';
       if (
         (totalAbsDiffValue >= adminApprovalThreshold || Number(existing.requires_admin_approval) === 1) &&
-        actor.role_code !== 'ADMIN'
+        !hasAdminApprove
       ) {
         throw new ForbiddenException(
-          `Phiếu kiểm kê "${id}" có tổng giá trị chênh lệch ${totalAbsDiffValue.toLocaleString('vi-VN')} ₫ vượt ngưỡng ${adminApprovalThreshold.toLocaleString('vi-VN')} ₫ — yêu cầu Quản trị viên (Admin) phê duyệt.`,
+          `Phiếu kiểm kê "${id}" có tổng giá trị chênh lệch ${totalAbsDiffValue.toLocaleString('vi-VN')} ₫ vượt ngưỡng ${adminApprovalThreshold.toLocaleString('vi-VN')} ₫ — yêu cầu tài khoản có quyền duyệt kiểm kê cấp Admin (AUDIT_ADMIN_APPROVE).`,
         );
       }
 
@@ -1370,6 +1377,8 @@ class WarehouseService {
         this.repos.stockAudits.updateItem(item.id, {
           movements_since_snapshot: movementsSinceSnapshot,
           effective_system_qty: effectiveSystemQty,
+          applied_delta: appliedDelta,
+          unit_cost_snapshot: Number(product.cost_price) || 0,
         });
 
         if (appliedDelta !== 0) {
@@ -1583,6 +1592,9 @@ class WarehouseService {
   getSupplierPortalPurchase(actor, id) {
     const found = this.repos.purchases.findById(id);
     if (!found) throw new NotFoundException(`Không tìm thấy đơn đặt hàng mã "${id}".`);
+    if (found.status === 'Draft') {
+      throw new NotFoundException(`Đơn đặt hàng "${id}" đang ở trạng thái Nháp nội bộ, chưa phát hành tới nhà cung cấp.`);
+    }
     if (actor.role_code === 'SUPPLIER' && found.supplier_id !== actor.supplier_id) {
       throw new ForbiddenException(`Nhà cung cấp không được phép truy cập đơn hàng "${id}" của nhà cung cấp khác.`);
     }
@@ -1677,7 +1689,7 @@ class WarehouseService {
         const qty = override?.qty !== undefined ? parsePositiveInt(override.qty, `SL đề xuất ${orig.product_name}`) : orig.qty;
         const unitCost =
           override?.unitCost !== undefined || override?.unit_cost !== undefined
-            ? parseNonNegativeInt(override.unitCost ?? override.unit_cost, `Đơn giá đề xuất ${orig.product_name}`)
+            ? parsePositiveInt(override.unitCost ?? override.unit_cost, `Đơn giá đề xuất ${orig.product_name}`)
             : orig.unit_cost;
         return {
           product_id: orig.product_id,
@@ -1734,7 +1746,7 @@ class WarehouseService {
         const qty = override?.qty !== undefined ? parsePositiveInt(override.qty, `SL thương lượng ${orig.product_name}`) : orig.qty;
         const unitCost =
           override?.unitCost !== undefined || override?.unit_cost !== undefined
-            ? parseNonNegativeInt(override.unitCost ?? override.unit_cost, `Đơn giá thương lượng ${orig.product_name}`)
+            ? parsePositiveInt(override.unitCost ?? override.unit_cost, `Đơn giá thương lượng ${orig.product_name}`)
             : orig.unit_cost;
         return {
           product_id: orig.product_id,
@@ -1748,6 +1760,9 @@ class WarehouseService {
       const expectedDeliveryDate = String(
         input?.expectedDeliveryDate ?? existing.expected_delivery_date ?? '',
       ).trim();
+      if (expectedDeliveryDate) {
+        assertRule(isValidIsoYmd(expectedDeliveryDate), 'Ngày giao dự kiến không đúng định dạng YYYY-MM-DD.', 400);
+      }
       const note = String(input?.note || '').trim();
       const totalAmount = mergedItems.reduce((s, i) => s + i.qty * i.unit_cost, 0);
       const prevRounds = this.repos.supplierOps.listNegotiations(id);
@@ -2413,9 +2428,11 @@ class WarehouseService {
         batchCode = batch.batch_code;
         defaultCost = Number(batch.unit_cost) || 0;
         const qtyCheck = parsePositiveInt(raw?.qty, `SL trả lô ${batch.batch_code}`);
+        const pendingReserved = this._getPendingBatchReservedQty(batch.id);
+        const availableForDoc = Math.max(0, Number(batch.qty_remaining) - pendingReserved);
         assertRule(
-          qtyCheck <= Number(batch.qty_remaining),
-          `SL trả (${qtyCheck}) vượt quá tồn còn lại của lô "${batch.batch_code}" (${batch.qty_remaining}).`,
+          qtyCheck <= availableForDoc,
+          `SL trả (${qtyCheck}) vượt quá tồn khả dụng của lô "${batch.batch_code}" (còn ${batch.qty_remaining}, đang có ${pendingReserved} đv chờ duyệt hủy/trả NCC).`,
           400,
         );
       }
@@ -2497,6 +2514,11 @@ class WarehouseService {
       if (sr.status !== 'ChoDuyet') {
         throw new ConflictException(`Phiếu trả hàng NCC "${id}" đang ở trạng thái ${sr.status}, không thể duyệt.`);
       }
+      if (sr.created_by && sr.created_by === actor.id) {
+        throw new ForbiddenException(
+          `Người lập phiếu trả hàng NCC "${id}" không được tự duyệt phiếu của chính mình (nguyên tắc tách bạch nhiệm vụ). Vui lòng để Quản lý / Admin khác xác nhận.`,
+        );
+      }
 
       const today = todayYmdVn();
       for (const item of sr.items) {
@@ -2504,6 +2526,7 @@ class WarehouseService {
         assertRule(Boolean(product), `Sản phẩm "${item.product_id}" không tồn tại.`, 400);
         const qty = Number(item.qty);
         const stockBefore = Number(product.stock_qty) || 0;
+        const oldWac = Number(product.cost_price) || 0;
         let usedBatchCode = item.batch_code || '';
 
         if (item.batch_id) {
@@ -2551,6 +2574,15 @@ class WarehouseService {
 
         const stockAfter = Number(this.repos.products.findById(product.id)?.stock_qty) || 0;
         const salableDelta = stockAfter - stockBefore;
+        // Điều chỉnh lại giá vốn bình quân gia quyền (WAC) khi trả hàng khả dụng có đơn giá khác giá vốn hiện tại
+        if (salableDelta < 0 && stockAfter > 0) {
+          const returnedQtySalable = Math.abs(salableDelta);
+          const returnedUnitCost = Number(item.unit_cost) || oldWac;
+          if (returnedUnitCost !== oldWac) {
+            const newWac = Math.max(0, Math.round((stockBefore * oldWac - returnedQtySalable * returnedUnitCost) / stockAfter));
+            this.repos.products.update(product.id, { cost_price: newWac });
+          }
+        }
         this.repos.stockMovements.append({
           productId: product.id,
           stockBefore,
@@ -2738,6 +2770,9 @@ class WarehouseService {
         : defaultWarn;
     const includeExp = includeExpired !== false && includeExpired !== 'false' && includeExpired !== '0';
     const today = todayYmdVn();
+    if (typeof this.repos.batches.sweepExpiredBatches === 'function') {
+      this.repos.batches.sweepExpiredBatches(today);
+    }
     const rows = this.repos.batches.findNearExpiryAndExpired({
       maxDays,
       categoryCode: String(categoryCode || '').trim(),
@@ -2857,9 +2892,11 @@ class WarehouseService {
       assertRule(batch.status !== 'DaHuy', `Lô hàng "${batch.batch_code}" đã bị xuất hủy trước đó.`, 400);
 
       const qty = parsePositiveInt(raw?.qty, `Số lượng hủy của lô ${batch.batch_code}`);
+      const pendingReserved = this._getPendingBatchReservedQty(batch.id);
+      const availableForDoc = Math.max(0, Number(batch.qty_remaining) - pendingReserved);
       assertRule(
-        qty <= Number(batch.qty_remaining),
-        `Số lượng hủy (${qty}) của lô "${batch.batch_code}" vượt quá số lượng còn lại (${batch.qty_remaining}).`,
+        qty <= availableForDoc,
+        `Số lượng hủy (${qty}) của lô "${batch.batch_code}" vượt quá số lượng khả dụng (còn ${batch.qty_remaining}, đang có ${pendingReserved} đv chờ duyệt hủy/trả NCC).`,
         400,
       );
 
@@ -3014,6 +3051,27 @@ class WarehouseService {
       return updated;
     });
     return this._toWriteOffDetailDto(cancelled);
+  }
+
+  _getPendingBatchReservedQty(batchId) {
+    if (!batchId) return 0;
+    const woRow = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(wi.qty), 0) AS qty
+         FROM batch_writeoff_items wi
+         JOIN batch_writeoffs w ON w.id = wi.writeoff_id
+         WHERE wi.batch_id = ? AND w.status = 'ChoDuyet'`,
+      )
+      .get(batchId);
+    const srRow = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(sri.qty), 0) AS qty
+         FROM supplier_return_items sri
+         JOIN supplier_returns sr ON sr.id = sri.return_id
+         WHERE sri.batch_id = ? AND sr.status = 'ChoDuyet'`,
+      )
+      .get(batchId);
+    return (Number(woRow?.qty) || 0) + (Number(srRow?.qty) || 0);
   }
 }
 

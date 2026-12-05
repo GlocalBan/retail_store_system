@@ -60,23 +60,27 @@ document.addEventListener('input', (event) => {
     posCart.note = el.value;
   }
   if (el.dataset.input === 'cart-direct-qty') {
-    const qty = Math.max(1, Number(el.value) || 1);
+    if (String(el.value).trim() === '') return;
+    const qty = Math.max(1, Math.floor(Number(el.value) || 1));
     const prod = (apiState.products || []).find((p) => p.id === el.dataset.id);
-    const max = prod ? Number(prod.stockQty) : 999;
+    const max = prod ? Math.max(1, Number(prod.stockQty)) : 999;
     const finalQty = Math.min(max, qty);
-    el.value = finalQty;
+    if (String(finalQty) !== String(el.value)) el.value = finalQty;
     const item = posCart.items.find((i) => i.productId === el.dataset.id);
     if (item) {
       item.qty = finalQty;
+      if (typeof schedulePosDiscountRevalidation === 'function') schedulePosDiscountRevalidation();
       render();
     }
   }
   if (el.dataset.input === 'cart-line-discount') {
+    if (String(el.value).trim() === '') return;
     const item = posCart.items.find((i) => i.productId === el.dataset.id);
     if (item) {
       const lineGross = Number(item.qty) * Number(item.salePrice);
       const raw = Math.max(0, Math.round(Number(el.value) || 0));
       item.lineDiscount = Math.min(lineGross, raw);
+      if (typeof schedulePosDiscountRevalidation === 'function') schedulePosDiscountRevalidation();
       render();
     }
   }
@@ -133,6 +137,25 @@ document.addEventListener('change', async (event) => {
     }
     if (el.id === 'cart-note') {
       posCart.note = el.value;
+    }
+    if (el.dataset.input === 'cart-direct-qty') {
+      const item = posCart.items.find((i) => i.productId === el.dataset.id);
+      if (item) {
+        const prod = (apiState.products || []).find((p) => p.id === el.dataset.id);
+        const max = prod ? Math.max(1, Number(prod.stockQty)) : 999;
+        item.qty = Math.min(max, Math.max(1, Math.floor(Number(el.value) || 1)));
+        if (typeof schedulePosDiscountRevalidation === 'function') schedulePosDiscountRevalidation();
+        render();
+      }
+    }
+    if (el.dataset.input === 'cart-line-discount') {
+      const item = posCart.items.find((i) => i.productId === el.dataset.id);
+      if (item) {
+        const lineGross = Number(item.qty) * Number(item.salePrice);
+        item.lineDiscount = Math.min(lineGross, Math.max(0, Math.round(Number(el.value) || 0)));
+        if (typeof schedulePosDiscountRevalidation === 'function') schedulePosDiscountRevalidation();
+        render();
+      }
     }
     if (el.id === 'purchase-supplier') updatePurchaseOptions(true);
     if (el.id === 'grn-po-select') {

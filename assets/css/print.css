@@ -27,6 +27,7 @@
     max-width: 100% !important;
     width: 100% !important;
     padding: 0 !important;
+    page: report-a4;
   }
   #print-area * {
     color: #000000 !important;
@@ -45,6 +46,9 @@
     font-size: 16px;
   }
   @page {
+    margin: 2mm;
+  }
+  @page report-a4 {
     margin: 10mm;
   }
 }

@@ -71,6 +71,7 @@ class AuthService {
       sub: user.id,
       username: user.username,
       role: user.role_code,
+      tv: Number(user.token_version || 1),
     });
 
     const updatedUser = withTransaction(this.db, () => {
@@ -164,21 +165,37 @@ class AuthService {
       throw new NghiepVuException('Mật khẩu hiện tại không chính xác.', 400, 'INVALID_PASSWORD');
     }
 
-    withTransaction(this.db, () => {
-      this.repos.users.update(user.id, {
+    const nextTokenVersion = Number(user.token_version || 1) + 1;
+    const updatedUser = withTransaction(this.db, () => {
+      const rec = this.repos.users.update(user.id, {
         password_hash: hashPassword(newPassword),
         must_change_password: 0,
+        token_version: nextTokenVersion,
       });
       this.repos.auditLogs.append({
         actor: user,
         action: 'AUTH_CHANGE_PASSWORD',
         entityType: 'User',
         entityId: user.id,
-        detail: `Nhân viên ${user.full_name} (${user.username}) đã đổi mật khẩu tài khoản.`,
+        detail: `Nhân viên ${user.full_name} (${user.username}) đã đổi mật khẩu tài khoản và thu hồi các phiên đăng nhập cũ.`,
       });
+      return rec;
     });
 
-    return { message: 'Đổi mật khẩu thành công.' };
+    const { token, exp } = signToken({
+      sub: updatedUser.id,
+      username: updatedUser.username,
+      role: updatedUser.role_code,
+      tv: nextTokenVersion,
+    });
+    const permissions = this.repos.roles.getPermissionsForRole(updatedUser.role_code);
+
+    return {
+      message: 'Đổi mật khẩu thành công.',
+      token,
+      expiresAt: new Date(exp * 1000).toISOString(),
+      user: sanitizeUser(updatedUser, permissions),
+    };
   }
 
   logout(actor, tokenPayload) {

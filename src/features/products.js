@@ -66,7 +66,31 @@ function productsView() {
 
   let tabContent = '';
   if (productsTab === 'products') {
-    const p = paginate(apiState.products, 'products');
+    const flagFilter = filters.productFlag || '';
+    const sortKey = filters.productSort || 'default';
+    let list = [...(apiState.products || [])];
+    if (flagFilter === 'promo') list = list.filter((i) => Boolean(i.activePromo));
+    else if (flagFilter === 'near_expiry') list = list.filter((i) => Boolean(i.isNearExpiry));
+    else if (flagFilter === 'expired') list = list.filter((i) => Number(i.expiredBatchQty || 0) > 0);
+
+    const expDays = (i) => (i.daysToExpiry !== null && i.daysToExpiry !== undefined ? Number(i.daysToExpiry) : 99999);
+    if (sortKey === 'near_expiry') {
+      list.sort((a, b) => (b.isNearExpiry ? 1 : 0) - (a.isNearExpiry ? 1 : 0) || expDays(a) - expDays(b));
+    } else if (sortKey === 'promo') {
+      list.sort((a, b) => (b.activePromo ? 1 : 0) - (a.activePromo ? 1 : 0) || (b.activePromo?.discountValue || 0) - (a.activePromo?.discountValue || 0));
+    } else if (sortKey === 'price_asc') {
+      list.sort((a, b) => Number(a.salePrice) - Number(b.salePrice));
+    } else if (sortKey === 'price_desc') {
+      list.sort((a, b) => Number(b.salePrice) - Number(a.salePrice));
+    } else if (sortKey === 'stock_asc') {
+      list.sort((a, b) => Number(a.stockQty) - Number(b.stockQty));
+    } else if (sortKey === 'stock_desc') {
+      list.sort((a, b) => Number(b.stockQty) - Number(a.stockQty));
+    } else if (sortKey === 'name_asc') {
+      list.sort((a, b) => String(a.name || '').localeCompare(String(b.name || ''), 'vi'));
+    }
+
+    const p = paginate(list, 'products');
     const headers = [
       'Sản phẩm',
       'SKU / Mã vạch',
@@ -87,6 +111,18 @@ function productsView() {
       const statusBadge = item.active
         ? badge('Đang kinh doanh', 'green')
         : badge('Ngừng kinh doanh', 'gray');
+
+      const promoBadge = item.activePromo
+        ? `<span class="badge red" title="${e(`${item.activePromo.code}: ${item.activePromo.name}`)}">KM ${e(item.activePromo.label)}</span>`
+        : '';
+      const expiryBadge = item.isNearExpiry
+        ? `<span class="badge yellow" title="HSD lô gần nhất: ${e(item.earliestExpiryDate)}">Cận date (${number(item.daysToExpiry)}n)</span>`
+        : '';
+      const expiredBadge =
+        Number(item.expiredBatchQty || 0) > 0
+          ? `<span class="badge red">${number(item.expiredBatchQty)} đv quá hạn</span>`
+          : '';
+      const noRetBadge = item.nonReturnable ? '<span class="badge gray">Không đổi trả</span>' : '';
 
       const priceCell = canViewCost
         ? `<div><strong>${money(item.salePrice)}</strong></div><div class="sub">Vốn: ${money(item.costPrice)}</div>`
@@ -125,6 +161,11 @@ function productsView() {
                 ${item.brand ? `<span class="badge gray">${e(item.brand)}</span>` : ''}
                 ${item.packSize ? ` · ${e(item.packSize)}` : ''}
               </div>
+              ${
+                promoBadge || expiryBadge || expiredBadge || noRetBadge
+                  ? `<div class="row gap4 wrap" style="margin-top:4px">${promoBadge}${expiryBadge}${expiredBadge}${noRetBadge}</div>`
+                  : ''
+              }
             </div>
           </div>
         </td>
@@ -148,7 +189,7 @@ function productsView() {
 
     tabContent = `<section class="panel">
       <div class="panel-head">
-        <h2>Tra cứu đa tiêu chí (${number(apiState.products.length)} kết quả)</h2>
+        <h2>Tra cứu đa tiêu chí (${number(list.length)} kết quả)</h2>
         <div class="row gap8">
           ${action('product-reset-filters', 'Đặt lại lọc', 'return', 'small')}
         </div>
@@ -177,6 +218,22 @@ function productsView() {
           ['low', 'Sắp hết (<= tồn tối thiểu)'],
           ['out', 'Hết hàng (= 0)'],
           ['ok', 'Đủ hàng (> tối thiểu)'],
+        ])}
+        ${filterSelect('productFlag', [
+          ['', 'Tất cả nhãn HSD/KM'],
+          ['promo', 'Đang giảm giá / KM'],
+          ['near_expiry', 'Đang cận date'],
+          ['expired', 'Có lô quá hạn chờ hủy'],
+        ])}
+        ${filterSelect('productSort', [
+          ['default', 'Sắp xếp mặc định'],
+          ['near_expiry', 'Cận date ưu tiên'],
+          ['promo', 'Đang khuyến mãi trước'],
+          ['stock_asc', 'Tồn kho: Thấp → Cao'],
+          ['stock_desc', 'Tồn kho: Cao → Thấp'],
+          ['price_asc', 'Giá bán: Thấp → Cao'],
+          ['price_desc', 'Giá bán: Cao → Thấp'],
+          ['name_asc', 'Tên A → Z'],
         ])}
         <input id="filter-productMinPrice" data-filter="productMinPrice" type="number" min="0" step="1" value="${e(filters.productMinPrice || '')}" placeholder="Giá từ (₫)" aria-label="Giá bán tối thiểu">
         <input id="filter-productMaxPrice" data-filter="productMaxPrice" type="number" min="0" step="1" value="${e(filters.productMaxPrice || '')}" placeholder="Giá đến (₫)" aria-label="Giá bán tối đa">

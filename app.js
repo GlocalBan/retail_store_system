@@ -15,6 +15,7 @@
     const res = await api.me();
     store.setAuthenticatedUser(res.user);
     syncStoreSettingsFromServer(res.storeConfig);
+    if (typeof restoreHeldOrdersFromStorage === 'function') restoreHeldOrdersFromStorage();
 
     const hashPage = getRouteFromHash();
     const defaultPage = (ACCESS[res.user.role] || ['pos'])[0];

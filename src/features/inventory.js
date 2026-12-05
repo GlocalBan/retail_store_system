@@ -737,38 +737,50 @@ async function printAuditReport(auditId) {
   const a = res.item;
   if (!a) return;
   const cfg = store.data.settings || {};
-  const win = window.open('', '_blank', 'width=900,height=700');
-  if (!win) {
-    window.print();
-    return;
-  }
+  const masked = Boolean(a.isBlindMasked || a.status === 'DangDem');
   const rows = (a.items || [])
     .map(
       (i, idx) => `<tr>
         <td>${idx + 1}</td>
-        <td>${e(i.sku)}</td>
+        <td><code>${e(i.sku)}</code></td>
         <td>${e(i.productName)}</td>
-        <td style="text-align:right">${number(i.systemQty)}</td>
-        <td style="text-align:right">${number(i.actualQty ?? 0)}</td>
-        <td style="text-align:right">${i.diffQty > 0 ? '+' : ''}${number(i.diffQty ?? 0)}</td>
-        <td>${e(i.reasonCode ? `[${i.reasonCode}] ${i.reason || ''}` : i.reason || 'Khớp')}</td>
+        <td style="text-align:right">${masked ? '—' : number(i.systemQty)}</td>
+        <td style="text-align:right">${i.actualQty === null || i.actualQty === undefined ? '—' : number(i.actualQty)}</td>
+        <td style="text-align:right">${masked ? '—' : `${i.diffQty > 0 ? '+' : ''}${number(i.diffQty ?? 0)}`}</td>
+        <td>${e(i.reasonCode ? `[${i.reasonCode}] ${i.reason || ''}` : i.reason || (masked ? 'Chờ đếm mù' : 'Khớp'))}</td>
       </tr>`,
     )
     .join('');
-  win.document.write(`<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>Biên bản kiểm kê ${e(a.id)}</title>
-    <style>body{font-family:Arial,sans-serif;padding:24px;color:#0f172a;font-size:13px}h1{font-size:18px;margin:0 0 4px}table{width:100%;border-collapse:collapse;margin-top:16px}th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left}th{background:#f1f5f9}.signs{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:40px;text-align:center}</style></head>
-    <body>
-      <div><strong>${e(cfg.name || 'RetailFlow')}</strong> · ${e(cfg.address || '')}</div>
-      <h1>BIÊN BẢN KIỂM KÊ KHO HÀNG — ${e(a.id)}</h1>
-      <div>Trạng thái: <strong>${e(a.statusLabel || a.status)}</strong> · Ngày lập: ${date(a.createdAt)} · Người lập: ${e(a.createdByName)}</div>
-      <div>Ghi chú: ${e(a.note || '—')}</div>
-      <table><thead><tr><th>#</th><th>SKU</th><th>Tên sản phẩm</th><th>Tồn sổ sách</th><th>Tồn thực tế</th><th>Chênh lệch</th><th>Lý do</th></tr></thead><tbody>${rows}</tbody></table>
-      <div class="signs">
-        <div><strong>Người kiểm đếm V1</strong><br><br><br>${e(a.assignedToName || a.createdByName || '')}</div>
-        <div><strong>Người đối chiếu V2</strong><br><br><br>${e(a.recountByName || '..................')}</div>
-        <div><strong>Người phê duyệt</strong><br><br><br>${e(a.approvedByName || '..................')}</div>
-      </div>
-      <script>window.print();</script>
-    </body></html>`);
-  win.document.close();
+  const html = `<div class="report-print" style="padding:12px 0;color:#0f172a;font-size:12.5px">
+    <div style="margin-bottom:6px"><strong>${e(cfg.name || 'RetailFlow')}</strong> · ${e(cfg.address || '')}</div>
+    <h2 style="font-size:18px;margin:0 0 6px">BIÊN BẢN KIỂM KÊ KHO HÀNG — ${e(a.id)}</h2>
+    <div>Trạng thái: <strong>${e(a.statusLabel || a.status)}</strong> · Ngày lập: ${date(a.createdAt)} · Người lập: ${e(a.createdByName)}</div>
+    <div style="margin-bottom:12px">Ghi chú: ${e(a.note || '—')}</div>
+    <table style="width:100%;border-collapse:collapse">
+      <thead>
+        <tr>
+          <th style="border:1px solid #cbd5e1;padding:6px 8px;background:#f1f5f9">#</th>
+          <th style="border:1px solid #cbd5e1;padding:6px 8px;background:#f1f5f9">SKU</th>
+          <th style="border:1px solid #cbd5e1;padding:6px 8px;background:#f1f5f9">Tên sản phẩm</th>
+          <th style="border:1px solid #cbd5e1;padding:6px 8px;background:#f1f5f9;text-align:right">Tồn sổ sách</th>
+          <th style="border:1px solid #cbd5e1;padding:6px 8px;background:#f1f5f9;text-align:right">Tồn thực tế</th>
+          <th style="border:1px solid #cbd5e1;padding:6px 8px;background:#f1f5f9;text-align:right">Chênh lệch</th>
+          <th style="border:1px solid #cbd5e1;padding:6px 8px;background:#f1f5f9">Lý do</th>
+        </tr>
+      </thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:36px;text-align:center">
+      <div><strong>Người kiểm đếm V1</strong><br><br><br>${e(a.assignedToName || a.createdByName || '')}</div>
+      <div><strong>Người đối chiếu V2</strong><br><br><br>${e(a.recountByName || '..................')}</div>
+      <div><strong>Người phê duyệt</strong><br><br><br>${e(a.approvedByName || '..................')}</div>
+    </div>
+  </div>`;
+  if (typeof printReportHTML === 'function') {
+    printReportHTML(html);
+  } else {
+    const area = $('#print-area');
+    if (area) area.innerHTML = html;
+    window.print();
+  }
 }

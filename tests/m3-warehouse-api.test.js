@@ -382,13 +382,14 @@ test('M3-05: Atomic transaction rollback on confirmPurchase/approveStockAudit fa
       400,
     );
 
-    // Direct BLL atomic rollback test for confirmPurchase
+    // Direct BLL atomic rollback test for confirmPurchase (kho creates, quanly approves — segregation of duties)
     const repos = createRepositories(srv.db);
     const svc = new WarehouseService(srv.db, repos);
     const managerUser = repos.users.findByUsername('quanly');
+    const warehouseUser = repos.users.findByUsername('kho');
 
     const sp3Before = repos.products.findById('SP003');
-    const po = svc.createPurchase(managerUser, {
+    const po = svc.createPurchase(warehouseUser, {
       supplierId: 'NCC003',
       note: 'Kiểm thử rollback nhập kho',
       items: [{ productId: 'SP003', qty: 15, unitCost: 42000, expiryDate: '2027-06-30' }],
@@ -410,7 +411,6 @@ test('M3-05: Atomic transaction rollback on confirmPurchase/approveStockAudit fa
     assert.equal(srv.db.prepare('SELECT COUNT(*) AS cnt FROM stock_movements').get().cnt, moveCountBeforePo);
 
     // Direct BLL atomic rollback test for approveStockAudit (warehouse creates, manager approves — segregation of duties)
-    const warehouseUser = repos.users.findByUsername('kho');
     const audit = svc.createStockAudit(warehouseUser, {
       note: 'Kiểm thử rollback kiểm kê',
       items: [{ productId: 'SP003', actualQty: sp3Before.stock_qty - 2, reason: 'Vỡ chai khi vận chuyển' }],

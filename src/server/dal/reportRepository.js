@@ -244,7 +244,7 @@ class ReportRepository {
    * F-09B: Tổng hợp hao hụt âm (thiếu hàng) từ các phiếu kiểm kê kho đã duyệt (DaDuyet).
    */
   sumApprovedAuditShrinkage({ fromDate = '', toDate = '', categoryCode = '' } = {}) {
-    const clauses = ["a.status = 'DaDuyet'", 'ai.diff_qty < 0'];
+    const clauses = ["a.status = 'DaDuyet'", 'COALESCE(ai.applied_delta, ai.diff_qty) < 0'];
     const params = [];
     const dateExpr = vnDateExpr('COALESCE(a.approved_at, a.created_at)');
     if (fromDate) {
@@ -262,8 +262,8 @@ class ReportRepository {
     const row = this.db
       .prepare(
         `SELECT COUNT(DISTINCT a.id) AS doc_count,
-                COALESCE(SUM(ABS(ai.diff_qty)), 0) AS total_qty,
-                COALESCE(SUM(ABS(ai.diff_qty) * p.cost_price), 0) AS total_value
+                COALESCE(SUM(ABS(COALESCE(ai.applied_delta, ai.diff_qty))), 0) AS total_qty,
+                COALESCE(SUM(ABS(COALESCE(ai.applied_delta, ai.diff_qty)) * COALESCE(ai.unit_cost_snapshot, p.cost_price)), 0) AS total_value
          FROM stock_audit_items ai
          JOIN stock_audits a ON a.id = ai.audit_id
          JOIN products p ON p.id = ai.product_id

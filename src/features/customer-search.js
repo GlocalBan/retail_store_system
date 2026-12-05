@@ -24,7 +24,7 @@ function customerLookupHTML() {
           aria-expanded="false" aria-controls="customer-phone-results" aria-describedby="customer-phone-status">
         <div id="customer-phone-results" class="customer-phone-results" role="listbox" aria-label="Khách hàng trùng số điện thoại" hidden></div>
       </div>
-      ${ib('entity-new', 'plus', 'Thêm khách hàng mới', 'data-type="customers"')}
+      ${ib('customer-new', 'plus', 'Thêm khách hàng mới')}
     </div>
     <div id="customer-phone-status" class="customer-phone-status" aria-live="polite">
       ${customer ? selectedCustomerHTML(customer) : '<span class="muted">Khách lẻ · Chưa gắn hồ sơ thành viên</span>'}

@@ -8,7 +8,7 @@
     "dev": "node server.js",
     "lint": "node scripts/check-syntax.js",
     "build": "node scripts/check-syntax.js",
-    "test": "node --test tests/store.test.js tests/m1-rbac-api.test.js tests/m2-catalog-api.test.js tests/m3-warehouse-api.test.js tests/m4-sales-api.test.js tests/m5-reports-rbac.test.js tests/phase2-retail-ops.test.js tests/rf-fix-01-p0.test.js tests/rf-fix-02-p1.test.js tests/rf-fix-03-p2p3.test.js tests/nfr05-production-ready.test.js",
+    "test": "node --test tests/store.test.js tests/m1-rbac-api.test.js tests/m2-catalog-api.test.js tests/m3-warehouse-api.test.js tests/m4-sales-api.test.js tests/m5-reports-rbac.test.js tests/phase2-retail-ops.test.js tests/rf-fix-01-p0.test.js tests/rf-fix-02-p1.test.js tests/rf-fix-03-p2p3.test.js tests/nfr05-production-ready.test.js tests/security-hardening-regression.test.js",
     "test:store": "node --test tests/store.test.js",
     "test:m1": "node --test tests/m1-rbac-api.test.js",
     "test:m2": "node --test tests/m2-catalog-api.test.js",

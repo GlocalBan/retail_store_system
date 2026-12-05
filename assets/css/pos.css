@@ -129,6 +129,127 @@
   border-radius: 5px;
   letter-spacing: 0.03em;
 }
+.promo-tag {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  z-index: 2;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: #dc2626;
+  color: #ffffff;
+  padding: 2px 7px;
+  border-radius: 5px;
+  box-shadow: 0 2px 6px rgba(220, 38, 38, 0.28);
+}
+.expiry-tag {
+  position: absolute;
+  bottom: 7px;
+  left: 7px;
+  right: 7px;
+  z-index: 2;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(217, 119, 6, 0.94);
+  color: #ffffff;
+  padding: 2px 6px;
+  border-radius: 5px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pos-card-flags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.pos-card-flag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  line-height: 1.5;
+}
+.pos-card-flag.promo {
+  background: #fef2f2;
+  color: #b91c1c;
+  border: 1px solid #fecaca;
+}
+.pos-card-flag.expiry {
+  background: #fffbeb;
+  color: #b45309;
+  border: 1px solid #fde68a;
+}
+.pos-card-flag.noreturn {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+}
+.pos-toolbar-secondary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 0 20px 12px;
+}
+.pos-flag-tabs {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.pos-flag-btn {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  cursor: pointer;
+}
+.pos-flag-btn.active {
+  background: #eef2ff;
+  border-color: var(--primary);
+  color: var(--primary);
+}
+.pos-flag-btn.warn.active {
+  background: #fffbeb;
+  border-color: #d97706;
+  color: #b45309;
+}
+.pos-flag-btn.promo.active {
+  background: #fef2f2;
+  border-color: #dc2626;
+  color: #b91c1c;
+}
+.scanner-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: #0f172a;
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.scanner-stage video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.scanner-reticle {
+  position: absolute;
+  width: 72%;
+  height: 46%;
+  border: 2px solid #22c55e;
+  border-radius: 8px;
+  box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.36);
+  pointer-events: none;
+}
 .expired-overlay {
   position: absolute;
   inset: 0;

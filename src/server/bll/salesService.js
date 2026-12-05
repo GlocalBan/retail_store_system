@@ -224,7 +224,7 @@ function toVoucherDto(row) {
   };
 }
 
-function toShiftDto(row, liveMetrics = null) {
+function toShiftDto(row, liveMetrics = null, { blind = false } = {}) {
   if (!row) return null;
   const openingCash = Number(row.opening_cash) || 0;
   const cashSales = liveMetrics ? liveMetrics.cashSales : Number(row.cash_sales) || 0;
@@ -233,6 +233,7 @@ function toShiftDto(row, liveMetrics = null) {
   const orderCount = liveMetrics ? liveMetrics.orderCount : Number(row.order_count) || 0;
   const expectedCash =
     row.status === 'DangMo' ? openingCash + cashSales - cashRefunds : Number(row.expected_cash) || 0;
+  const hideExpected = blind && row.status === 'DangMo';
   return {
     id: row.id,
     cashierId: row.cashier_id,
@@ -241,14 +242,15 @@ function toShiftDto(row, liveMetrics = null) {
     openedAt: row.opened_at,
     closedAt: row.closed_at || null,
     openingCash,
-    expectedCash,
+    expectedCash: hideExpected ? null : expectedCash,
     actualCash: row.actual_cash !== null && row.actual_cash !== undefined ? Number(row.actual_cash) : null,
     variance: row.variance !== null && row.variance !== undefined ? Number(row.variance) : null,
-    cashSales,
-    cashRefunds,
-    nonCashSales,
-    totalSales: cashSales + nonCashSales,
+    cashSales: hideExpected ? null : cashSales,
+    cashRefunds: hideExpected ? null : cashRefunds,
+    nonCashSales: hideExpected ? null : nonCashSales,
+    totalSales: hideExpected ? null : cashSales + nonCashSales,
     orderCount,
+    blindMode: hideExpected,
     status: row.status,
     statusLabel: SHIFT_STATUS_LABELS[row.status] || row.status,
     note: row.note || '',
@@ -567,6 +569,19 @@ class SalesService {
     );
     if (scope === 'CATEGORY') {
       assertRule(categoryCode.length > 0, 'Khuyến mãi theo danh mục bắt buộc chọn mã danh mục.', 400);
+    }
+    if (scope === 'PRODUCT') {
+      const effectivePids =
+        productIds !== undefined
+          ? productIds
+          : existing
+            ? this.repos.promotions.getProductIds(existing.id)
+            : [];
+      assertRule(
+        effectivePids.length >= 1,
+        'Khuyến mãi theo sản phẩm (PRODUCT) bắt buộc chọn tối thiểu 1 sản phẩm áp dụng.',
+        400,
+      );
     }
     assertRule(
       ['SapDienRa', 'DangDienRa', 'TamDung', 'KetThuc'].includes(status),
@@ -1158,6 +1173,12 @@ class SalesService {
         `Khách hàng đã sử dụng hết giới hạn Voucher "${v.code}" (${custUses}/${v.max_uses_per_customer}).`,
         400,
       );
+    } else if (Number(v.max_uses_per_customer || 0) > 0 && Number(v.usage_limit) > 1) {
+      assertRule(
+        false,
+        `Voucher "${v.code}" giới hạn ${v.max_uses_per_customer} lượt/khách — vui lòng chọn khách hàng thành viên trước khi áp dụng.`,
+        400,
+      );
     }
 
     const discountAmount = computePromotionDiscount(v, safeSubtotal);
@@ -1182,11 +1203,12 @@ class SalesService {
     const open = this.repos.shifts.findOpenByCashier(actor.id);
     if (!open) return { shift: null };
     const metrics = this.repos.shifts.computeShiftMetrics(open.id, open.cashier_id, open.opened_at);
-    return { shift: toShiftDto(open, metrics) };
+    return { shift: toShiftDto(open, metrics, { blind: actor.role_code === 'CASHIER' }) };
   }
 
   listShifts(actor, filters = {}) {
     const cashierId = actor.role_code === 'CASHIER' ? actor.id : String(filters.cashierId || '').trim();
+    const isBlind = actor.role_code === 'CASHIER';
     const rows = this.repos.shifts.list({
       cashierId,
       status: String(filters.status || '').trim(),
@@ -1195,7 +1217,7 @@ class SalesService {
     const items = rows.map((r) => {
       if (r.status === 'DangMo') {
         const metrics = this.repos.shifts.computeShiftMetrics(r.id, r.cashier_id, r.opened_at);
-        return toShiftDto(r, metrics);
+        return toShiftDto(r, metrics, { blind: isBlind });
       }
       return toShiftDto(r);
     });
@@ -1250,11 +1272,11 @@ class SalesService {
       const variance = actualCash - expectedCash;
 
       if (variance !== 0) {
-        assertRule(
-          note.length >= 3,
-          `Tiền mặt cuối ca lệch ${variance > 0 ? `+${variance.toLocaleString('vi-VN')}` : variance.toLocaleString('vi-VN')} ₫ so với dự kiến (${expectedCash.toLocaleString('vi-VN')} ₫): bắt buộc nhập ghi chú giải trình tối thiểu 3 ký tự.`,
-          400,
-        );
+        const varianceMsg =
+          actor.role_code === 'CASHIER'
+            ? 'Tiền mặt thực đếm cuối ca có chênh lệch so với hệ thống: bắt buộc nhập ghi chú giải trình tối thiểu 3 ký tự trước khi hoàn tất chốt ca.'
+            : `Tiền mặt cuối ca lệch ${variance > 0 ? `+${variance.toLocaleString('vi-VN')}` : variance.toLocaleString('vi-VN')} ₫ so với dự kiến (${expectedCash.toLocaleString('vi-VN')} ₫): bắt buộc nhập ghi chú giải trình tối thiểu 3 ký tự.`;
+        assertRule(note.length >= 3, varianceMsg, 400);
       }
 
       const finalNote = note || existing.note || '';
@@ -1700,12 +1722,12 @@ class SalesService {
         }
       }
 
-      // F-05C: Bắt buộc có ca thu ngân đang mở khi thanh toán Tiền mặt (CASH)
+      // F-05C: Bắt buộc có ca thu ngân đang mở khi thanh toán Tiền mặt (CASH); VIETQR/CARD tự gắn vào ca nếu đang mở
       const openShift = this.repos.shifts ? this.repos.shifts.findOpenByCashier(actor.id) : null;
       if (paymentMethod === 'CASH') {
         assertRule(
           Boolean(openShift),
-          'Thu ngân phải mở ca làm việc trước khi thực hiện thanh toán tiền mặt (CASH). Vui lòng mở ca tại quầy POS (F-05C).',
+          'Chưa mở ca bán hàng — bắt buộc mở ca trước khi thu Tiền mặt (CASH) để đối soát két tiền (F-05C).',
           409,
           'OPEN_SHIFT_REQUIRED',
         );

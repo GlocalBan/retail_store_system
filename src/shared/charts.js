@@ -57,8 +57,8 @@ function revenueTrendChart(
 
   const canvasId = id || `rf-trend-${_pendingChartConfigs.length + 1}`;
   const labels = series.map((p) => p.label);
-  const netRevenueData = series.map((p) => Math.max(0, Number(p.netRevenuePreTax ?? p.netRevenue) || 0));
-  const grossProfitData = series.map((p) => Math.max(0, Number(p.grossProfit) || 0));
+  const netRevenueData = series.map((p) => Number(p.netRevenuePreTax ?? p.netRevenue) || 0);
+  const grossProfitData = series.map((p) => Number(p.grossProfit) || 0);
   const isSinglePoint = series.length === 1;
 
   _pendingChartConfigs.push({
@@ -175,8 +175,10 @@ function revenueTrendChart(
                 maxTicksLimit: 5,
                 callback(val) {
                   const num = Number(val) || 0;
-                  if (num >= 1000000) return `${(num / 1000000).toFixed(num % 1000000 === 0 ? 0 : 1)}tr`;
-                  if (num >= 1000) return `${Math.round(num / 1000)}k`;
+                  const abs = Math.abs(num);
+                  const sign = num < 0 ? '-' : '';
+                  if (abs >= 1000000) return `${sign}${(abs / 1000000).toFixed(abs % 1000000 === 0 ? 0 : 1)}tr`;
+                  if (abs >= 1000) return `${sign}${Math.round(abs / 1000)}k`;
                   return String(num);
                 },
               },
@@ -292,7 +294,7 @@ function categoryBarChart(categories = [], { id = '' } = {}) {
         datasets: [
           {
             label: 'DT thuần (trước VAT)',
-            data: topCats.map((c) => Math.max(0, Number(c.netRevenuePreTax ?? c.netRevenue) || 0)),
+            data: topCats.map((c) => Number(c.netRevenuePreTax ?? c.netRevenue) || 0),
             backgroundColor: topCats.map((_, idx) => palette[idx % palette.length]),
             borderRadius: 6,
             barThickness: 18,
@@ -335,8 +337,10 @@ function categoryBarChart(categories = [], { id = '' } = {}) {
               maxTicksLimit: 5,
               callback(val) {
                 const num = Number(val) || 0;
-                if (num >= 1000000) return `${(num / 1000000).toFixed(num % 1000000 === 0 ? 0 : 1)}tr`;
-                if (num >= 1000) return `${Math.round(num / 1000)}k`;
+                const abs = Math.abs(num);
+                const sign = num < 0 ? '-' : '';
+                if (abs >= 1000000) return `${sign}${(abs / 1000000).toFixed(abs % 1000000 === 0 ? 0 : 1)}tr`;
+                if (abs >= 1000) return `${sign}${Math.round(abs / 1000)}k`;
                 return String(num);
               },
             },

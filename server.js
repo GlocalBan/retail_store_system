@@ -23,8 +23,20 @@ const MIME_TYPES = {
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()',
 };
+
+const ALLOWED_ROOT_FILES = new Set(['index.html', 'app.js', 'styles.css', 'favicon.ico']);
+const ALLOWED_STATIC_DIRS = ['assets', 'public', 'src'];
+
+function isAllowedStaticRelativePath(relativeTarget) {
+  if (!relativeTarget || relativeTarget.startsWith('..') || path.isAbsolute(relativeTarget)) return false;
+  if (ALLOWED_ROOT_FILES.has(relativeTarget)) return true;
+  if (relativeTarget === 'src' + path.sep + 'server' || relativeTarget.startsWith('src' + path.sep + 'server' + path.sep)) {
+    return false;
+  }
+  return ALLOWED_STATIC_DIRS.some((dir) => relativeTarget.startsWith(dir + path.sep));
+}
 
 function createServer(options = {}) {
   const db = options.db || openDatabase(options.dbPath);
@@ -48,12 +60,11 @@ function createServer(options = {}) {
 
     const pathname = urlObj.pathname;
     const target = path.resolve(__dirname, '.' + (pathname === '/' ? '/index.html' : pathname));
-    // Protect backend source, database files, tests, and config from static exposure
+    // Strict allowlist: never expose server.js, package.json, metadata.json, src/server, data, tests, scripts, or dotfiles
     const relativeTarget = path.relative(__dirname, target);
-    const blockedPrefixes = ['src' + path.sep + 'server', 'data', 'scripts', 'tests', '.env'];
     if (
       !target.startsWith(__dirname + path.sep) ||
-      blockedPrefixes.some((p) => relativeTarget === p || relativeTarget.startsWith(p + path.sep)) ||
+      !isAllowedStaticRelativePath(relativeTarget) ||
       !MIME_TYPES[path.extname(target)]
     ) {
       res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });

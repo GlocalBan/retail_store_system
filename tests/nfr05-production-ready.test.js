@@ -72,7 +72,8 @@ test('PROD-01: HTTP security headers on static HTML and API responses (without b
     assert.equal(htmlRes.status, 200);
     assert.equal(htmlRes.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(htmlRes.headers.get('referrer-policy'), 'strict-origin-when-cross-origin');
-    assert.match(htmlRes.headers.get('permissions-policy') || '', /camera=\(\)/);
+    assert.match(htmlRes.headers.get('permissions-policy') || '', /camera=\(self\)/);
+    assert.match(htmlRes.headers.get('permissions-policy') || '', /microphone=\(\)/);
     assert.equal(htmlRes.headers.get('x-frame-options'), null);
 
     const apiRes = await srv.reqRaw('GET', '/api/health');
@@ -159,7 +160,7 @@ test('PROD-03: must_change_password blocks protected APIs with 403 MUST_CHANGE_P
     assert.equal(meRes.status, 200);
     assert.equal(meRes.data.user.mustChangePassword, true);
 
-    // Changing password lifts the restriction immediately
+    // Changing password lifts the restriction immediately and rotates JWT (revoking old token)
     const cpRes = await srv.reqRaw('POST', '/api/auth/change-password', {
       token: loginRes.token,
       body: {
@@ -169,10 +170,16 @@ test('PROD-03: must_change_password blocks protected APIs with 403 MUST_CHANGE_P
       },
     });
     assert.equal(cpRes.status, 200);
+    assert.ok(cpRes.data?.token, 'change-password must return a rotated JWT token');
 
-    const allowedProducts = await srv.reqRaw('GET', '/api/products', { token: loginRes.token });
+    // Old pre-change JWT must be revoked (401)
+    const revokedOld = await srv.reqRaw('GET', '/api/products', { token: loginRes.token });
+    assert.equal(revokedOld.status, 401);
+
+    // Newly rotated JWT succeeds immediately
+    const allowedProducts = await srv.reqRaw('GET', '/api/products', { token: cpRes.data.token });
     assert.equal(allowedProducts.status, 200);
-    const meAfter = await srv.reqRaw('GET', '/api/auth/me', { token: loginRes.token });
+    const meAfter = await srv.reqRaw('GET', '/api/auth/me', { token: cpRes.data.token });
     assert.equal(meAfter.data.user.mustChangePassword, false);
   } finally {
     await srv.close();

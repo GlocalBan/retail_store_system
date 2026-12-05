@@ -3,6 +3,14 @@ const { withTransaction } = require('../dal/database.js');
 const { NghiepVuException, NotFoundException, assertRule } = require('./errors.js');
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+
+function isValidCalendarYmd(str) {
+  if (!DATE_REGEX.test(str)) return false;
+  const [y, m, d] = str.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
+}
+
 const SUPPORTED_BACKUP_VERSIONS = new Set(['retailflow-sqlite-v1', 'retailflow-sqlite-v2']);
 const REQUIRED_BACKUP_KEYS = ['thamSo', 'categories', 'units', 'products'];
 
@@ -139,7 +147,19 @@ class SystemService {
         } else if (ma === 'SoNgayChoPhepTraHang') {
           assertRule(Number.isInteger(num) && num >= 1 && num <= 365, 'Số ngày cho phép trả hàng phải là số nguyên từ 1 đến 365 ngày.', 400);
         } else if (ma === 'TonToiThieuMacDinh') {
-          assertRule(Number.isInteger(num) && num >= 0 && num <= 100000, 'Ngưỡng tồn tối thiểu mặc định phải là số nguyên không âm.', 400);
+          assertRule(Number.isInteger(num) && num >= 0 && num <= 100000, 'Ngưỡng tồn tối thiểu mặc định phải là số nguyên không âm (0–100.000).', 400);
+        } else if (ma === 'SoNgayCanhBaoCanDate') {
+          assertRule(Number.isInteger(num) && num >= 1 && num <= 365, 'Số ngày cảnh báo hàng cận date phải là số nguyên từ 1 đến 365 ngày.', 400);
+        } else if (ma === 'NguongLechKiemKeSoLuong') {
+          assertRule(Number.isInteger(num) && num >= 1 && num <= 100000, 'Ngưỡng lệch số lượng kiểm kê phải là số nguyên từ 1 đến 100.000.', 400);
+        } else if (ma === 'NguongLechKiemKeGiaTri') {
+          assertRule(Number.isInteger(num) && num >= 0 && num <= 1000000000, 'Ngưỡng lệch giá trị kiểm kê phải là số nguyên từ 0 đến 1.000.000.000 ₫.', 400);
+        } else if (ma === 'NguongDuyetKiemKeAdmin') {
+          assertRule(Number.isInteger(num) && num >= 0 && num <= 10000000000, 'Ngưỡng duyệt kiểm kê cấp Admin phải là số nguyên không âm.', 400);
+        } else if (ma === 'CanhBaoLechGiaNhapPct') {
+          assertRule(num >= 0 && num <= 100, 'Ngưỡng cảnh báo lệch đơn giá nhập (%) phải từ 0% đến 100%.', 400);
+        } else {
+          assertRule(num >= 0, `Tham số "${existing.ten_tham_so}" không được là số âm.`, 400);
         }
       } else if (existing.kieu_du_lieu === 'BOOLEAN') {
         assertRule(['true', 'false', '1', '0'].includes(strVal.toLowerCase()), `Tham số "${existing.ten_tham_so}" phải là giá trị đúng/sai.`, 400);
@@ -188,10 +208,10 @@ class SystemService {
     const fromDate = String(query.fromDate || '').trim();
     const toDate = String(query.toDate || '').trim();
     if (fromDate) {
-      assertRule(DATE_REGEX.test(fromDate), 'Định dạng "Từ ngày" không hợp lệ (YYYY-MM-DD).', 400);
+      assertRule(isValidCalendarYmd(fromDate), 'Định dạng "Từ ngày" không hợp lệ (YYYY-MM-DD, ngày thực tế).', 400);
     }
     if (toDate) {
-      assertRule(DATE_REGEX.test(toDate), 'Định dạng "Đến ngày" không hợp lệ (YYYY-MM-DD).', 400);
+      assertRule(isValidCalendarYmd(toDate), 'Định dạng "Đến ngày" không hợp lệ (YYYY-MM-DD, ngày thực tế).', 400);
     }
     if (fromDate && toDate) {
       assertRule(fromDate <= toDate, 'Khoảng thời gian không hợp lệ: "Từ ngày" phải nhỏ hơn hoặc bằng "Đến ngày".', 400);
@@ -370,6 +390,58 @@ class SystemService {
             400,
             'INVALID_BACKUP_FK',
             { count: fkViolations.length, sample: fkViolations.slice(0, 5) },
+          );
+        }
+
+        // Verify financial & stock invariants before committing (prevent tampered backups)
+        const negProducts = this.db
+          .prepare('SELECT id, sku FROM products WHERE stock_qty < 0 OR sale_price < 0 OR cost_price < 0 LIMIT 1')
+          .get();
+        if (negProducts) {
+          throw new NghiepVuException(
+            `Bản sao lưu vi phạm bất biến dữ liệu: sản phẩm "${negProducts.sku}" có tồn kho hoặc giá âm.`,
+            400,
+            'INVALID_BACKUP_INVARIANT',
+          );
+        }
+        const negBatches = this.db
+          .prepare('SELECT id, batch_code FROM product_batches WHERE qty_remaining < 0 LIMIT 1')
+          .get();
+        if (negBatches) {
+          throw new NghiepVuException(
+            `Bản sao lưu vi phạm bất biến dữ liệu: lô "${negBatches.batch_code}" có số lượng còn lại âm.`,
+            400,
+            'INVALID_BACKUP_INVARIANT',
+          );
+        }
+        const todayVn = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+        const stockDrift = this.db
+          .prepare(
+            `SELECT p.id, p.sku, p.stock_qty,
+                    COALESCE((
+                      SELECT SUM(b.qty_remaining) FROM product_batches b
+                      WHERE b.product_id = p.id
+                        AND b.qty_remaining > 0
+                        AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
+                        AND (b.expiry_date = '' OR b.expiry_date > ?)
+                    ), 0) AS salable_sum
+             FROM products p
+             WHERE EXISTS (SELECT 1 FROM product_batches b2 WHERE b2.product_id = p.id)
+               AND p.stock_qty != COALESCE((
+                 SELECT SUM(b.qty_remaining) FROM product_batches b
+                 WHERE b.product_id = p.id
+                   AND b.qty_remaining > 0
+                   AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
+                   AND (b.expiry_date = '' OR b.expiry_date > ?)
+               ), 0)
+             LIMIT 1`,
+          )
+          .get(todayVn, todayVn);
+        if (stockDrift) {
+          throw new NghiepVuException(
+            `Bản sao lưu lệch tồn kho giữa sản phẩm "${stockDrift.sku}" (${stockDrift.stock_qty}) và tổng lô khả dụng (${stockDrift.salable_sum}). Đã hủy phục hồi.`,
+            400,
+            'INVALID_BACKUP_INVARIANT',
           );
         }
 

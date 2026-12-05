@@ -364,7 +364,7 @@ async function supplierRespondModal(purchaseId, isStoreCounter = false) {
               )
             : ''
         }
-        ${field('Ngày giao hàng dự kiến', 'expectedDeliveryDate', po.expectedDeliveryDate || new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10), 'date')}
+        ${field('Ngày giao hàng dự kiến', 'expectedDeliveryDate', po.expectedDeliveryDate || addVnDaysYmd(3), 'date')}
         ${table(
           ['SKU', 'Sản phẩm', 'SL đặt/đề xuất', 'Đơn giá (₫)'],
           (po.items || []).map(
@@ -400,7 +400,7 @@ async function createGrnModal(prefillPurchaseId = '') {
   const targetPoId = (prefillPurchaseId && eligiblePos.some((p) => p.id === prefillPurchaseId) && prefillPurchaseId) || eligiblePos[0].id;
   const detailRes = await api.getPurchase(targetPoId);
   const po = detailRes.item;
-  const defaultExp = new Date(Date.now() + 180 * 86400000).toISOString().slice(0, 10);
+  const defaultExp = addVnDaysYmd(180);
   modalContext = { type: 'grn-create', purchaseId: po.id };
 
   showModal(
@@ -560,7 +560,7 @@ async function purchaseModal(prefillProductId = '', editPurchaseId = '') {
     throw new Error('Sản phẩm hoặc nhà cung cấp đã ngừng hoạt động, không thể nhập hàng (BR-02).');
   }
 
-  const defaultExp = new Date(Date.now() + 180 * 86400000).toISOString().slice(0, 10);
+  const defaultExp = addVnDaysYmd(180);
   const initialSupplierId = editingPo?.supplierId || prefillProd?.supplierId || activeSuppliers[0].id;
   purchaseLines = editingPo
     ? (editingPo.items || []).map((i) => ({
@@ -598,7 +598,7 @@ async function purchaseModal(prefillProductId = '', editPurchaseId = '') {
           ${field('Số lượng nhập (*)', 'qty', 10, 'number', 'id="purchase-qty" min="1" step="1"')}
           ${field('Đơn giá nhập (₫) (*)', 'unitCost', 0, 'number', 'id="purchase-price" min="0" step="1"')}
           ${field('Hạn sử dụng (*)', 'expiryDate', defaultExp, 'date', 'id="purchase-expiry"')}
-          ${field('Ngày sản xuất', 'mfgDate', new Date().toISOString().slice(0, 10), 'date', 'id="purchase-mfg"')}
+          ${field('Ngày sản xuất', 'mfgDate', todayVnYmd(), 'date', 'id="purchase-mfg"')}
           ${field('Mã lô (tự sinh nếu trống)', 'batchCode', '', 'text', 'id="purchase-batch" placeholder="VD: LO-2026-01"')}
         </div>
         <div>

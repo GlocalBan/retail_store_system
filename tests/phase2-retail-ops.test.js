@@ -315,13 +315,20 @@ test('P2-03 (2c): Cashier Shift open/close, cash reconciliation, duplicate open 
 
     const expectedCash = 2000000 + cashOrder.data.item.totalAmount;
 
-    // Live shift metrics check
+    // Live shift metrics check: CASHIER sees blind-masked open shift; MANAGER sees exact live reconciliation
     const cur1 = await srv.reqJson('GET', '/api/shifts/current', { token: cashierToken });
     assert.equal(cur1.status, 200);
     assert.equal(cur1.data.shift.orderCount, 2);
-    assert.equal(cur1.data.shift.cashSales, cashOrder.data.item.totalAmount);
-    assert.equal(cur1.data.shift.nonCashSales, qrOrder.data.item.totalAmount);
-    assert.equal(cur1.data.shift.expectedCash, expectedCash);
+    assert.equal(cur1.data.shift.blindMode, true);
+    assert.equal(cur1.data.shift.expectedCash, null);
+    assert.equal(cur1.data.shift.cashSales, null);
+
+    const mgrLive = await srv.reqJson('GET', '/api/shifts', { token: managerToken });
+    const liveShift = mgrLive.data.items.find((s) => s.id === shiftId);
+    assert.ok(liveShift, 'Manager must see open shift live figures');
+    assert.equal(liveShift.cashSales, cashOrder.data.item.totalAmount);
+    assert.equal(liveShift.nonCashSales, qrOrder.data.item.totalAmount);
+    assert.equal(liveShift.expectedCash, expectedCash);
 
     // Close shift with variance (-5000) and NO note -> 400
     const badClose = await srv.reqJson('POST', `/api/shifts/${shiftId}/close`, {

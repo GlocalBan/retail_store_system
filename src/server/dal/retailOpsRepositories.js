@@ -237,12 +237,39 @@ class BatchRepository {
 
     let syncedProducts = 0;
     const getProdStock = this.db.prepare('SELECT stock_qty FROM products WHERE id = ?');
+    const insertMovement = this.db.prepare(
+      `INSERT INTO stock_movements (
+         id, product_id, stock_before, delta, stock_after,
+         doc_type, doc_id, batch_code, actor_id, actor_name, note, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+    );
+    const getExpiredCodes = this.db.prepare(
+      `SELECT batch_code FROM product_batches
+       WHERE product_id = ? AND status = 'HetHan' AND qty_remaining > 0 AND expiry_date != '' AND expiry_date <= ?`,
+    );
+    const nowIso = new Date().toISOString();
     for (const row of expiredCandidates) {
       const prod = getProdStock.get(row.product_id);
       if (!prod) continue;
+      const beforeStock = Number(prod.stock_qty) || 0;
       const salable = this.sumSalableQty(row.product_id, refDate);
-      if (Number(prod.stock_qty) !== salable) {
+      if (beforeStock !== salable) {
         this.syncProductSalableStock(row.product_id, refDate);
+        const expiredCodes = getExpiredCodes.all(row.product_id, refDate).map((b) => b.batch_code);
+        const delta = salable - beforeStock;
+        insertMovement.run(
+          genId('TK'),
+          row.product_id,
+          beforeStock,
+          delta,
+          salable,
+          'HET_HAN_KHOA_LO',
+          `SWEEP-${refDate}`,
+          expiredCodes.slice(0, 3).join(', '),
+          'Hệ thống FEFO',
+          `Tự động khóa lô quá hạn (<= ${refDate})${expiredCodes.length ? `: ${expiredCodes.join(', ')}` : ''} — đồng bộ tồn khả dụng`,
+          nowIso,
+        );
         syncedProducts += 1;
       }
     }

@@ -53,18 +53,20 @@ document.addEventListener('submit', async (event) => {
         setSubmitLoading(submitBtn, true);
         try {
           const wasForced = Boolean(modalContext?.forced);
-          await api.changePassword({
+          const res = await api.changePassword({
             currentPassword: v.currentPassword,
             newPassword: v.newPassword,
             confirmPassword: v.confirmPassword,
           });
-          if (store.user) store.user.mustChangePassword = false;
+          if (res?.token) setAuthToken(res.token);
+          if (res?.user) store.setAuthenticatedUser(res.user);
+          else if (store.user) store.user.mustChangePassword = false;
           modalContext.forced = false;
           closeModal();
           if (wasForced) {
             navigate(page);
           }
-          notify('Đổi mật khẩu thành công. Nhật ký kiểm toán đã ghi nhận.');
+          notify('Đổi mật khẩu thành công. Phiên cũ đã được thu hồi và Nhật ký kiểm toán đã ghi nhận.');
         } finally {
           setSubmitLoading(submitBtn, false);
         }
@@ -123,6 +125,9 @@ document.addEventListener('submit', async (event) => {
           const res = await api.updateThamSo(updates);
           apiState.thamSo = res.items || [];
           apiState.thamSoLoaded = true;
+          apiState.productsLoaded = false;
+          apiState.nearExpiryLoaded = false;
+          apiState.dashboardLoaded = false;
           syncStoreSettingsFromServer(res.storeConfig);
           render();
           notify('Đã lưu bảng THAM_SO vào CSDL và ghi Nhật ký kiểm toán.');
@@ -176,6 +181,9 @@ document.addEventListener('submit', async (event) => {
           notify(
             `Đã điều chỉnh tồn ${res.item.sku}: ${res.movement.stockBefore} → ${res.movement.stockAfter} và ghi Thẻ kho (${res.movement.docId}).`,
           );
+          apiState.dashboardLoaded = false;
+          apiState.inventoryReportLoaded = false;
+          apiState.nearExpiryLoaded = false;
           await Promise.all([loadProductsData(true), loadStockMovementsData(true)]);
         } finally {
           setSubmitLoading(submitBtn, false);
@@ -279,6 +287,11 @@ document.addEventListener('submit', async (event) => {
           const res = await api.checkoutPos(payload);
           const createdOrder = res.item;
           resetPosCart();
+          apiState.dashboardLoaded = false;
+          apiState.salesReportLoaded = false;
+          apiState.inventoryReportLoaded = false;
+          apiState.nearExpiryLoaded = false;
+          apiState.stockMovementsLoaded = false;
           closeModal();
           notify(`Thanh toán thành công hóa đơn ${createdOrder.id} · ${money(createdOrder.totalAmount)}`);
           await Promise.all([
@@ -567,6 +580,7 @@ document.addEventListener('submit', async (event) => {
             note: (v.note || '').trim(),
           });
           closeModal();
+          apiState.dashboardLoaded = false;
           notify(`Đã ghi nhận chi ${money(Number(v.amount))} · Dư nợ còn ${money(res.item.balanceAmount)}.`);
           await loadPayablesData(true);
         } finally {

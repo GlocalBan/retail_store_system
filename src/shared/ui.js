@@ -43,11 +43,13 @@ function notify(message, error = false) {
 }
 
 function showModal(title, html, wide = false) {
+  if (typeof stopBarcodeCamera === 'function') stopBarcodeCamera();
   const modal = $('#modal');
   modal.className = wide ? 'wide-modal' : '';
   modal.style.width = wide ? '800px' : '540px';
   modal.style.maxWidth = 'calc(100vw - 28px)';
-  modal.innerHTML = `<div class="modal-header"><h2 id="modal-title">${title}</h2>${ib('close-modal', 'close', 'Đóng hộp thoại')}</div>${html}`;
+  const closeBtn = modalContext?.forced ? '' : ib('close-modal', 'close', 'Đóng hộp thoại');
+  modal.innerHTML = `<div class="modal-header"><h2 id="modal-title">${title}</h2>${closeBtn}</div>${html}`;
   hydrateIcons();
   if (!modal.open) modal.showModal();
   setTimeout(() => {
@@ -56,8 +58,11 @@ function showModal(title, html, wide = false) {
   }, 30);
 }
 
-function closeModal() {
-  $('#modal').close();
+function closeModal(force = false) {
+  if (!force && modalContext?.forced) return;
+  if (typeof stopBarcodeCamera === 'function') stopBarcodeCamera();
+  const modal = $('#modal');
+  if (modal?.open) modal.close();
   modalContext = {};
 }
 

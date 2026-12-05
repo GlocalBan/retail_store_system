@@ -6,7 +6,7 @@ const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
 const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()',
 };
 
 function sendJson(res, statusCode, payload, extraHeaders = {}) {
@@ -183,6 +183,13 @@ function createAuthGuards(repos) {
     }
     if (user.status !== 'ACTIVE') {
       throw new UnauthorizedException('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên.');
+    }
+    const currentTv = Number(user.token_version || 1);
+    const tokenTv = payload.tv !== undefined ? Number(payload.tv) : 1;
+    if (tokenTv !== currentTv) {
+      throw new UnauthorizedException(
+        'Phiên đăng nhập đã hết hiệu lực do tài khoản vừa đổi mật khẩu hoặc thay đổi phân quyền. Vui lòng đăng nhập lại.',
+      );
     }
     if (user.must_change_password && !options.allowMustChangePassword) {
       throw new NghiepVuException(

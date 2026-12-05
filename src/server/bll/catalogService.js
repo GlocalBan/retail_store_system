@@ -18,6 +18,7 @@ const DOC_TYPE_LABELS = {
   TRA_HANG: 'Nhập lại hàng trả',
   KIEM_KE: 'Điều chỉnh kiểm kê',
   HUY_HANG: 'Hủy hàng hết hạn / hư hỏng',
+  HET_HAN_KHOA_LO: 'Khóa lô hết hạn (FEFO)',
   TRA_NCC: 'Xuất trả hàng nhà cung cấp',
 };
 
@@ -38,6 +39,14 @@ function todayYmdVn() {
 
 function isValidIsoYmd(v) {
   return /^\d{4}-\d{2}-\d{2}$/.test(String(v || '').trim());
+}
+
+function diffDaysYmd(fromYmd, toYmd) {
+  if (!isValidIsoYmd(fromYmd) || !isValidIsoYmd(toYmd)) return null;
+  const a = Date.parse(`${fromYmd}T00:00:00Z`);
+  const b = Date.parse(`${toYmd}T00:00:00Z`);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  return Math.round((b - a) / 86400000);
 }
 
 function getAvailableProductImages() {
@@ -253,11 +262,13 @@ class CatalogService {
       );
     }
 
+    const today = todayYmdVn();
     if (this.repos.batches && typeof this.repos.batches.sweepExpiredBatches === 'function') {
-      this.repos.batches.sweepExpiredBatches(todayYmdVn());
+      this.repos.batches.sweepExpiredBatches(today);
     }
 
     const rows = this.repos.products.list(filters);
+    const enrichment = this._buildProductBadgeEnrichment(today);
     const rawSummary = this.repos.products.getSummary();
     const summary = {
       total: Number(rawSummary.total || 0),
@@ -272,9 +283,141 @@ class CatalogService {
     }
 
     return {
-      items: rows.map((r) => toProductDto(r, { canViewCost })),
+      items: rows.map((r) => this._enrichProductDto(toProductDto(r, { canViewCost }), enrichment, today)),
       summary,
       filteredCount: rows.length,
+    };
+  }
+
+  _buildProductBadgeEnrichment(today) {
+    const batchMap = new Map();
+    try {
+      const batchRows = this.db
+        .prepare(
+          `SELECT product_id, expiry_date, qty_remaining, status
+           FROM product_batches
+           WHERE qty_remaining > 0 AND status NOT IN ('DaHuy', 'DaHet')`,
+        )
+        .all();
+      for (const b of batchRows) {
+        if (!batchMap.has(b.product_id)) {
+          batchMap.set(b.product_id, { earliestSalableExpiry: '', batches: [], expiredQty: 0 });
+        }
+        const entry = batchMap.get(b.product_id);
+        const qty = Number(b.qty_remaining) || 0;
+        if (b.status === 'HetHan' || (b.expiry_date && b.expiry_date <= today)) {
+          entry.expiredQty += qty;
+        } else {
+          entry.batches.push({ expiryDate: b.expiry_date || '', qty });
+          if (b.expiry_date && (!entry.earliestSalableExpiry || b.expiry_date < entry.earliestSalableExpiry)) {
+            entry.earliestSalableExpiry = b.expiry_date;
+          }
+        }
+      }
+    } catch {
+      // ignore if table unavailable in isolated unit test
+    }
+
+    const activePromos = [];
+    try {
+      const promoRows = this.db
+        .prepare(
+          `SELECT id, code, name, discount_type, discount_value, scope, category_code, near_expiry_days
+           FROM promotions
+           WHERE status = 'DangDienRa'
+             AND start_date <= ?
+             AND end_date >= ?
+             AND used_count < usage_limit`,
+        )
+        .all(today, today);
+      const ppRows = this.db.prepare('SELECT promotion_id, product_id FROM promotion_products').all();
+      const ppMap = new Map();
+      for (const pp of ppRows) {
+        if (!ppMap.has(pp.promotion_id)) ppMap.set(pp.promotion_id, new Set());
+        ppMap.get(pp.promotion_id).add(pp.product_id);
+      }
+      for (const pr of promoRows) {
+        activePromos.push({
+          ...pr,
+          productIds: ppMap.get(pr.id) || new Set(),
+        });
+      }
+    } catch {
+      // ignore
+    }
+
+    const globalNearRow = this.repos.thamSo ? this.repos.thamSo.findByCode('SoNgayCanhBaoCanDate') : null;
+    const defaultNearDays = Number(globalNearRow?.gia_tri) > 0 ? Number(globalNearRow.gia_tri) : 14;
+    return { batchMap, activePromos, defaultNearDays };
+  }
+
+  _enrichProductDto(dto, enrichment, today) {
+    if (!dto) return dto;
+    const entry = enrichment.batchMap.get(dto.id);
+    const earliestExpiry = entry?.earliestSalableExpiry || dto.earliestExpiryDate || '';
+    const warnDays = Number(dto.expiryWarnDays) > 0 ? Number(dto.expiryWarnDays) : enrichment.defaultNearDays;
+    const daysToExpiry = earliestExpiry ? diffDaysYmd(today, earliestExpiry) : null;
+    let nearExpiryQty = 0;
+    if (entry && entry.batches.length > 0) {
+      for (const b of entry.batches) {
+        if (!b.expiryDate) continue;
+        const dl = diffDaysYmd(today, b.expiryDate);
+        if (dl !== null && dl > 0 && dl <= warnDays) {
+          nearExpiryQty += b.qty;
+        }
+      }
+    }
+    const isNearExpiry = Boolean(dto.hasExpiry && daysToExpiry !== null && daysToExpiry > 0 && daysToExpiry <= warnDays);
+    const expiredBatchQty = entry?.expiredQty || 0;
+
+    // Determine best product-relevant active promo (PRODUCT, CATEGORY, NEAR_EXPIRY)
+    let activePromo = null;
+    for (const pr of enrichment.activePromos) {
+      let matches = false;
+      if (pr.scope === 'PRODUCT' && pr.productIds.has(dto.id)) {
+        matches = true;
+      } else if (pr.scope === 'CATEGORY' && pr.category_code === dto.categoryCode) {
+        matches = true;
+      } else if (pr.scope === 'NEAR_EXPIRY') {
+        const promoDays = Number(pr.near_expiry_days) || 14;
+        const hasMatchBatch =
+          entry &&
+          entry.batches.some((b) => {
+            if (!b.expiryDate) return false;
+            const dl = diffDaysYmd(today, b.expiryDate);
+            return dl !== null && dl > 0 && dl <= promoDays;
+          });
+        const catOk = !pr.category_code || pr.category_code === dto.categoryCode;
+        const pidOk = pr.productIds.size === 0 || pr.productIds.has(dto.id);
+        if (hasMatchBatch && catOk && pidOk) matches = true;
+      }
+      if (matches) {
+        const label =
+          pr.discount_type === 'PERCENT'
+            ? `-${pr.discount_value}%`
+            : `-${Number(pr.discount_value).toLocaleString('vi-VN')}₫`;
+        if (!activePromo || (pr.scope === 'NEAR_EXPIRY' && activePromo.scope !== 'NEAR_EXPIRY') || pr.discount_value > activePromo.discountValue) {
+          activePromo = {
+            id: pr.id,
+            code: pr.code,
+            name: pr.name,
+            scope: pr.scope,
+            discountType: pr.discount_type,
+            discountValue: Number(pr.discount_value) || 0,
+            label,
+          };
+        }
+      }
+    }
+
+    return {
+      ...dto,
+      earliestExpiryDate: earliestExpiry,
+      daysToExpiry,
+      isNearExpiry,
+      nearExpiryQty,
+      expiredBatchQty,
+      activePromo,
     };
   }
 
@@ -981,6 +1124,9 @@ class CatalogService {
     if (dup && dup.id !== id) {
       throw new ConflictException(`Nhà cung cấp "${name}" đã tồn tại.`);
     }
+    if (status === 'NgungHopTac' && existing.status !== 'NgungHopTac') {
+      this._assertSupplierCanDeactivate(id, existing.name);
+    }
 
     const updated = withTransaction(this.db, () => {
       const next = this.repos.suppliers.update(id, {
@@ -1010,11 +1156,40 @@ class CatalogService {
     return toSupplierDto(updated);
   }
 
+  _assertSupplierCanDeactivate(supplierId, supplierName) {
+    const openPo = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM purchases
+         WHERE supplier_id = ? AND status IN ('GuiNCC', 'NCCPhanHoi', 'ThuongLuong', 'DaThongNhat', 'DangNhanHang')`,
+      )
+      .get(supplierId);
+    if (Number(openPo?.cnt) > 0) {
+      throw new ConflictException(
+        `Không thể ngừng hợp tác nhà cung cấp "${supplierName}" vì đang có ${openPo.cnt} đơn đặt hàng (PO) chưa hoàn tất.`,
+      );
+    }
+    const unpaidAp = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt, COALESCE(SUM(total_amount - paid_amount), 0) AS rem
+         FROM supplier_payables
+         WHERE supplier_id = ? AND status != 'DaThanhToan' AND (total_amount - paid_amount) > 0`,
+      )
+      .get(supplierId);
+    if (Number(unpaidAp?.cnt) > 0) {
+      throw new ConflictException(
+        `Không thể ngừng hợp tác nhà cung cấp "${supplierName}" vì còn ${unpaidAp.cnt} khoản công nợ chưa tất toán (${Number(unpaidAp.rem).toLocaleString('vi-VN')} ₫).`,
+      );
+    }
+  }
+
   setSupplierStatus(actor, id, status) {
     const existing = this.repos.suppliers.findById(id);
     if (!existing) throw new NotFoundException(`Không tìm thấy nhà cung cấp mã "${id}".`);
     assertRule(['HoatDong', 'NgungHopTac'].includes(status), 'Trạng thái nhà cung cấp không hợp lệ.', 400);
     if (existing.status === status) return toSupplierDto(existing);
+    if (status === 'NgungHopTac') {
+      this._assertSupplierCanDeactivate(id, existing.name);
+    }
 
     const updated = withTransaction(this.db, () => {
       const next = this.repos.suppliers.update(id, { status });

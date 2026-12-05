@@ -42,8 +42,17 @@ function handleNavigationAction(a) {
         resetApiCaches();
         if (typeof resetPosCart === 'function') resetPosCart();
         posHeldOrders = [];
+        try {
+          sessionStorage.removeItem('rf_pos_held_orders');
+        } catch {}
         productsTab = 'products';
         inventoryTab = 'stock';
+        promotionsTab = 'promotions';
+        purchasesTab = 'pos';
+        filters = {};
+        pagination = {};
+        chartDays = 7;
+        activeCategory = 'Tất cả';
         window.location.hash = '';
         loginScreen();
         notify('Bạn đã đăng xuất an toàn.');
@@ -79,12 +88,17 @@ function handleNavigationAction(a) {
       break;
 
     case 'confirm': {
+      if (window.__confirmInFlight) break;
       const fn = modalContext.onConfirm;
       closeModal();
       if (typeof fn === 'function') {
+        window.__confirmInFlight = true;
         Promise.resolve()
           .then(() => fn())
-          .catch((err) => notify(err?.message || 'Thao tác thất bại.', true));
+          .catch((err) => notify(err?.message || 'Thao tác thất bại.', true))
+          .finally(() => {
+            window.__confirmInFlight = false;
+          });
       }
       break;
     }
@@ -103,17 +117,55 @@ function handleNavigationAction(a) {
       const lowList = apiState.productsLoaded
         ? (apiState.products || []).filter((p) => p.status === 'DangKinhDoanh' && Number(p.stockQty) <= Number(p.minStock || 15))
         : (apiState.dashboardData?.queues?.lowStockProducts || []);
-      showModal(
-        'Thông báo cửa hàng',
-        `<div class="modal-content stack">${
-          lowList
-            .slice(0, 12)
+      const nearExpiryProducts = apiState.productsLoaded
+        ? (apiState.products || []).filter((p) => p.isNearExpiry || Number(p.expiredBatchQty || 0) > 0)
+        : [];
+      const nearExpirySummary = apiState.nearExpiry?.summary || null;
+      const queues = apiState.dashboardData?.queues || {};
+      const pendingItems = [
+        queues.pendingReturns ? `<strong>${number(queues.pendingReturns)}</strong> phiếu trả hàng chờ duyệt` : '',
+        queues.pendingAudits ? `<strong>${number(queues.pendingAudits)}</strong> phiếu kiểm kê chờ xử lý` : '',
+        queues.draftPurchases ? `<strong>${number(queues.draftPurchases)}</strong> đơn nhập hàng đang nháp/thương lượng` : '',
+        queues.pendingWriteOffs ? `<strong>${number(queues.pendingWriteOffs)}</strong> phiếu xuất hủy chờ duyệt` : '',
+      ].filter(Boolean);
+
+      const blocks = [];
+      if (pendingItems.length) {
+        blocks.push(
+          `<div class="note blue"><strong>Hàng đợi chờ duyệt:</strong> ${pendingItems.join(' · ')}</div>`,
+        );
+      }
+      if (nearExpirySummary && (nearExpirySummary.expiredCount > 0 || nearExpirySummary.nearExpiryCount > 0)) {
+        blocks.push(
+          `<div class="note red"><strong>Cảnh báo hạn sử dụng (FEFO):</strong> ${number(nearExpirySummary.expiredCount)} lô quá hạn (${number(nearExpirySummary.expiredQty)} đv) · ${number(nearExpirySummary.nearExpiryCount)} lô cận date (${number(nearExpirySummary.nearExpiryQty)} đv).</div>`,
+        );
+      } else if (nearExpiryProducts.length) {
+        blocks.push(
+          ...nearExpiryProducts.slice(0, 6).map(
+            (p) =>
+              `<div class="note red"><strong>${e(p.name)}</strong> (${e(p.sku)}) · ${
+                Number(p.expiredBatchQty || 0) > 0
+                  ? `Có ${number(p.expiredBatchQty)} đv quá hạn`
+                  : `Cận date còn ${p.daysToExpiry <= 0 ? 'hết hạn hôm nay' : `${p.daysToExpiry} ngày`} (${number(p.nearExpiryQty || p.stockQty)} đv)`
+              }</div>`,
+          ),
+        );
+      }
+      if (lowList.length) {
+        blocks.push(
+          ...lowList
+            .slice(0, 10)
             .map(
               (p) =>
                 `<div class="note yellow"><strong>${e(p.name)}</strong> · Tồn hiện tại: ${number(p.stockQty)} / tối thiểu ${number(p.minStock || 15)}.</div>`,
-            )
-            .join('') || empty('Kho hàng đủ hàng', 'Không có mặt hàng nào ở mức tồn kho tối thiểu.')
-        }<div class="row gap8 wrap">${store.can('purchases') ? action('navigate-modal', 'Xem phiếu nhập', 'truck', '', 'data-page="purchases"') : ''}${store.can('returns') ? action('navigate-modal', 'Xem phiếu trả hàng', 'return', '', 'data-page="returns"') : ''}</div></div>`,
+            ),
+        );
+      }
+      showModal(
+        'Thông báo cửa hàng',
+        `<div class="modal-content stack">${
+          blocks.join('') || empty('Cửa hàng vận hành ổn định', 'Không có mặt hàng nào ở mức tồn kho tối thiểu, cận date hoặc chờ duyệt.')
+        }<div class="row gap8 wrap">${store.can('inventory') ? action('navigate-modal', 'Xem lô cận date & kho', 'box', '', 'data-page="inventory"') : ''}${store.can('purchases') ? action('navigate-modal', 'Xem phiếu nhập', 'truck', '', 'data-page="purchases"') : ''}${store.can('returns') ? action('navigate-modal', 'Xem phiếu trả hàng', 'return', '', 'data-page="returns"') : ''}</div></div>`,
       );
       break;
     }

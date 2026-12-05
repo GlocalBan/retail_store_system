@@ -97,7 +97,7 @@ function handleSettingsAction(a) {
       break;
 
     case 'backup': {
-      store.requirePermission('THAM_SO_MANAGE');
+      store.requirePermission('BACKUP_MANAGE');
       api
         .exportBackup()
         .then((snapshot) => {
@@ -113,7 +113,7 @@ function handleSettingsAction(a) {
     }
 
     case 'restore-backup-trigger': {
-      store.requirePermission('THAM_SO_MANAGE');
+      store.requirePermission('BACKUP_MANAGE');
       const fileInput = $('#restore-backup-file');
       if (!fileInput) break;
       fileInput.value = '';
@@ -151,13 +151,12 @@ function handleSettingsAction(a) {
     }
 
     case 'report-preset': {
-      const today = new Date();
-      const toDate = today.toISOString().slice(0, 10);
+      const toDate = todayVnYmd();
       let fromDate = toDate;
       if (a.preset === '7d') {
-        fromDate = new Date(today.getTime() - 6 * 86400000).toISOString().slice(0, 10);
+        fromDate = addVnDaysYmd(-6);
       } else if (a.preset === '30d') {
-        fromDate = new Date(today.getTime() - 29 * 86400000).toISOString().slice(0, 10);
+        fromDate = addVnDaysYmd(-29);
       } else if (a.preset === 'month') {
         fromDate = `${toDate.slice(0, 8)}01`;
       }

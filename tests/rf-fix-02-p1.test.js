@@ -891,11 +891,17 @@ test('P1-F05-02: Cross-cashier cash refund (thungan CA001 sold, quanly CA002 ref
     assert.equal(app.status, 200);
     assert.equal(app.data.item.refundShiftId, ca2Id);
 
-    // Verify CA001 (thungan) is NOT double-deducted: cashRefunds = 0, expectedCash = 177,760
-    const ca1Live = await srv.reqJson('GET', '/api/shifts/current', { token: cashierToken });
-    assert.equal(ca1Live.data.shift.cashSales, 77760);
-    assert.equal(ca1Live.data.shift.cashRefunds, 0, 'Original shift CA001 must NOT be deducted when CA002 paid out the cash refund');
-    assert.equal(ca1Live.data.shift.expectedCash, 177760);
+    // Verify CA001 (thungan) is blind-masked for cashier and NOT double-deducted in manager live view: cashRefunds = 0, expectedCash = 177,760
+    const ca1Blind = await srv.reqJson('GET', '/api/shifts/current', { token: cashierToken });
+    assert.equal(ca1Blind.data.shift.blindMode, true);
+    assert.equal(ca1Blind.data.shift.expectedCash, null);
+
+    const mgrShifts = await srv.reqJson('GET', '/api/shifts', { token: managerToken });
+    const ca1Live = mgrShifts.data.items.find((s) => s.id === ca1Id);
+    assert.ok(ca1Live);
+    assert.equal(ca1Live.cashSales, 77760);
+    assert.equal(ca1Live.cashRefunds, 0, 'Original shift CA001 must NOT be deducted when CA002 paid out the cash refund');
+    assert.equal(ca1Live.expectedCash, 177760);
 
     // Verify CA002 (quanly) deducted exactly once: cashRefunds = 77,760, expectedCash = 22,240
     const ca2Live = await srv.reqJson('GET', '/api/shifts/current', { token: managerToken });
@@ -1000,10 +1006,13 @@ test('P1-F05-04: VIETQR refund does NOT alter physical cash expectedCash of eith
     assert.equal(app.status, 200);
     assert.equal(app.data.item.refundShiftId, null, 'Non-cash VIETQR refund must not bind to a physical cash shift');
 
-    const ca1 = await srv.reqJson('GET', '/api/shifts/current', { token: cashierToken });
+    const ca1Blind = await srv.reqJson('GET', '/api/shifts/current', { token: cashierToken });
+    assert.equal(ca1Blind.data.shift.blindMode, true);
+    const mgrShifts = await srv.reqJson('GET', '/api/shifts', { token: managerToken });
+    const ca1 = mgrShifts.data.items.find((s) => s.id === ca1Blind.data.shift.id);
     const ca2 = await srv.reqJson('GET', '/api/shifts/current', { token: managerToken });
-    assert.equal(ca1.data.shift.cashRefunds, 0);
-    assert.equal(ca1.data.shift.expectedCash, 50000);
+    assert.equal(ca1.cashRefunds, 0);
+    assert.equal(ca1.expectedCash, 50000);
     assert.equal(ca2.data.shift.cashRefunds, 0);
     assert.equal(ca2.data.shift.expectedCash, 30000);
   } finally {

@@ -85,6 +85,8 @@ class StaffService {
     const supplierId = String(input.supplierId || input.supplier_id || '').trim() || null;
     if (roleCode === 'SUPPLIER') {
       assertRule(Boolean(supplierId), 'Tài khoản vai trò Nhà cung cấp bắt buộc gắn với một Nhà cung cấp.', 400);
+      const supplier = this.repos.suppliers.findById(supplierId);
+      assertRule(Boolean(supplier), `Nhà cung cấp mã "${supplierId}" không tồn tại trong hệ thống.`, 400);
     }
 
     const created = withTransaction(this.db, () => {
@@ -156,6 +158,11 @@ class StaffService {
       input.supplierId !== undefined || input.supplier_id !== undefined
         ? String(input.supplierId ?? input.supplier_id ?? '').trim() || null
         : existing.supplier_id || null;
+    if (roleCode === 'SUPPLIER') {
+      assertRule(Boolean(supplierId), 'Tài khoản vai trò Nhà cung cấp bắt buộc gắn với một Nhà cung cấp.', 400);
+      const supplier = this.repos.suppliers.findById(supplierId);
+      assertRule(Boolean(supplier), `Nhà cung cấp mã "${supplierId}" không tồn tại trong hệ thống.`, 400);
+    }
     const updateFields = {
       full_name: fullName,
       email,
@@ -174,6 +181,15 @@ class StaffService {
     if (newPassword.length > 0) {
       assertRule(newPassword.length >= 6 && newPassword.length <= 100, 'Mật khẩu mới phải từ 6 đến 100 ký tự.', 400);
       updateFields.password_hash = hashPassword(newPassword);
+    }
+
+    const shouldRevokeSessions =
+      newPassword.length > 0 ||
+      existing.role_code !== roleCode ||
+      nextStatus === 'LOCKED' ||
+      (roleCode === 'SUPPLIER' && existing.supplier_id !== supplierId);
+    if (shouldRevokeSessions) {
+      updateFields.token_version = Number(existing.token_version || 1) + 1;
     }
 
     const updated = withTransaction(this.db, () => {

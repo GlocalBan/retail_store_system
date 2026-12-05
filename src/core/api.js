@@ -308,11 +308,31 @@ function buildQuery(params = {}) {
   return qs.toString() ? `?${qs.toString()}` : '';
 }
 
+function todayVnYmd() {
+  return new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+}
+
+function addVnDaysYmd(days = 0) {
+  return new Date(Date.now() + 7 * 3600000 + Number(days || 0) * 86400000).toISOString().slice(0, 10);
+}
+
+function genIdempotencyKey(prefix = 'rf') {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `${prefix}-${crypto.randomUUID()}`;
+    }
+  } catch {
+    // fallback below
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
 async function apiRequest(method, url, body = null, options = {}) {
   const headers = { Accept: 'application/json' };
   const token = getAuthToken();
   if (token) headers.Authorization = `Bearer ${token}`;
   if (body !== null) headers['Content-Type'] = 'application/json';
+  if (options.idempotencyKey) headers['Idempotency-Key'] = String(options.idempotencyKey);
 
   const res = await fetch(url, {
     method,
@@ -410,14 +430,16 @@ const api = {
   getPurchase: (id) => apiRequest('GET', `/api/purchases/${encodeURIComponent(id)}`),
   createPurchase: (data) => apiRequest('POST', '/api/purchases', data),
   updatePurchase: (id, data) => apiRequest('PUT', `/api/purchases/${encodeURIComponent(id)}`, data),
-  confirmPurchase: (id) => apiRequest('POST', `/api/purchases/${encodeURIComponent(id)}/confirm`, {}),
+  confirmPurchase: (id, idempotencyKey = genIdempotencyKey('po')) =>
+    apiRequest('POST', `/api/purchases/${encodeURIComponent(id)}/confirm`, {}, { idempotencyKey }),
   cancelPurchase: (id, reason = '') =>
     apiRequest('POST', `/api/purchases/${encodeURIComponent(id)}/cancel`, { reason }),
 
   listStockAudits: (params = {}) => apiRequest('GET', `/api/stock-audits${buildQuery(params)}`),
   getStockAudit: (id) => apiRequest('GET', `/api/stock-audits/${encodeURIComponent(id)}`),
   createStockAudit: (data) => apiRequest('POST', '/api/stock-audits', data),
-  approveStockAudit: (id) => apiRequest('POST', `/api/stock-audits/${encodeURIComponent(id)}/approve`, {}),
+  approveStockAudit: (id, idempotencyKey = genIdempotencyKey('audit')) =>
+    apiRequest('POST', `/api/stock-audits/${encodeURIComponent(id)}/approve`, {}, { idempotencyKey }),
   cancelStockAudit: (id, reason = '') =>
     apiRequest('POST', `/api/stock-audits/${encodeURIComponent(id)}/cancel`, { reason }),
 
@@ -435,14 +457,16 @@ const api = {
   updateCustomer: (id, data) => apiRequest('PUT', `/api/customers/${encodeURIComponent(id)}`, data),
   getCustomerHistory: (id) => apiRequest('GET', `/api/customers/${encodeURIComponent(id)}/history`),
 
-  checkoutPos: (data) => apiRequest('POST', '/api/pos/checkout', data),
+  checkoutPos: (data, idempotencyKey = genIdempotencyKey('pos')) =>
+    apiRequest('POST', '/api/pos/checkout', data, { idempotencyKey }),
   listOrders: (params = {}) => apiRequest('GET', `/api/orders${buildQuery(params)}`),
   getOrder: (id) => apiRequest('GET', `/api/orders/${encodeURIComponent(id)}`),
 
   listReturns: (params = {}) => apiRequest('GET', `/api/returns${buildQuery(params)}`),
   getReturn: (id) => apiRequest('GET', `/api/returns/${encodeURIComponent(id)}`),
   createReturn: (data) => apiRequest('POST', '/api/returns', data),
-  approveReturn: (id) => apiRequest('POST', `/api/returns/${encodeURIComponent(id)}/approve`, {}),
+  approveReturn: (id, idempotencyKey = genIdempotencyKey('ret')) =>
+    apiRequest('POST', `/api/returns/${encodeURIComponent(id)}/approve`, {}, { idempotencyKey }),
   rejectReturn: (id, reason = '') =>
     apiRequest('POST', `/api/returns/${encodeURIComponent(id)}/reject`, { reason }),
 
@@ -457,7 +481,8 @@ const api = {
   listWriteOffs: (params = {}) => apiRequest('GET', `/api/writeoffs${buildQuery(params)}`),
   getWriteOff: (id) => apiRequest('GET', `/api/writeoffs/${encodeURIComponent(id)}`),
   createWriteOff: (data) => apiRequest('POST', '/api/writeoffs', data),
-  approveWriteOff: (id) => apiRequest('POST', `/api/writeoffs/${encodeURIComponent(id)}/approve`, {}),
+  approveWriteOff: (id, idempotencyKey = genIdempotencyKey('wo')) =>
+    apiRequest('POST', `/api/writeoffs/${encodeURIComponent(id)}/approve`, {}, { idempotencyKey }),
   cancelWriteOff: (id, reason = '') =>
     apiRequest('POST', `/api/writeoffs/${encodeURIComponent(id)}/cancel`, { reason }),
 
@@ -494,18 +519,19 @@ const api = {
   listGrns: (params = {}) => apiRequest('GET', `/api/grns${buildQuery(params)}`),
   getGrn: (id) => apiRequest('GET', `/api/grns/${encodeURIComponent(id)}`),
   createGrn: (data) => apiRequest('POST', '/api/grns', data),
-  confirmGrn: (id) => apiRequest('POST', `/api/grns/${encodeURIComponent(id)}/confirm`, {}),
+  confirmGrn: (id, idempotencyKey = genIdempotencyKey('grn')) =>
+    apiRequest('POST', `/api/grns/${encodeURIComponent(id)}/confirm`, {}, { idempotencyKey }),
 
   listPayables: (params = {}) => apiRequest('GET', `/api/payables${buildQuery(params)}`),
   getPayable: (id) => apiRequest('GET', `/api/payables/${encodeURIComponent(id)}`),
-  recordSupplierPayment: (id, data) =>
-    apiRequest('POST', `/api/payables/${encodeURIComponent(id)}/pay`, data),
+  recordSupplierPayment: (id, data, idempotencyKey = genIdempotencyKey('pay')) =>
+    apiRequest('POST', `/api/payables/${encodeURIComponent(id)}/pay`, data, { idempotencyKey }),
 
   listSupplierReturns: (params = {}) => apiRequest('GET', `/api/supplier-returns${buildQuery(params)}`),
   getSupplierReturn: (id) => apiRequest('GET', `/api/supplier-returns/${encodeURIComponent(id)}`),
   createSupplierReturn: (data) => apiRequest('POST', '/api/supplier-returns', data),
-  approveSupplierReturn: (id) =>
-    apiRequest('POST', `/api/supplier-returns/${encodeURIComponent(id)}/approve`, {}),
+  approveSupplierReturn: (id, idempotencyKey = genIdempotencyKey('sret')) =>
+    apiRequest('POST', `/api/supplier-returns/${encodeURIComponent(id)}/approve`, {}, { idempotencyKey }),
 
   submitBlindCount: (id, data) =>
     apiRequest('POST', `/api/stock-audits/${encodeURIComponent(id)}/count`, data),
@@ -933,11 +959,10 @@ async function loadReturnsData(force = false) {
 }
 
 function getDefaultReportRange(days = 30) {
-  const end = new Date();
-  const start = new Date(end.getTime() - (Math.max(1, Number(days) || 30) - 1) * 86400000);
+  const span = Math.max(1, Number(days) || 30);
   return {
-    fromDate: start.toISOString().slice(0, 10),
-    toDate: end.toISOString().slice(0, 10),
+    fromDate: addVnDaysYmd(-(span - 1)),
+    toDate: todayVnYmd(),
   };
 }
 

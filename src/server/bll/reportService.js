@@ -1008,7 +1008,7 @@ class ReportService {
     };
   }
 
-  getInventoryReport({ categoryCode = '' } = {}) {
+  getInventoryReport({ categoryCode = '' } = {}, { canViewValuation = true } = {}) {
     if (this.repos.batches && typeof this.repos.batches.sweepExpiredBatches === 'function') {
       this.repos.batches.sweepExpiredBatches(todayYmdVn());
     }
@@ -1053,16 +1053,17 @@ class ReportService {
           categoryName: r.category_name,
           skuCount: 0,
           stockQty: 0,
-          costValue: 0,
-          retailValue: 0,
+          ...(canViewValuation ? { costValue: 0, retailValue: 0 } : {}),
           lowStockCount: 0,
         });
       }
       const c = catMap.get(r.category_code);
       c.skuCount += 1;
       c.stockQty += stockQty;
-      c.costValue += costValue;
-      c.retailValue += retailValue;
+      if (canViewValuation) {
+        c.costValue += costValue;
+        c.retailValue += retailValue;
+      }
       if (isLow) c.lowStockCount += 1;
 
       const dto = {
@@ -1078,10 +1079,8 @@ class ReportService {
         stockQty,
         minStock,
         deficit: Math.max(0, minStock - stockQty),
-        costPrice,
         salePrice,
-        costValue,
-        retailValue,
+        ...(canViewValuation ? { costPrice, costValue, retailValue } : {}),
         isLowStock: isLow,
         isOutOfStock: isOut,
       };
@@ -1089,18 +1088,25 @@ class ReportService {
       if (isLow) lowStockItems.push(dto);
     }
 
-    const byCategory = [...catMap.values()].sort((a, b) => b.costValue - a.costValue);
+    const byCategory = [...catMap.values()].sort((a, b) =>
+      canViewValuation ? (b.costValue || 0) - (a.costValue || 0) : b.stockQty - a.stockQty,
+    );
 
     return {
       filters: { categoryCode: cleanCat },
+      canViewValuation: Boolean(canViewValuation),
       summary: {
         totalSku: rows.length,
         activeSku,
         inactiveSku,
         totalStockQty,
-        totalCostValue,
-        totalRetailValue,
-        potentialMarginValue: totalRetailValue - totalCostValue,
+        ...(canViewValuation
+          ? {
+              totalCostValue,
+              totalRetailValue,
+              potentialMarginValue: totalRetailValue - totalCostValue,
+            }
+          : {}),
         lowStockCount,
         outOfStockCount,
       },
