@@ -175,7 +175,7 @@ const productImage = (p, cls = 'product-thumb-img', attrs = '') => {
   const src = useThumb
     ? (p && p.thumbUrl) || fullSrc.replace(/^assets\/images\/products\//, 'assets/images/products/thumbs/')
     : fullSrc;
-  return `<img class="${cls}" src="${e(src)}" alt="${e((p && p.name) || 'Sản phẩm')}" loading="lazy" decoding="async" onerror="this.onerror=null;this.src='${e(fullSrc)}'" ${attrs} />`;
+  return `<img class="${cls}" src="${e(src)}" data-fallback-src="${e(fullSrc)}" alt="${e((p && p.name) || 'Sản phẩm')}" loading="lazy" decoding="async" onerror="this.onerror=null;this.src=this.dataset.fallbackSrc" ${attrs} />`;
 };
 const expiryBadge = (expiryDate, compact = false) => {
   const info = getExpiryInfo ? getExpiryInfo(expiryDate) : { status: 'valid', label: 'Còn hạn', color: 'green' };

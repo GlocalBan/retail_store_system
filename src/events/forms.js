@@ -284,7 +284,21 @@ document.addEventListener('submit', async (event) => {
               lineDiscount: Math.max(0, Math.round(Number(i.lineDiscount || 0))),
             })),
           };
-          const res = await api.checkoutPos(payload);
+          const attemptFingerprint = JSON.stringify({
+            customerId: payload.customerId,
+            promotionCode: payload.promotionCode,
+            voucherCode: payload.voucherCode,
+            paymentMethod: payload.paymentMethod,
+            paymentRef: payload.paymentRef,
+            items: payload.items,
+          });
+          if (!posCart.checkoutAttempt || posCart.checkoutAttempt.fingerprint !== attemptFingerprint) {
+            posCart.checkoutAttempt = {
+              fingerprint: attemptFingerprint,
+              key: genIdempotencyKey('pos'),
+            };
+          }
+          const res = await api.checkoutPos(payload, posCart.checkoutAttempt.key);
           const createdOrder = res.item;
           resetPosCart();
           apiState.dashboardLoaded = false;

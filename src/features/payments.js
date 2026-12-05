@@ -387,12 +387,12 @@ function checkoutModal(method = 'CASH') {
           requiresShift
             ? `<div class="note red mb12" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
                 <span><strong>Chưa mở ca bán hàng:</strong> Giao dịch Tiền mặt (CASH) bắt buộc mở ca thu ngân để đối soát két tiền (F-05C).</span>
-                ${store.hasPermission('SHIFT_MANAGE') ? action('shift-open-modal', 'Mở ca ngay', 'clock', 'small primary') : ''}
+                ${store.hasPermission('SHIFT_MANAGE') ? action('shift-open', 'Mở ca ngay', 'clock', 'small primary') : ''}
               </div>`
             : softShiftHint
               ? `<div class="note yellow mb12" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
                   <span><strong>Gợi ý:</strong> Bạn chưa mở ca bán hàng — đơn thanh toán không tiền mặt vẫn được phép tạo nhưng sẽ không gắn vào báo cáo ca.</span>
-                  ${store.hasPermission('SHIFT_MANAGE') ? action('shift-open-modal', 'Mở ca', 'clock', 'small') : ''}
+                  ${store.hasPermission('SHIFT_MANAGE') ? action('shift-open', 'Mở ca', 'clock', 'small') : ''}
                 </div>`
               : ''
         }

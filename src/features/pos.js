@@ -833,6 +833,7 @@ function resetPosCart() {
     appliedVoucher: null,
     voucherError: '',
     note: '',
+    checkoutAttempt: null,
   };
   customerSearchState.query = '';
   customerSearchState.customerId = '';

@@ -85,6 +85,10 @@ $('#modal').addEventListener('cancel', (event) => {
   }
 });
 
+$('#modal').addEventListener('close', () => {
+  if (typeof stopBarcodeCamera === 'function') stopBarcodeCamera();
+});
+
 $('#modal').addEventListener('click', (event) => {
   if (event.target === $('#modal')) {
     if (modalContext && modalContext.forced) return;

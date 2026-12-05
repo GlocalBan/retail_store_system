@@ -1251,7 +1251,11 @@ class SalesService {
       });
       return s;
     });
-    return toShiftDto(created, { orderCount: 0, cashSales: 0, nonCashSales: 0, cashRefunds: 0 });
+    return toShiftDto(
+      created,
+      { orderCount: 0, cashSales: 0, nonCashSales: 0, cashRefunds: 0 },
+      { blind: actor.role_code === 'CASHIER' },
+    );
   }
 
   closeShift(actor, shiftId, input = {}) {
