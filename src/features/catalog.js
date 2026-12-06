@@ -196,7 +196,10 @@ function customersApiView() {
   const sumPts = apiState.customersSummary || {
     totalOutstandingPoints: entries.reduce((s, x) => s + Number(x.loyaltyPoints || 0), 0),
     holdersCount: entries.filter((x) => Number(x.loyaltyPoints || 0) > 0).length,
-    estimatedLiabilityVnd: entries.reduce((s, x) => s + Number(x.loyaltyValueVnd || 0), 0),
+    estimatedLiabilityVnd: entries.reduce(
+      (s, x) => s + Number(x.estimatedPointValueVnd ?? x.loyaltyValueVnd ?? 0),
+      0,
+    ),
     pointValue: Number(store.data.settings.loyaltyPointValue ?? 1000),
   };
 
@@ -250,7 +253,7 @@ function customersApiView() {
                   <td class="name">${e(x.name)}</td>
                   <td>${e(x.phone)}</td>
                   <td>${e(x.email || '—')}</td>
-                  <td><strong>${number(x.loyaltyPoints || 0)} điểm</strong><div class="sub">${money(x.loyaltyValueVnd || 0)}</div></td>
+                  <td><strong>${number(x.loyaltyPoints || 0)} điểm</strong><div class="sub">${money(x.estimatedPointValueVnd ?? x.loyaltyValueVnd ?? Number(x.loyaltyPoints || 0) * Number(store.data.settings.loyaltyPointValue ?? 1000))}</div></td>
                   <td>${number(x.orderCount || 0)}</td>
                   <td class="money name">${money(x.netSpent || 0)}</td>
                   <td>${x.active ? badge('Hoạt động', 'green') : badge('Tạm ngừng', 'gray')}</td>
@@ -297,7 +300,7 @@ async function customerPointsModal(customerId) {
       `<div class="modal-content stack">
         <div class="detail-grid">
           <div><small>Mã khách hàng</small><strong><code>${e(c.id)}</code></strong></div>
-          <div><small>Số dư điểm hiện tại</small><strong class="positive" style="font-size:17px">${number(c.loyaltyPoints || 0)} điểm</strong><div class="sub">${money(c.loyaltyValueVnd || 0)} (${money(cfg.pointValue || 1000)}/điểm)</div></div>
+          <div><small>Số dư điểm hiện tại</small><strong class="positive" style="font-size:17px">${number(c.loyaltyPoints || 0)} điểm</strong><div class="sub">${money(summary.estimatedValueVnd ?? c.estimatedPointValueVnd ?? c.loyaltyValueVnd ?? Number(c.loyaltyPoints || 0) * Number(cfg.pointValue || 1000))} (${money(cfg.pointValue || 1000)}/điểm)</div></div>
           <div><small>Đã tích / Hoàn lại</small><strong>+${number(summary.totalEarned || 0)} / +${number(summary.totalRestored || 0)}</strong></div>
           <div><small>Đã đổi / Thu hồi</small><strong>${number(summary.totalRedeemed || 0)} / ${number(summary.totalClawedBack || 0)}</strong></div>
         </div>
