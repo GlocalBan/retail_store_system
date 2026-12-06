@@ -309,7 +309,7 @@ function inventoryView() {
     content = `
       <div class="panel-body" style="padding-bottom:12px">
         <div class="note">
-          <strong>Kiểm kê mù &amp; Tách biệt nhiệm vụ (BR-06):</strong> Phiếu kiểm mù (<code>DangDem</code>) ẩn tồn hệ thống với nhân viên đếm; lệch vượt ngưỡng tự chuyển <strong>Đếm lại vòng 2</strong> (bắt buộc người khác đếm); <strong>cấm tự duyệt</strong>; lệch ≥ 2.000.000 ₫ yêu cầu Admin duyệt; tự đối chiếu biến động phát sinh sau chốt sổ khi duyệt.
+          <strong>Kiểm kê mù &amp; Tách biệt nhiệm vụ (BR-06):</strong> Phiếu kiểm mù (<code>DangDem</code>) ẩn tồn hệ thống với nhân viên đếm; lệch vượt ngưỡng tự chuyển <strong>Đếm lại vòng 2</strong> (bắt buộc người khác đếm); <strong>cấm tự duyệt</strong>; lệch ≥ 2.000.000 ₫ yêu cầu Quản lý độc lập (khác người lập/đếm) duyệt; tự đối chiếu biến động phát sinh sau chốt sổ khi duyệt.
         </div>
       </div>
       <div class="table-tools wrap">
@@ -342,7 +342,7 @@ function inventoryView() {
                 const canDoRecount = a.status === 'ChoDemLai' && canAuditCreate;
                 const canDoApprove = a.status === 'ChoDuyet' && canApprove;
                 return `<tr>
-                  <td class="name"><code>${e(a.id)}</code>${a.requiresAdminApproval ? '<div class="sub"><span class="badge red">Cần Admin duyệt</span></div>' : ''}</td>
+                  <td class="name"><code>${e(a.id)}</code>${a.requiresAdminApproval ? '<div class="sub"><span class="badge red">Cần Quản lý độc lập duyệt</span></div>' : ''}</td>
                   <td>${date(a.createdAt)}</td>
                   <td>${e(a.createdByName)}${a.assignedToName ? `<div class="sub">Đếm: ${e(a.assignedToName)}</div>` : ''}</td>
                   <td>${number(a.itemCount)} SP</td>
@@ -669,7 +669,7 @@ async function auditDetailModal(auditId) {
       }
       ${
         a.requiresAdminApproval && isPending
-          ? '<div class="note red"><strong>Phân cấp duyệt Admin:</strong> Tổng giá trị chênh lệch vượt ngưỡng <code>NguongDuyetKiemKeAdmin</code> — chỉ Quản trị viên (Admin) khác người lập/đếm mới được phê duyệt.</div>'
+          ? '<div class="note red"><strong>Phân cấp duyệt kiểm kê lớn:</strong> Tổng giá trị chênh lệch vượt ngưỡng <code>NguongDuyetKiemKeAdmin</code> — bắt buộc Quản lý cửa hàng độc lập (khác người lập và người kiểm đếm) phê duyệt.</div>'
           : ''
       }
       ${table(
@@ -716,7 +716,7 @@ async function auditDetailModal(auditId) {
         a.status === 'DaDuyet'
           ? '<div class="note green"><strong>Đã hoàn tất điều chỉnh tồn kho:</strong> Hệ thống đã tự đối chiếu biến động phát sinh sau chốt sổ, cập nhật lô hàng, tồn sản phẩm và ghi Thẻ kho (<code>KIEM_KE</code>) trong 1 Transaction.</div>'
           : isPending && !canApprove
-            ? '<div class="note yellow">Phiếu đang <strong>Chờ duyệt</strong>. Cần Quản lý hoặc Admin (khác người lập/đếm) xác nhận.</div>'
+            ? '<div class="note yellow">Phiếu đang <strong>Chờ duyệt</strong>. Cần Quản lý cửa hàng (khác người lập/đếm) xác nhận.</div>'
             : ''
       }
     </div>

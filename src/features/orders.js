@@ -105,7 +105,10 @@ function receiptHTML(o) {
   const pm = o.paymentMethod ?? o.payment ?? 'CASH';
   const subtotal = Number(o.subtotal || 0);
   const invoiceDiscount = Number(o.invoiceDiscount ?? o.discount ?? 0);
-  const afterDiscount = Math.max(0, subtotal - invoiceDiscount);
+  const pointsRedeemed = Number(o.pointsRedeemed || 0);
+  const pointsDiscount = Number(o.pointsDiscount || 0);
+  const pointsEarned = Number(o.pointsEarned || 0);
+  const afterDiscount = Math.max(0, subtotal - invoiceDiscount - pointsDiscount);
   const taxRate = Number(o.taxRate ?? 0);
   const taxAmount = Number(o.taxAmount ?? o.tax ?? 0);
   const totalAmount = Number(o.totalAmount ?? o.total ?? 0);
@@ -164,9 +167,19 @@ function receiptHTML(o) {
             })()
           : ''
       }
+      ${
+        pointsDiscount > 0
+          ? `<div class="between positive"><span>2b. Quy đổi điểm thưởng (${number(pointsRedeemed)} điểm · trước VAT)</span><span class="money">− ${money(pointsDiscount)}</span></div>`
+          : ''
+      }
       <div class="between"><span>3. Tiền sau giảm</span><span class="money">${money(afterDiscount)}</span></div>
       <div class="between"><span>4. Thuế VAT (${taxRate}%)</span><span class="money">${money(taxAmount)}</span></div>
       <div class="between grand"><span>5. Tổng thanh toán</span><span class="money">${money(totalAmount)}</span></div>
+      ${
+        pointsEarned > 0
+          ? `<div class="between positive"><span>Điểm tích lũy từ hóa đơn</span><strong>+ ${number(pointsEarned)} điểm</strong></div>`
+          : ''
+      }
       <div class="between"><span>Khách đưa / Đã nhận</span><span class="money">${money(cashReceived)}</span></div>
       <div class="between"><span>Tiền thối lại</span><span class="money">${money(cashChange)}</span></div>
       ${

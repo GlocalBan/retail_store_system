@@ -73,6 +73,12 @@ const apiState = {
   activePromotions: [],
   activePromotionsLoaded: false,
   customers: [],
+  customersSummary: {
+    totalOutstandingPoints: 0,
+    holdersCount: 0,
+    estimatedLiabilityVnd: 0,
+    pointValue: 1000,
+  },
   customersLoaded: false,
   orders: [],
   ordersSummary: { total: 0, paidCount: 0, returnedCount: 0, grossRevenue: 0, refundedTotal: 0, netRevenue: 0 },
@@ -295,6 +301,11 @@ function syncStoreSettingsFromServer(storeConfig) {
     bankOwner: storeConfig.bankOwner || store.data.settings.bankOwner,
     receiptNote: storeConfig.receiptNote ?? store.data.settings.receiptNote,
     demoMode: storeConfig.demoMode !== undefined ? Boolean(storeConfig.demoMode) : store.data.settings.demoMode,
+    loyaltyEnabled: storeConfig.loyaltyEnabled !== undefined ? Boolean(storeConfig.loyaltyEnabled) : true,
+    loyaltyEarnAmountPerPoint: Number(storeConfig.loyaltyEarnAmountPerPoint ?? 20000),
+    loyaltyPointValue: Number(storeConfig.loyaltyPointValue ?? 1000),
+    loyaltyMinRedeemPoints: Number(storeConfig.loyaltyMinRedeemPoints ?? 10),
+    loyaltyMaxRedeemPct: Number(storeConfig.loyaltyMaxRedeemPct ?? 50),
   });
 }
 
@@ -456,6 +467,10 @@ const api = {
   createCustomer: (data) => apiRequest('POST', '/api/customers', data),
   updateCustomer: (id, data) => apiRequest('PUT', `/api/customers/${encodeURIComponent(id)}`, data),
   getCustomerHistory: (id) => apiRequest('GET', `/api/customers/${encodeURIComponent(id)}/history`),
+  getCustomerPoints: (id, params = {}) =>
+    apiRequest('GET', `/api/customers/${encodeURIComponent(id)}/points${buildQuery(params)}`),
+  adjustCustomerPoints: (id, data, idempotencyKey = genIdempotencyKey('lpt')) =>
+    apiRequest('POST', `/api/customers/${encodeURIComponent(id)}/points/adjust`, data, { idempotencyKey }),
 
   checkoutPos: (data, idempotencyKey = genIdempotencyKey('pos')) =>
     apiRequest('POST', '/api/pos/checkout', data, { idempotencyKey }),
@@ -884,6 +899,7 @@ async function loadCustomersData(force = false) {
       status: filters.customerStatus || '',
     });
     apiState.customers = res.items || [];
+    apiState.customersSummary = res.summary || apiState.customersSummary;
     apiState.customersLoaded = true;
   } catch (err) {
     notify(err.message, true);

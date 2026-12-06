@@ -175,8 +175,22 @@ const productImage = (p, cls = 'product-thumb-img', attrs = '') => {
   const src = useThumb
     ? (p && p.thumbUrl) || fullSrc.replace(/^assets\/images\/products\//, 'assets/images/products/thumbs/')
     : fullSrc;
-  return `<img class="${cls}" src="${e(src)}" data-fallback-src="${e(fullSrc)}" alt="${e((p && p.name) || 'Sản phẩm')}" loading="lazy" decoding="async" onerror="this.onerror=null;this.src=this.dataset.fallbackSrc" ${attrs} />`;
+  return `<img class="${cls}" src="${e(src)}" data-fallback-src="${e(fullSrc)}" alt="${e((p && p.name) || 'Sản phẩm')}" loading="lazy" decoding="async" ${attrs} />`;
 };
+if (typeof document !== 'undefined' && !window.__rfImgFallbackBound) {
+  window.__rfImgFallbackBound = true;
+  document.addEventListener(
+    'error',
+    (ev) => {
+      const img = ev.target;
+      if (img && img.tagName === 'IMG' && img.dataset.fallbackSrc && img.dataset.fallbackApplied !== '1') {
+        img.dataset.fallbackApplied = '1';
+        img.src = img.dataset.fallbackSrc;
+      }
+    },
+    true,
+  );
+}
 const expiryBadge = (expiryDate, compact = false) => {
   const info = getExpiryInfo ? getExpiryInfo(expiryDate) : { status: 'valid', label: 'Còn hạn', color: 'green' };
   if (compact) {
@@ -259,6 +273,14 @@ const pages = [
   ['settings', 'Tham số & Cấu hình', 'settings', 'QUẢN TRỊ HỆ THỐNG'],
   ['audit-logs', 'Nhật ký kiểm toán', 'shield', 'QUẢN TRỊ HỆ THỐNG'],
 ];
+function getDefaultPageForUser(user) {
+  if (!user) return 'pos';
+  const rolePages = ACCESS[user.role] || [];
+  const allowed = rolePages.find((p) => store.can(p));
+  if (allowed) return allowed;
+  if (store.can('staff')) return 'staff';
+  return 'forbidden';
+}
 let page = 'dashboard',
   forbiddenAttempt = '',
   filters = {},
@@ -282,6 +304,7 @@ let posCart = {
   voucherCode: '',
   appliedVoucher: null,
   voucherError: '',
+  redeemPoints: 0,
   note: '',
 };
 let posHeldOrders = [];

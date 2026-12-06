@@ -1,6 +1,6 @@
 function forbiddenView(attemptedPage = '') {
   const u = store.user;
-  const homePage = (ACCESS[u?.role] || ['pos'])[0];
+  const homePage = getDefaultPageForUser(u);
   const targetMeta = pages.find((p) => p[0] === attemptedPage);
   const targetLabel = targetMeta ? targetMeta[1] : attemptedPage || 'Chức năng không xác định';
   const requiredPerm = PAGE_PERMISSIONS[attemptedPage] || 'RESTRICTED';

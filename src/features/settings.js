@@ -44,6 +44,25 @@ function settingsView() {
             ${field('Số tài khoản VietQR', 'SoTaiKhoanVietQR', val('SoTaiKhoanVietQR', s.bankAccount), 'text', 'maxlength="60"')}
             ${field('Chủ tài khoản VietQR', 'ChuTaiKhoanVietQR', val('ChuTaiKhoanVietQR', s.bankOwner), 'text', 'maxlength="150"', true)}
             ${textField('Lời nhắn cuối hóa đơn', 'LoiNhanHoaDon', val('LoiNhanHoaDon', s.receiptNote))}
+            <div class="full">
+              <hr style="border:none;border-top:1px solid #e2e8f0;margin:6px 0 4px">
+              <strong style="font-size:13px;color:#0f172a">Chương trình tích điểm thành viên (TICH_DIEM)</strong>
+            </div>
+            ${selectField(
+              'Kích hoạt tích & đổi điểm',
+              'TichDiemKichHoat',
+              [
+                ['true', 'Đang bật (Khách thành viên tích & đổi điểm)'],
+                ['false', 'Tạm tắt'],
+              ],
+              val('TichDiemKichHoat', 'true'),
+              '',
+              true,
+            )}
+            ${field('Số tiền mua tích 1 điểm (₫) (*)', 'TienTichMotDiem', val('TienTichMotDiem', 20000), 'number', 'required min="1000" max="10000000" step="1"')}
+            ${field('Giá trị quy đổi 1 điểm (₫) (*)', 'GiaTriMotDiem', val('GiaTriMotDiem', 1000), 'number', 'required min="100" max="1000000" step="1"')}
+            ${field('Số điểm đổi tối thiểu / đơn (*)', 'DiemDoiToiThieu', val('DiemDoiToiThieu', 10), 'number', 'required min="1" max="10000" step="1"')}
+            ${field('Giới hạn giảm từ điểm tối đa (% tiền hàng) (*)', 'TyLeDoiDiemToiDaPct', val('TyLeDoiDiemToiDaPct', 50), 'number', 'required min="0" max="100" step="1"')}
             <div class="full row gap8">
               <button class="btn primary" type="submit">${icon('check')}Lưu tham số hệ thống</button>
               ${action('tham-so-reload', 'Tải lại từ CSDL', 'clock', '')}
@@ -74,7 +93,7 @@ function settingsView() {
             ? `<section class="panel">
           <div class="panel-head"><h2>Sao lưu &amp; Phục hồi CSDL SQLite</h2>${badge('Chỉ Admin (BACKUP_MANAGE)', 'blue')}</div>
           <div class="panel-body stack">
-            <p class="sub">Xuất bản sao lưu toàn bộ 35 bảng nghiệp vụ SQLite dưới dạng JSON, hoặc phục hồi nguyên tử (ACID — tự kiểm tra toàn vẹn khóa ngoại, bất biến tồn kho và rollback 100% nếu tệp lỗi). Nhật ký kiểm toán và tài khoản Admin luôn được bảo toàn.</p>
+            <p class="sub">Xuất bản sao lưu toàn bộ 36 bảng nghiệp vụ SQLite dưới dạng JSON, hoặc phục hồi nguyên tử (ACID — tự kiểm tra toàn vẹn khóa ngoại, bất biến tồn kho/điểm thưởng và rollback 100% nếu tệp lỗi). Nhật ký kiểm toán và tài khoản Admin luôn được bảo toàn.</p>
             <div class="row gap8 wrap">
               ${action('backup', 'Xuất bản sao lưu (JSON)', 'download', 'primary')}
               ${action('restore-backup-trigger', 'Phục hồi từ tệp sao lưu', 'upload', '')}

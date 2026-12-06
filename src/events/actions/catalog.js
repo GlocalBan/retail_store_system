@@ -219,6 +219,10 @@ function handleCatalogAction(a) {
       customerHistory(a.id);
       break;
 
+    case 'customer-points':
+      customerPointsModal(a.id);
+      break;
+
     default:
       return false;
   }

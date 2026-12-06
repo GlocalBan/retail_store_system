@@ -18,7 +18,7 @@
     if (typeof restoreHeldOrdersFromStorage === 'function') restoreHeldOrdersFromStorage();
 
     const hashPage = getRouteFromHash();
-    const defaultPage = (ACCESS[res.user.role] || ['pos'])[0];
+    const defaultPage = getDefaultPageForUser(res.user);
     if (hashPage) {
       if (store.can(hashPage)) {
         page = hashPage;

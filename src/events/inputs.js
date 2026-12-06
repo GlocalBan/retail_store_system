@@ -59,6 +59,20 @@ document.addEventListener('input', (event) => {
   if (el.id === 'cart-note') {
     posCart.note = el.value;
   }
+  if (el.dataset.input === 'pos-redeem-points' || el.id === 'pos-redeem-points') {
+    const raw = String(el.value).trim();
+    posCart.redeemPoints = raw === '' ? 0 : Math.max(0, Math.floor(Number(raw) || 0));
+    posCart.checkoutAttempt = null;
+    const caret = el.selectionStart;
+    render();
+    const refocused = $('#pos-redeem-points');
+    if (refocused && document.activeElement !== refocused) {
+      refocused.focus();
+      try {
+        if (caret !== null) refocused.setSelectionRange(caret, caret);
+      } catch {}
+    }
+  }
   if (el.dataset.input === 'cart-direct-qty') {
     if (String(el.value).trim() === '') return;
     const qty = Math.max(1, Math.floor(Number(el.value) || 1));
@@ -137,6 +151,11 @@ document.addEventListener('change', async (event) => {
     }
     if (el.id === 'cart-note') {
       posCart.note = el.value;
+    }
+    if (el.dataset.input === 'pos-redeem-points' || el.id === 'pos-redeem-points') {
+      posCart.redeemPoints = Math.max(0, Math.floor(Number(el.value) || 0));
+      posCart.checkoutAttempt = null;
+      render();
     }
     if (el.dataset.input === 'cart-direct-qty') {
       const item = posCart.items.find((i) => i.productId === el.dataset.id);

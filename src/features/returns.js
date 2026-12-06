@@ -16,7 +16,7 @@ function returnsView() {
     heading(
       'BÁN HÀNG / ĐỔI TRẢ',
       'Trả hàng & hoàn tiền',
-      `Cho phép lập phiếu trả hàng cho hóa đơn Đã thanh toán trong hạn ${returnDays} ngày (đọc từ THAM_SO). Duyệt hoàn tiền do Quản lý/Admin xác nhận trong 1 Transaction.`,
+      'Cho phép lập phiếu trả hàng cho hóa đơn Đã thanh toán trong hạn ${returnDays} ngày (đọc từ THAM_SO). Duyệt hoàn tiền do Quản lý cửa hàng xác nhận trong 1 Transaction.'.replace('${returnDays}', String(returnDays)),
       canCreate ? action('return-new', 'Tạo phiếu trả hàng', 'plus', 'primary') : '',
     ) +
     stats([
@@ -37,7 +37,7 @@ function returnsView() {
           <p class="sub">${
             canApprove
               ? 'Bạn có quyền phê duyệt / từ chối phiếu trả hàng ở trạng thái Chờ duyệt.'
-              : 'Thu ngân được lập phiếu trả hàng trong hạn; thao tác Duyệt hoàn tiền thuộc quyền Quản lý / Admin.'
+              : 'Thu ngân được lập phiếu trả hàng trong hạn; thao tác Duyệt hoàn tiền thuộc quyền Quản lý cửa hàng.'
           }</p>
         </div>
       </div>
@@ -80,7 +80,7 @@ function returnsView() {
       }
       <div class="panel-body">
         <div class="note yellow">
-          <strong>Quy tắc BR-05 &amp; BR-06:</strong> Phiếu ở trạng thái <em>Chờ duyệt</em> chưa cộng tồn kho và chưa trừ doanh thu ròng. Khi Quản lý / Admin bấm <strong>Xác nhận hoàn tiền</strong>, hệ thống cộng hoàn tồn kho (nếu hàng nguyên vẹn) + ghi Thẻ kho <code>TRA_HANG</code> + cập nhật trạng thái hóa đơn trong <strong>1 Transaction nguyên tử</strong>.
+          <strong>Quy tắc BR-05 &amp; BR-06:</strong> Phiếu ở trạng thái <em>Chờ duyệt</em> chưa cộng tồn kho và chưa trừ doanh thu ròng. Khi Quản lý cửa hàng bấm <strong>Xác nhận hoàn tiền</strong>, hệ thống cộng hoàn tồn kho (nếu hàng nguyên vẹn) + ghi Thẻ kho <code>TRA_HANG</code> + cập nhật trạng thái hóa đơn trong <strong>1 Transaction nguyên tử</strong>.
         </div>
       </div>
     </section>`
@@ -227,10 +227,26 @@ async function returnDetail(returnId) {
           ),
         )}
         <div class="stack mt16">
+          ${
+            Number(r.pointShortfallDeduction || 0) > 0
+              ? `<div class="between"><span>Giá trị hàng hoàn trước cấn trừ điểm:</span><strong class="money">${money(r.baseRefundAmount ?? Number(r.refundAmount || 0) + Number(r.pointShortfallDeduction || 0))}</strong></div>
+                 <div class="between negative"><span>Cấn trừ thiếu điểm đã thu hồi:</span><strong class="money">−${money(r.pointShortfallDeduction)}</strong></div>`
+              : ''
+          }
           <div class="between">
-            <strong>${r.status === 'DaXacNhan' ? 'Tổng tiền đã hoàn' : 'Tổng tiền hoàn dự kiến'}:</strong>
+            <strong>${r.status === 'DaXacNhan' ? 'Tổng tiền thực hoàn' : 'Tổng tiền hoàn dự kiến'}:</strong>
             <strong class="money" style="font-size:18px;color:#0f766e">${money(r.refundAmount)}</strong>
           </div>
+          ${
+            Number(r.pointsRestored || 0) > 0 || Number(r.pointsClawback || 0) > 0
+              ? `<div class="note">
+                  <strong>Quyết toán điểm thưởng:</strong>
+                  ${Number(r.pointsRestored || 0) > 0 ? `Hoàn trả <strong>+${number(r.pointsRestored)} điểm</strong> đã đổi` : ''}
+                  ${Number(r.pointsRestored || 0) > 0 && Number(r.pointsClawback || 0) > 0 ? ' · ' : ''}
+                  ${Number(r.pointsClawback || 0) > 0 ? `Thu hồi <strong>−${number(r.pointsClawback)} điểm</strong> đã tích từ hóa đơn` : ''}
+                </div>`
+              : ''
+          }
           <p class="sub">
             Lý do: <strong>${e(r.reason)}</strong><br>
             Tình trạng hàng trả: <strong>${r.restock ? 'Hàng nguyên vẹn (Cộng hoàn tồn kho & ghi Thẻ kho TRA_HANG)' : 'Hàng lỗi / Hư hỏng (Không cộng tồn kho bán)'}</strong><br>
@@ -244,7 +260,7 @@ async function returnDetail(returnId) {
                   ${
                     canApprove
                       ? 'Kiểm tra tình trạng hàng thực nhận trước khi duyệt. Thao tác Xác nhận sẽ cập nhật tồn kho, Thẻ kho và tiền hoàn trong 1 Transaction nguyên tử.'
-                      : 'Phiếu đang chờ Quản lý cửa hàng hoặc Quản trị viên phê duyệt hoàn tiền.'
+                      : 'Phiếu đang chờ Quản lý cửa hàng khác người lập phiếu phê duyệt hoàn tiền.'
                   }
                 </div>`
               : ''

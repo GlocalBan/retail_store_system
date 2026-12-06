@@ -151,7 +151,7 @@ function promotionsView() {
       <div class="panel-head">
         <div>
           <h2>Danh sách chương trình khuyến mãi</h2>
-          <p class="sub">Chỉ vai trò Admin và Quản lý cửa hàng được tạo, chỉnh sửa hoặc thay đổi trạng thái khuyến mãi.</p>
+          <p class="sub">Chỉ vai trò Quản lý cửa hàng (<code>PROMOTION_MANAGE</code>) được tạo, chỉnh sửa hoặc thay đổi trạng thái khuyến mãi.</p>
         </div>
       </div>
       <div class="table-tools">

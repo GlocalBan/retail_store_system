@@ -30,7 +30,7 @@ document.addEventListener('submit', async (event) => {
             const cfg = await api.getStoreConfig();
             syncStoreSettingsFromServer(cfg.storeConfig);
           } catch {}
-          const defaultPage = (ACCESS[res.user.role] || ['pos'])[0];
+          const defaultPage = getDefaultPageForUser(res.user);
           forbiddenAttempt = '';
           page = defaultPage;
           window.location.hash = `#/${defaultPage}`;
@@ -274,6 +274,7 @@ document.addEventListener('submit', async (event) => {
             customerId: posCart.customerId || null,
             promotionCode: mode === 'PROMO' ? posCart.appliedPromotion?.code || '' : '',
             voucherCode: mode === 'VOUCHER' ? posCart.appliedVoucher?.code || '' : '',
+            redeemPoints: Math.max(0, Math.floor(Number(posCart.redeemPoints || 0))),
             paymentMethod,
             cashReceived: paymentMethod === 'CASH' ? Number(cashVal || 0) : 0,
             paymentRef: (v.paymentRef || '').trim(),
@@ -288,6 +289,7 @@ document.addEventListener('submit', async (event) => {
             customerId: payload.customerId,
             promotionCode: payload.promotionCode,
             voucherCode: payload.voucherCode,
+            redeemPoints: payload.redeemPoints,
             paymentMethod: payload.paymentMethod,
             paymentRef: payload.paymentRef,
             items: payload.items,
@@ -306,10 +308,12 @@ document.addEventListener('submit', async (event) => {
           apiState.inventoryReportLoaded = false;
           apiState.nearExpiryLoaded = false;
           apiState.stockMovementsLoaded = false;
+          apiState.customersLoaded = false;
           closeModal();
           notify(`Thanh toán thành công hóa đơn ${createdOrder.id} · ${money(createdOrder.totalAmount)}`);
           await Promise.all([
             loadPosData(true),
+            store.hasPermission('CUSTOMER_MANAGE') ? loadCustomersData(true) : Promise.resolve(),
             store.hasPermission('ORDER_VIEW') ? loadOrdersData(true) : Promise.resolve(),
           ]);
           await orderDetail(createdOrder.id);
@@ -466,6 +470,28 @@ document.addEventListener('submit', async (event) => {
           }
           closeModal();
           await loadCustomersData(true);
+        } finally {
+          setSubmitLoading(submitBtn, false);
+        }
+        break;
+      }
+      case 'customer-points-adjust-form': {
+        setSubmitLoading(submitBtn, true);
+        try {
+          const deltaPoints = Number(v.deltaPoints);
+          if (!Number.isSafeInteger(deltaPoints) || deltaPoints === 0) {
+            throw new Error('Số điểm điều chỉnh phải là số nguyên khác 0.');
+          }
+          const reason = (v.reason || '').trim();
+          if (reason.length < 5) {
+            throw new Error('Vui lòng nhập lý do điều chỉnh điểm (tối thiểu 5 ký tự).');
+          }
+          const res = await api.adjustCustomerPoints(modalContext.id, { deltaPoints, reason });
+          notify(
+            `Đã điều chỉnh ${deltaPoints > 0 ? `+${deltaPoints}` : deltaPoints} điểm cho khách hàng "${res.customer?.name || modalContext.id}" (Số dư mới: ${number(res.customer?.loyaltyPoints || 0)} điểm).`,
+          );
+          await loadCustomersData(true);
+          await customerPointsModal(modalContext.id);
         } finally {
           setSubmitLoading(submitBtn, false);
         }
@@ -759,7 +785,7 @@ document.addEventListener('submit', async (event) => {
             items: selections,
           });
           closeModal();
-          notify(`Đã lập phiếu trả hàng ${res.item.id} (Chờ Quản lý/Admin duyệt hoàn tiền).`);
+          notify(`Đã lập phiếu trả hàng ${res.item.id} (Chờ Quản lý duyệt hoàn tiền).`);
           await Promise.all([
             loadReturnsData(true),
             store.hasPermission('ORDER_VIEW') ? loadOrdersData(true) : Promise.resolve(),

@@ -22,7 +22,7 @@ function computePosCartPricing() {
           productId: i.productId,
           name: i.name,
           maxAllowed,
-          message: `"${i.name}": Thu ngân chỉ được giảm tối đa ${maxCashierPct}% (${money(maxAllowed)}). Yêu cầu Quản lý/Admin thực hiện.`,
+          message: `"${i.name}": Thu ngân chỉ được giảm tối đa ${maxCashierPct}% (${money(maxAllowed)}). Yêu cầu Quản lý cửa hàng thực hiện.`,
         });
       }
     }
@@ -89,10 +89,46 @@ function computePosCartPricing() {
     }
   }
 
-  const afterDiscount = Math.max(0, subtotal - invoiceDiscount);
+  const afterPromo = Math.max(0, subtotal - invoiceDiscount);
+  const loyaltyEnabled = store.data.settings.loyaltyEnabled !== false;
+  const earnAmountPerPoint = Math.max(1000, Number(store.data.settings.loyaltyEarnAmountPerPoint ?? 20000));
+  const pointValue = Math.max(1, Number(store.data.settings.loyaltyPointValue ?? 1000));
+  const minRedeemPoints = Math.max(1, Number(store.data.settings.loyaltyMinRedeemPoints ?? 10));
+  const maxRedeemPct = Math.min(100, Math.max(0, Number(store.data.settings.loyaltyMaxRedeemPct ?? 50)));
+  const activeCustomer = posCart.customerId
+    ? (apiState.customers || []).find((c) => c.id === posCart.customerId && c.active)
+    : null;
+  const customerPoints = Number(activeCustomer?.loyaltyPoints || 0);
+  const maxPointsByOrder = pointValue > 0 ? Math.floor(Math.floor((afterPromo * maxRedeemPct) / 100) / pointValue) : 0;
+  const maxRedeemablePoints =
+    loyaltyEnabled && activeCustomer && afterPromo > 0 ? Math.max(0, Math.min(customerPoints, maxPointsByOrder)) : 0;
+
+  const requestedRedeem =
+    loyaltyEnabled && activeCustomer ? Math.max(0, Math.floor(Number(posCart.redeemPoints || 0))) : 0;
+  let pointsHint = '';
+  let pointsValid = true;
+  let pointsDiscount = 0;
+  if (requestedRedeem > 0) {
+    if (requestedRedeem < minRedeemPoints) {
+      pointsValid = false;
+      pointsHint = `Số điểm đổi tối thiểu là ${number(minRedeemPoints)} điểm.`;
+    } else if (requestedRedeem > customerPoints) {
+      pointsValid = false;
+      pointsHint = `Khách hàng chỉ có ${number(customerPoints)} điểm.`;
+    } else if (requestedRedeem * pointValue > Math.floor((afterPromo * maxRedeemPct) / 100)) {
+      pointsValid = false;
+      pointsHint = `Vượt giới hạn tối đa ${maxRedeemPct}% tiền hàng (${number(maxPointsByOrder)} điểm).`;
+    } else {
+      pointsDiscount = Math.min(afterPromo, requestedRedeem * pointValue);
+    }
+  }
+
+  const afterDiscount = Math.max(0, afterPromo - pointsDiscount);
   const taxRate = Number(store.data.settings.taxRate ?? 8);
   const taxAmount = Math.round((afterDiscount * taxRate) / 100);
   const totalAmount = Math.max(0, afterDiscount + taxAmount);
+  const pointsEarned =
+    loyaltyEnabled && activeCustomer && earnAmountPerPoint > 0 ? Math.floor(totalAmount / earnAmountPerPoint) : 0;
 
   return {
     grossBeforeLineDiscount,
@@ -101,6 +137,20 @@ function computePosCartPricing() {
     discountMode: mode,
     invoiceDiscount,
     discountLabel,
+    afterPromo,
+    loyaltyEnabled,
+    activeCustomer,
+    customerPoints,
+    pointValue,
+    minRedeemPoints,
+    maxRedeemPct,
+    maxRedeemablePoints,
+    requestedRedeem,
+    redeemPoints: pointsValid ? requestedRedeem : 0,
+    pointsDiscount,
+    pointsEarned,
+    pointsValid,
+    pointsHint,
     afterDiscount,
     taxRate,
     taxAmount,
@@ -486,16 +536,41 @@ function posView() {
             }
           </div>
 
+          ${
+            t.loyaltyEnabled && t.activeCustomer && store.hasPermission('LOYALTY_VIEW')
+              ? `<div class="promo-section mt8" id="pos-loyalty-box">
+                  <div class="between">
+                    <span class="section-label">${icon('tag')} Điểm thưởng: <strong>${number(t.customerPoints)} điểm</strong> (${money(t.customerPoints * t.pointValue)})</span>
+                    <small class="sub">Tối thiểu ${number(t.minRedeemPoints)}đ · Tối đa ${number(t.maxRedeemablePoints)}đ</small>
+                  </div>
+                  <div class="row gap8 mt8">
+                    <input id="pos-redeem-points" data-input="pos-redeem-points" type="number" min="0" max="${Math.max(0, t.customerPoints)}" step="1" value="${Number(posCart.redeemPoints || 0)}" aria-label="Số điểm muốn đổi" placeholder="Nhập số điểm đổi…" style="flex:1;height:36px;padding:0 10px;border:1px solid #d1d5db;border-radius:8px;text-align:right">
+                    ${action('pos-redeem-max', 'Dùng tối đa', '', 'small primary', t.maxRedeemablePoints >= t.minRedeemPoints ? '' : 'disabled title="Chưa đủ điều kiện đổi điểm tối thiểu"')}
+                    ${Number(posCart.redeemPoints || 0) > 0 ? action('pos-redeem-clear', 'Bỏ', 'close', 'small') : ''}
+                  </div>
+                  ${
+                    t.pointsDiscount > 0
+                      ? `<div class="applied-tag green mt8"><span>Đang quy đổi <strong>${number(t.redeemPoints)} điểm</strong> (giảm trước VAT):</span><strong>−${money(t.pointsDiscount)}</strong></div>`
+                      : !t.pointsValid && t.pointsHint
+                        ? `<div class="error-text mt8" role="alert">${e(t.pointsHint)}</div>`
+                        : ''
+                  }
+                </div>`
+              : ''
+          }
+
           <div class="cart-summary">
             <div class="between"><span>1. Tạm tính${t.totalLineDiscount > 0 ? ` (đã trừ giảm dòng ${money(t.totalLineDiscount)})` : ''}</span><span class="money">${money(t.subtotal)}</span></div>
             <div class="between ${t.invoiceDiscount ? 'positive' : ''}"><span>2. Giảm giá hóa đơn${t.discountLabel ? ` (${e(t.discountLabel)})` : ''}</span><span class="money">−${money(t.invoiceDiscount)}</span></div>
+            ${t.pointsDiscount > 0 ? `<div class="between positive"><span>2b. Quy đổi điểm (${number(t.redeemPoints)}đ · trước VAT)</span><span class="money">−${money(t.pointsDiscount)}</span></div>` : ''}
             <div class="between"><span>3. Tiền sau giảm</span><span class="money">${money(t.afterDiscount)}</span></div>
             <div class="between"><span>4. Thuế VAT (${t.taxRate}% · THAM_SO)</span><span class="money">${money(t.taxAmount)}</span></div>
+            ${t.activeCustomer && t.loyaltyEnabled ? `<div class="between"><span>Điểm tích dự kiến</span><strong class="positive">+${number(t.pointsEarned)} điểm</strong></div>` : ''}
           </div>
 
           ${
             t.hasLineDiscountViolation
-              ? `<div class="note red mt8" role="alert"><strong>Vượt hạn mức giảm giá Thu ngân (${t.maxCashierPct}%):</strong> Vui lòng giảm mức chiết khấu dòng hàng về trong hạn mức hoặc nhờ Quản lý / Admin duyệt thanh toán.</div>`
+              ? `<div class="note red mt8" role="alert"><strong>Vượt hạn mức giảm giá Thu ngân (${t.maxCashierPct}%):</strong> Vui lòng giảm mức chiết khấu dòng hàng về trong hạn mức hoặc nhờ Quản lý cửa hàng duyệt thanh toán.</div>`
               : ''
           }
 
@@ -832,6 +907,7 @@ function resetPosCart() {
     voucherCode: '',
     appliedVoucher: null,
     voucherError: '',
+    redeemPoints: 0,
     note: '',
     checkoutAttempt: null,
   };

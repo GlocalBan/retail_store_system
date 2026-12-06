@@ -196,6 +196,7 @@ function handleSalesAction(a) {
         posCart.promoError = '';
         posCart.appliedVoucher = null;
         posCart.voucherError = '';
+        posCart.redeemPoints = 0;
       }
       render();
       if (typeof schedulePosDiscountRevalidation === 'function') schedulePosDiscountRevalidation();
@@ -215,6 +216,20 @@ function handleSalesAction(a) {
 
     case 'pos-discount-mode':
       setPosDiscountMode(a.mode || 'NONE');
+      break;
+
+    case 'pos-redeem-max': {
+      const t = computePosCartPricing();
+      posCart.redeemPoints = t.maxRedeemablePoints;
+      posCart.checkoutAttempt = null;
+      render();
+      break;
+    }
+
+    case 'pos-redeem-clear':
+      posCart.redeemPoints = 0;
+      posCart.checkoutAttempt = null;
+      render();
       break;
 
     case 'apply-promo-code': {
@@ -296,6 +311,7 @@ function handleSalesAction(a) {
         return acc;
       }, []);
       if (!posCart.discountMode) posCart.discountMode = posCart.appliedVoucher ? 'VOUCHER' : posCart.appliedPromotion ? 'PROMO' : 'NONE';
+      posCart.redeemPoints = Number(posCart.redeemPoints || 0);
       customerSearchState.customerId = posCart.customerId || '';
       const cust = (apiState.customers || []).find((c) => c.id === posCart.customerId);
       customerSearchState.query = cust ? `${cust.name} (${cust.phone})` : '';

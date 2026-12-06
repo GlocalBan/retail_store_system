@@ -403,8 +403,14 @@ function checkoutModal(method = 'CASH') {
               ? `<div class="between positive"><span>2. Giảm giá hóa đơn (${e(t.discountLabel || '')})</span><span class="money">−${money(t.invoiceDiscount)}</span></div>`
               : ''
           }
+          ${
+            t.pointsDiscount > 0
+              ? `<div class="between positive"><span>2b. Quy đổi điểm (${number(t.redeemPoints)}đ · trước VAT)</span><span class="money">−${money(t.pointsDiscount)}</span></div>`
+              : ''
+          }
           <div class="between"><span class="muted">3. Tiền sau giảm</span><span class="money">${money(t.afterDiscount)}</span></div>
           <div class="between"><span class="muted">4. Thuế VAT (${t.taxRate}% · THAM_SO)</span><span class="money">${money(t.taxAmount)}</span></div>
+          ${t.activeCustomer && t.loyaltyEnabled ? `<div class="between"><span class="muted">Điểm tích lũy sau thanh toán</span><strong class="positive">+${number(t.pointsEarned)} điểm</strong></div>` : ''}
         </div>
         <div class="payment-total">5. TỔNG THANH TOÁN ĐỦ 100%<b>${money(t.totalAmount)}</b></div>
         <div class="payment-methods">

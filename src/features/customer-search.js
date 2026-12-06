@@ -33,7 +33,10 @@ function customerLookupHTML() {
 }
 
 function selectedCustomerHTML(customer) {
-  return `<span class="customer-selected">${icon('user')}<span><strong>${e(customer.name)}</strong><small>${e(customer.phone)}</small></span>${ib('customer-clear', 'close', 'Bỏ chọn khách hàng')}</span>`;
+  const canLoyalty = store.hasPermission('LOYALTY_VIEW');
+  const pts = Number(customer.loyaltyPoints || 0);
+  const ptVal = Number(store.data.settings.loyaltyPointValue ?? 1000);
+  return `<span class="customer-selected">${icon('user')}<span><strong>${e(customer.name)}</strong><small>${e(customer.phone)}${canLoyalty ? ` · ${number(pts)} điểm (${money(pts * ptVal)})` : ''}</small></span>${ib('customer-clear', 'close', 'Bỏ chọn khách hàng')}</span>`;
 }
 
 function matchingPhoneCustomers(query) {
@@ -98,6 +101,7 @@ function searchCustomerPhone(input) {
   const customer = (apiState.customers || []).find((c) => c.id === posCart.customerId);
   if (customer && phoneDigits(query) !== phoneDigits(customer.phone)) {
     posCart.customerId = '';
+    posCart.redeemPoints = 0;
     customerSearchState.customerId = '';
     $('#customer-phone-status').innerHTML = '<span class="muted">Khách lẻ · Chưa gắn hồ sơ thành viên</span>';
   }
@@ -109,12 +113,14 @@ function selectPhoneCustomer(customerId) {
   const customer = (apiState.customers || []).find((c) => c.id === customerId && c.active);
   if (!customer) throw new Error('Khách hàng không còn hoạt động.');
   posCart.customerId = customer.id;
+  posCart.redeemPoints = 0;
   hideCustomerSuggestions();
   render();
 }
 
 function clearPhoneCustomer() {
   posCart.customerId = '';
+  posCart.redeemPoints = 0;
   customerSearchState.query = '';
   customerSearchState.customerId = '';
   if ($('#customer-phone-search')) $('#customer-phone-search').value = '';

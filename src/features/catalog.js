@@ -192,12 +192,19 @@ function customersApiView() {
   const activeCount = entries.filter((x) => x.active).length;
   const repeatCount = entries.filter((x) => Number(x.orderCount || 0) > 1).length;
   const totalNet = entries.reduce((s, x) => s + Number(x.netSpent || 0), 0);
+  const canLoyalty = store.hasPermission('LOYALTY_VIEW');
+  const sumPts = apiState.customersSummary || {
+    totalOutstandingPoints: entries.reduce((s, x) => s + Number(x.loyaltyPoints || 0), 0),
+    holdersCount: entries.filter((x) => Number(x.loyaltyPoints || 0) > 0).length,
+    estimatedLiabilityVnd: entries.reduce((s, x) => s + Number(x.loyaltyValueVnd || 0), 0),
+    pointValue: Number(store.data.settings.loyaltyPointValue ?? 1000),
+  };
 
   return (
     heading(
       'KHUYẾN MÃI & ĐỐI TÁC / KHÁCH HÀNG',
       'Khách hàng',
-      'Quản lý hồ sơ khách hàng thân thiết (SQLite) và tra cứu lịch sử hóa đơn mua sắm.',
+      'Quản lý hồ sơ khách hàng thân thiết (SQLite), số dư điểm thưởng và lịch sử giao dịch.',
       action('customer-new', 'Thêm khách hàng', 'plus', 'primary'),
     ) +
     stats([
@@ -206,6 +213,12 @@ function customersApiView() {
       ['Khách quay lại', number(repeatCount), 'Đã phát sinh từ 2 hóa đơn trở lên', 'return'],
       ['Tổng chi tiêu ròng', money(totalNet), 'Đã trừ tiền hoàn trả xác nhận', 'receipt'],
     ]) +
+    (canLoyalty
+      ? `<div class="note mb12" id="loyalty-liability-banner">
+          <strong>Công nợ điểm thưởng chưa quy đổi (TK 3387 · Doanh thu chưa thực hiện):</strong>
+          Tổng <strong>${number(sumPts.totalOutstandingPoints || 0)} điểm</strong> đang lưu hành (${number(sumPts.holdersCount || 0)} khách có điểm) · Giá trị quy đổi ước tính: <strong class="money">${money(sumPts.estimatedLiabilityVnd || 0)}</strong> (${money(sumPts.pointValue || 1000)}/điểm).
+        </div>`
+      : '') +
     `<section class="panel">
       <div class="panel-head"><h2>Danh sách khách hàng (${number(entries.length)})</h2></div>
       <div class="table-tools">
@@ -220,19 +233,31 @@ function customersApiView() {
         apiState.loading.customers && !apiState.customersLoaded
           ? '<div class="panel-body"><div class="note">Đang tải danh sách khách hàng…</div></div>'
           : table(
-              ['Mã KH', 'Họ tên', 'Điện thoại', 'Email', 'Số hóa đơn', 'Tổng mua ròng', 'Trạng thái', 'Thao tác'],
+              [
+                'Mã KH',
+                'Họ tên',
+                'Điện thoại',
+                'Email',
+                'Điểm thưởng',
+                'Số hóa đơn',
+                'Tổng mua ròng',
+                'Trạng thái',
+                'Thao tác',
+              ],
               p.items.map(
                 (x) => `<tr>
                   <td><code>${e(x.id)}</code></td>
                   <td class="name">${e(x.name)}</td>
                   <td>${e(x.phone)}</td>
                   <td>${e(x.email || '—')}</td>
+                  <td><strong>${number(x.loyaltyPoints || 0)} điểm</strong><div class="sub">${money(x.loyaltyValueVnd || 0)}</div></td>
                   <td>${number(x.orderCount || 0)}</td>
                   <td class="money name">${money(x.netSpent || 0)}</td>
                   <td>${x.active ? badge('Hoạt động', 'green') : badge('Tạm ngừng', 'gray')}</td>
                   <td>
                     <div class="action-group">
                       ${action('customer-edit', 'Sửa', 'edit', 'xs', `data-id="${e(x.id)}"`)}
+                      ${canLoyalty ? action('customer-points', 'Sổ điểm', 'tag', 'xs teal', `data-id="${e(x.id)}"`) : ''}
                       ${action('customer-history', 'Lịch sử', 'receipt', 'xs', `data-id="${e(x.id)}"`)}
                     </div>
                   </td>
@@ -242,6 +267,80 @@ function customersApiView() {
       }
     </section>`
   );
+}
+
+const POINT_TX_TYPE_LABELS = {
+  EARN: ['Tích điểm (+)', 'green'],
+  REDEEM: ['Đổi điểm (−)', 'blue'],
+  RETURN_RESTORE: ['Hoàn điểm trả hàng (+)', 'teal'],
+  RETURN_CLAWBACK: ['Thu hồi điểm trả hàng (−)', 'red'],
+  ADJUST: ['Điều chỉnh thủ công', 'yellow'],
+};
+
+async function customerPointsModal(customerId) {
+  if (!store.hasPermission('LOYALTY_VIEW')) {
+    notify('Bạn không có quyền xem sổ điểm thưởng (LOYALTY_VIEW).', true);
+    return;
+  }
+  try {
+    const res = await api.getCustomerPoints(customerId, { limit: 100 });
+    const c = res.customer;
+    const summary = res.summary || {};
+    const items = res.items || [];
+    const cfg = res.config || {};
+    const canAdjust = store.hasPermission('LOYALTY_ADJUST');
+    modalContext = { type: 'customer-points', id: c.id };
+
+    showModal(
+      `Sổ điểm thưởng · ${e(c.name)} (${e(c.phone)})`,
+      `<div class="modal-content stack">
+        <div class="detail-grid">
+          <div><small>Mã khách hàng</small><strong><code>${e(c.id)}</code></strong></div>
+          <div><small>Số dư điểm hiện tại</small><strong class="positive" style="font-size:17px">${number(c.loyaltyPoints || 0)} điểm</strong><div class="sub">${money(c.loyaltyValueVnd || 0)} (${money(cfg.pointValue || 1000)}/điểm)</div></div>
+          <div><small>Đã tích / Hoàn lại</small><strong>+${number(summary.totalEarned || 0)} / +${number(summary.totalRestored || 0)}</strong></div>
+          <div><small>Đã đổi / Thu hồi</small><strong>${number(summary.totalRedeemed || 0)} / ${number(summary.totalClawedBack || 0)}</strong></div>
+        </div>
+        ${
+          canAdjust
+            ? `<section class="panel">
+                <div class="panel-head"><h3>Điều chỉnh điểm thủ công (Chỉ Quản lý · LOYALTY_ADJUST)</h3></div>
+                <form id="customer-points-adjust-form">
+                  <div class="panel-body form-grid">
+                    ${field('Số điểm điều chỉnh (+ cộng / − trừ) (*)', 'deltaPoints', '', 'number', 'required min="-100000" max="100000" step="1" placeholder="VD: 20 hoặc -10"')}
+                    ${field('Lý do điều chỉnh (*)', 'reason', '', 'text', 'required minlength="5" maxlength="300" placeholder="VD: Bù điểm khuyến mãi / Xử lý khiếu nại khách hàng"')}
+                    <div class="full row gap8">
+                      <button class="btn primary" type="submit">${icon('check')}Ghi nhận điều chỉnh điểm</button>
+                    </div>
+                    ${formError()}
+                  </div>
+                </form>
+              </section>`
+            : '<div class="note">Sổ cái điểm thưởng bất biến (append-only). Chỉ Quản lý cửa hàng được điều chỉnh thủ công.</div>'
+        }
+        ${table(
+          ['Thời gian', 'Loại giao dịch', 'Biến động', 'Số dư sau', 'Chứng từ', 'Người thực hiện', 'Ghi chú'],
+          items.map((tx) => {
+            const [lbl, clr] = POINT_TX_TYPE_LABELS[tx.type] || [e(tx.type), 'gray'];
+            const delta = Number(tx.deltaPoints) || 0;
+            const refId = tx.returnId || tx.orderId || '—';
+            return `<tr>
+              <td>${date(tx.createdAt)}</td>
+              <td>${badge(lbl, clr)}</td>
+              <td class="${delta >= 0 ? 'positive' : 'negative'}"><strong>${delta >= 0 ? `+${number(delta)}` : number(delta)}</strong></td>
+              <td><strong>${number(tx.balanceAfter || 0)}</strong></td>
+              <td><code>${e(refId)}</code></td>
+              <td>${e(tx.actorName || 'Hệ thống')}</td>
+              <td class="wrap-cell">${e(tx.note || '')}</td>
+            </tr>`;
+          }),
+        )}
+      </div>
+      <div class="modal-footer">${action('close-modal', 'Đóng')}</div>`,
+      true,
+    );
+  } catch (err) {
+    notify(err.message, true);
+  }
 }
 
 function customerApiModal(recordId = '') {
