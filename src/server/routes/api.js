@@ -917,11 +917,29 @@ function createApiRouter(db, options = {}) {
           const canSell = auth.permissions.includes('POS_SELL');
           if (requestedActiveOnly) {
             if (!canManage && !canSell) {
+              try {
+                repos.auditLogs?.append({
+                  actor: auth.user,
+                  action: 'SECURITY_BLOCKED',
+                  entityType: 'RBAC',
+                  entityId: 'PROMOTION_VIEW_POS',
+                  detail: `Chặn truy cập trái phép (${auth.user.username} · ${auth.user.role_code}) vào GET ${pathname}?activeOnly=true.`,
+                });
+              } catch {}
               throw new ForbiddenException(
                 `Vai trò ${auth.user.role_short_name} không có quyền xem khuyến mãi áp dụng tại POS (yêu cầu POS_SELL hoặc PROMOTION_MANAGE).`,
               );
             }
           } else if (!canManage) {
+            try {
+              repos.auditLogs?.append({
+                actor: auth.user,
+                action: 'SECURITY_BLOCKED',
+                entityType: 'RBAC',
+                entityId: 'PROMOTION_MANAGE',
+                detail: `Chặn truy cập trái phép (${auth.user.username} · ${auth.user.role_code}) vào GET ${pathname}.`,
+              });
+            } catch {}
             throw new ForbiddenException(
               `Vai trò ${auth.user.role_short_name} không có quyền quản lý chương trình khuyến mãi (yêu cầu PROMOTION_MANAGE).`,
             );
@@ -1007,11 +1025,29 @@ function createApiRouter(db, options = {}) {
           const canSell = auth.permissions.includes('POS_SELL');
           if (requestedActiveOnly) {
             if (!canManage && !canSell) {
+              try {
+                repos.auditLogs?.append({
+                  actor: auth.user,
+                  action: 'SECURITY_BLOCKED',
+                  entityType: 'RBAC',
+                  entityId: 'VOUCHER_VIEW_POS',
+                  detail: `Chặn truy cập trái phép (${auth.user.username} · ${auth.user.role_code}) vào GET ${pathname}?activeOnly=true.`,
+                });
+              } catch {}
               throw new ForbiddenException(
                 `Vai trò ${auth.user.role_short_name} không có quyền xem Voucher áp dụng tại POS.`,
               );
             }
           } else if (!canManage) {
+            try {
+              repos.auditLogs?.append({
+                actor: auth.user,
+                action: 'SECURITY_BLOCKED',
+                entityType: 'RBAC',
+                entityId: 'VOUCHER_MANAGE',
+                detail: `Chặn truy cập trái phép (${auth.user.username} · ${auth.user.role_code}) vào GET ${pathname}.`,
+              });
+            } catch {}
             throw new ForbiddenException(
               `Vai trò ${auth.user.role_short_name} không có quyền quản lý Voucher (yêu cầu VOUCHER_MANAGE).`,
             );

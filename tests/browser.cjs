@@ -21,13 +21,20 @@ async function main() {
   server.db.prepare("UPDATE customers SET phone = '0903123458' WHERE id = 'KH001'").run();
   // Ensure NCC001 has no low stock products so purchase-restock-suggestions is hidden for NCC001
   server.db.prepare("UPDATE products SET stock_qty = min_stock + 10 WHERE supplier_id = 'NCC001'").run();
-  // Ensure legacy test cashier 'nhanvien' exists in users table with role CASHIER
+  // Ensure legacy test cashier 'nhanvien' & independent second manager 'quanly2' exist in temp test DB
   const thunganUser = server.db.prepare("SELECT password_hash FROM users WHERE username = 'thungan'").get();
   if (thunganUser) {
     server.db.prepare(`
       INSERT OR IGNORE INTO users (id, username, password_hash, full_name, email, phone, role_code, supplier_id, status, must_change_password, created_at, updated_at)
       VALUES ('NV099', 'nhanvien', ?, 'Nguyễn Hà Linh', 'nhanvien@retailflow.vn', '0901000099', 'CASHIER', null, 'ACTIVE', 0, datetime('now'), datetime('now'))
     `).run(thunganUser.password_hash);
+  }
+  const quanlyUser = server.db.prepare("SELECT password_hash FROM users WHERE username = 'quanly'").get();
+  if (quanlyUser) {
+    server.db.prepare(`
+      INSERT OR IGNORE INTO users (id, username, password_hash, full_name, email, phone, role_code, supplier_id, status, must_change_password, created_at, updated_at)
+      VALUES ('NV098', 'quanly2', ?, 'Quản lý Độc Lập 2', 'quanly2@retailflow.vn', '0901000098', 'MANAGER', null, 'ACTIVE', 0, datetime('now'), datetime('now'))
+    `).run(quanlyUser.password_hash);
   }
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const port = server.address().port;
@@ -286,6 +293,10 @@ async function main() {
     await command('Page.addScriptToEvaluateOnNewDocument', {
       source: `
         (function() {
+          window.__cspViolations = [];
+          document.addEventListener('securitypolicyviolation', (ev) => {
+            window.__cspViolations.push((ev.violatedDirective || '') + ':' + (ev.blockedURI || ''));
+          });
           // Preserve customer across reloads
           window.addEventListener('beforeunload', () => {
             const pc = (typeof posCart !== 'undefined') ? posCart : null;
@@ -603,6 +614,24 @@ async function main() {
       deviceScaleFactor: 1,
       mobile: false,
     });
+    const switchUser = async (username, password = '123456') => {
+      await click('[data-action="logout"]');
+      if (await evaluate(`!!document.querySelector('[data-action="confirm"]')`)) {
+        await click('[data-action="confirm"]');
+      }
+      for (let n = 0; n < 40; n++) {
+        if (await evaluate(`!!document.querySelector('#login-form')`)) break;
+        await delay(50);
+      }
+      await fill('[name="username"]', username);
+      await fill('[name="password"]', password);
+      await submit('login-form');
+      for (let n = 0; n < 80; n++) {
+        if (await evaluate(`!!store.user && store.user.username === ${JSON.stringify(username)} && !document.querySelector('#login-form')`)) break;
+        await delay(50);
+      }
+    };
+
     await command('Page.navigate', { url: `http://127.0.0.1:${port}` });
     for (let n = 0; n < 60; n++) {
       if (await evaluate(`!!document.querySelector('#login-form')`)) break;
@@ -610,18 +639,45 @@ async function main() {
     }
     await screenshot('01-login.png');
     await submit('login-form');
-    await check(`!!document.querySelector('h1') && page==='dashboard'`, 'admin login');
+    await check(
+      `!!document.querySelector('h1') && page==='staff' && document.querySelectorAll('.nav-item').length===3`,
+      'admin lands on staff with strictly 3 sidebar links',
+    );
+    await evaluate(`navigate('settings')`);
+    await check(
+      `!!document.querySelector('[name="TichDiemKichHoat"]') && !!document.querySelector('[name="TienTichMotDiem"]') && !!document.querySelector('[name="GiaTriMotDiem"]')`,
+      'settings renders TICH_DIEM loyalty configuration fields',
+    );
+    await evaluate(`navigate('pos')`);
+    await check(
+      `page==='forbidden' && !!document.querySelector('[data-testid="forbidden-page"]')`,
+      'admin blocked from POS with 403 forbidden screen',
+    );
+    await evaluate(`navigate('dashboard')`);
+    await check(
+      `page==='forbidden' && !!document.querySelector('[data-testid="forbidden-page"]')`,
+      'admin blocked from Dashboard with 403 forbidden screen',
+    );
+
+    await switchUser('quanly');
+    await check(`!!document.querySelector('h1') && page==='dashboard'`, 'quanly login lands on dashboard');
     await screenshot('02-dashboard.png');
-    await evaluate(`for(const p of pages)navigate(p[0]);navigate('pos')`);
+    await evaluate(`for(const p of ACCESS.MANAGER)navigate(p);navigate('pos')`);
     await check(
       `document.querySelectorAll('.product-card').length >= 80`,
-      'all management pages render, >= 80 products',
+      'all management pages render for quanly, >= 80 products',
     );
     await click('[data-action="add-cart"]');
     await click('[data-action="cart-qty"][data-delta="1"]');
     await check(`store.data.draft.items[0].qty===2`, 'cart quantity increase');
     await click('[data-action="cart-qty"][data-delta="-1"]');
     await check(`store.data.draft.items[0].qty===1`, 'cart quantity decrease');
+    await fill('#customer-phone-search', '0903');
+    await click('[data-action="customer-select"]');
+    await check(`!!document.querySelector('#pos-loyalty-box') && document.querySelector('#pos-loyalty-box').textContent.includes('50 điểm')`, 'POS loyalty box shows customer points');
+    await fill('#pos-redeem-points', '10');
+    await check(`document.querySelector('.cart-summary').textContent.includes('Quy đổi điểm (10đ')`, 'POS loyalty pre-VAT redemption preview renders');
+    await click('[data-action="customer-clear"]');
     await click('[data-action="hold"]');
     await click('[data-action="held-orders"]');
     await click('[data-action="restore-held"]');
@@ -630,8 +686,12 @@ async function main() {
       'save and restore held invoice',
     );
     await screenshot('03-pos.png');
+    await evaluate(`loadOrdersData(true)`);
+    await check(`apiState.ordersLoaded`, 'orders list loaded before checkout');
     const ordersBefore = await evaluate(`store.data.orders.length`);
-    const stockBefore = await evaluate(`store.data.products[0].stock`);
+    const soldPid = await evaluate(`store.data.draft.items[0].productId`);
+    const stockBefore = await evaluate(`(store.data.products.find(p=>p.id===${JSON.stringify(soldPid)})||{}).stock`);
+    const cashPayNeed = await evaluate(`Math.max(100000, computePosCartPricing().totalAmount)`);
 
     // Ensure cashier shift is open before cash checkout (F-05C)
     const needsShift = await evaluate(`!apiState.currentShift`);
@@ -642,11 +702,11 @@ async function main() {
     }
 
     await click('[data-action="checkout"]');
-    await fill('#cash-input', 100000);
+    await fill('#cash-input', cashPayNeed);
     await submit('checkout-form');
-    await delay(200);
+    await delay(250);
     await check(
-      `(store.data.orders.length===29 || store.data.orders.length===${ordersBefore + 1}) && store.data.orders[0].payment==='cash' && store.data.products[0].stock===${stockBefore - 1}`,
+      `store.data.orders.length===${ordersBefore + 1} && store.data.orders[0].payment==='cash' && (store.data.products.find(p=>p.id===${JSON.stringify(soldPid)})||{}).stock===${stockBefore - 1}`,
       'cash payment persists and reduces stock',
     );
     await screenshot('04-invoice.png');
@@ -674,8 +734,8 @@ async function main() {
     await submit('return-form');
     await delay(200);
     await check(`store.data.returns[0].status==='pending'`, 'return request created');
-    // Align with F-08B separation of duties: return created by cashier NV003 ('thungan') so manager/admin NV001 can approve
-    server.db.prepare("UPDATE returns SET created_by = 'NV003' WHERE created_by = 'NV001'").run();
+    // Align with F-08B separation of duties: return created by cashier NV003 ('thungan') so manager NV002 can approve
+    server.db.prepare("UPDATE returns SET created_by = 'NV003' WHERE created_by IN ('NV001', 'NV002')").run();
     await click('[data-action="return-approve"]');
     await click('[data-action="confirm"]');
     await delay(200);
@@ -699,16 +759,31 @@ async function main() {
     await fill('#purchase-qty', 5);
     await click('[data-action="purchase-line-add"]');
     await submit('purchase-form');
+    await delay(200);
     await click('[data-action="purchase-detail"]');
     await click('[data-action="purchase-receive"]');
     await click('[data-action="confirm"]');
-    await delay(200);
-    const stockAfterPurchase = await evaluate(`store.data.products[0].stock`);
+    await delay(250);
     await check(
-      `store.data.purchases[0].status==='received' && (store.data.products[0].stock===125 || store.data.products[0].stock===${stockAfterPurchase})`,
-      'purchase receipt updates stock once',
+      `store.data.purchases[0].status==='Draft'`,
+      'PO SoD blocks creator self-confirm in browser (remains Draft)',
     );
     await click('[data-action="close-modal"]');
+
+    await switchUser('quanly2');
+    await evaluate(`navigate('purchases'); loadProductsData(true); loadPurchasesData(true);`);
+    await check(`apiState.purchasesLoaded && apiState.productsLoaded && store.data.purchases.length > 0`, 'quanly2 purchases and products loaded');
+    await click('[data-action="purchase-detail"]');
+    await click('[data-action="purchase-receive"]');
+    await click('[data-action="confirm"]');
+    await check(`store.data.purchases[0]?.status==='received'`, 'PO SoD allows independent quanly2 to receive stock once');
+    await evaluate(`loadProductsData(true)`);
+    await check(`apiState.productsLoaded && !apiState.loading.products`, 'products refreshed after PO confirm');
+    const stockAfterPurchase = await evaluate(`store.data.products[0].stock`);
+    await click('[data-action="close-modal"]');
+    await switchUser('quanly');
+    await evaluate(`navigate('purchases')`);
+    await delay(200);
 
     // GAP-03: Verify odd 198 VND payable settlement modal
     await evaluate(`purchasesTab = 'payables'; render()`);
@@ -736,6 +811,19 @@ async function main() {
     await submit('entity-form');
     await delay(200);
     await check(`store.data.customers.some(c=>c.name==='Khách kiểm thử')`, 'customer create form');
+    await click('[data-action="customer-points"][data-id="KH001"]');
+    await check(
+      `!!document.querySelector('#customer-points-adjust-form') && document.querySelector('#modal').textContent.includes('50 điểm') && document.querySelector('#modal').textContent.includes('Khởi tạo điểm')`,
+      'customer points ledger modal renders history and adjustment form',
+    );
+    await fill('#customer-points-adjust-form [name="deltaPoints"]', '5');
+    await fill('#customer-points-adjust-form [name="reason"]', 'Cộng điểm kiểm thử E2E');
+    await submit('customer-points-adjust-form');
+    await check(
+      `document.querySelector('#modal').textContent.includes('55 điểm')`,
+      'manual loyalty adjustment updates balance in modal',
+    );
+    await click('[data-action="close-modal"]');
     await fill('#global-search', 'Khách kiểm thử');
     await fill('#global-search', 'san pham');
     await check(
@@ -744,9 +832,14 @@ async function main() {
     );
     await evaluate(`navigate('orders')`);
     await fill('#filter-orders', 'HD');
-    await check(`document.querySelectorAll('tbody tr').length===10`, 'order search and pagination');
+    await delay(300);
+    await check(
+      `apiState.ordersLoaded && document.querySelectorAll('#content tbody tr').length === Math.min(10, store.data.orders.length) && document.querySelectorAll('#content tbody tr').length >= 3`,
+      'order search and pagination',
+    );
     await evaluate(`filters={};navigate('products')`);
     await fill('#filter-products', 'vinamilk');
+    await delay(300);
     await check(
       `document.querySelectorAll('tbody tr').length>=1`,
       'accent insensitive product search',
@@ -754,7 +847,7 @@ async function main() {
     await command('Page.reload');
     await delay(350);
     await check(
-      `!!store.user && (store.data.orders.length===31 || store.data.orders.length===${ordersBefore + 3}) && (store.data.products[0].stock===125 || store.data.products[0].stock===${stockAfterPurchase})`,
+      `!!store.user && (store.data.orders.length===31 || store.data.orders.length===${ordersBefore + 3}) && (store.data.products[0].stock===125 || store.data.products[0].stock===${stockAfterPurchase}) && apiState.ordersLoaded && apiState.productsLoaded`,
       'reload preserves session, invoices, inventory',
     );
     await require('./purchasing-customer.browser.cjs')({
@@ -765,6 +858,7 @@ async function main() {
       check,
       command,
       screenshot,
+      switchUser,
     });
     await command('Emulation.setDeviceMetricsOverride', {
       width: 390,
@@ -795,28 +889,18 @@ async function main() {
       deviceScaleFactor: 1,
       mobile: false,
     });
-    await click('[data-action="logout"]');
-    if (await evaluate(`!!document.querySelector('[data-action="confirm"]')`)) {
-      await click('[data-action="confirm"]');
-    }
-    await fill('[name="username"]', 'nhanvien');
-    await fill('[name="password"]', '123456');
-    await submit('login-form');
+    await switchUser('nhanvien');
     await check(
       `page==='pos' && !document.querySelector('.nav-item[data-page="settings"]')`,
       'cashier role restricts admin screens',
     );
-    await click('[data-action="logout"]');
-    if (await evaluate(`!!document.querySelector('[data-action="confirm"]')`)) {
-      await click('[data-action="confirm"]');
-    }
-    await fill('[name="username"]', 'kho');
-    await fill('[name="password"]', '123456');
-    await submit('login-form');
+    await switchUser('kho');
     await check(
       `page==='products' && !document.querySelector('.nav-item[data-page="pos"]')`,
       'warehouse role restricts selling',
     );
+    const cspList = await evaluate(`window.__cspViolations || []`);
+    assert.deepEqual(cspList, [], 'No CSP violations in browser');
     assert.deepEqual(errors, [], 'No uncaught browser errors');
     console.log('PASS no uncaught browser errors');
     console.log('Screenshots saved to preview/.');

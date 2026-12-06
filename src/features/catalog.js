@@ -270,6 +270,7 @@ function customersApiView() {
 }
 
 const POINT_TX_TYPE_LABELS = {
+  SEED_INIT: ['Khởi tạo điểm (+)', 'green'],
   EARN: ['Tích điểm (+)', 'green'],
   REDEEM: ['Đổi điểm (−)', 'blue'],
   RETURN_RESTORE: ['Hoàn điểm trả hàng (+)', 'teal'],

@@ -8,6 +8,7 @@ module.exports = async function testPurchasingAndCustomerLookup({
   check,
   command,
   screenshot,
+  switchUser,
 }) {
   // Use a real pointer click so moving focus from the input to a suggestion is covered.
   async function pointerClick(selector) {
@@ -145,9 +146,26 @@ module.exports = async function testPurchasingAndCustomerLookup({
   await evaluate(`purchaseDetail(store.data.purchases[0].id)`);
   await click('[data-action="purchase-receive"]');
   await click('[data-action="confirm"]');
+  await new Promise((r) => setTimeout(r, 250));
+  await check(
+    `store.data.purchases[0].status==='Draft' && store.data.products.find(p=>p.id==='SP003').stock===12`,
+    'PO SoD negative check: creator self-confirm blocked cleanly',
+  );
+  await click('[data-action="close-modal"]');
+
+  await switchUser('quanly2');
+  await evaluate(`navigate('purchases'); loadProductsData(true); loadPurchasesData(true);`);
+  await check(`apiState.purchasesLoaded && apiState.productsLoaded && store.data.purchases.length > 0`, 'quanly2 reloaded purchases and products');
+  await evaluate(`purchaseDetail(store.data.purchases[0].id)`);
+  await click('[data-action="purchase-receive"]');
+  await click('[data-action="confirm"]');
+  await check(`store.data.purchases[0]?.status==='received'`, 'independent manager confirms PO');
   await click('[data-action="close-modal"]');
   await check(
     `store.data.products.find(p=>p.id==='SP003').stock===36 && !document.querySelector('[data-action="purchase-restock"][data-id="SP003"]')`,
-    'receiving stock removes the replenished product from suggestions',
+    'receiving stock by independent manager removes the replenished product from suggestions',
   );
+  await switchUser('quanly');
+  await evaluate(`navigate('pos'); loadCustomersData(true);`);
+  await check(`apiState.productsLoaded`, 'quanly pos reloaded after PO SoD');
 };
