@@ -27,7 +27,8 @@ class ReportRepository {
     return this.db
       .prepare(
         `SELECT o.id, o.customer_id, o.cashier_id, o.promotion_id,
-                o.subtotal, o.invoice_discount, o.tax_rate, o.tax_amount, o.total_amount,
+                o.subtotal, o.invoice_discount, o.points_redeemed, o.points_discount, o.points_earned,
+                o.tax_rate, o.tax_amount, o.total_amount,
                 o.payment_method, o.status, o.created_at,
                 COALESCE(c.name, 'Khách lẻ') AS customer_name,
                 u.full_name AS cashier_name,
@@ -64,6 +65,7 @@ class ReportRepository {
                 o.payment_method,
                 o.subtotal AS order_subtotal,
                 o.invoice_discount AS order_invoice_discount,
+                o.points_discount AS order_points_discount,
                 o.tax_amount AS order_tax_amount,
                 o.total_amount AS order_total_amount,
                 o.status AS order_status,
@@ -96,13 +98,15 @@ class ReportRepository {
     const where = `WHERE ${clauses.join(' AND ')}`;
     return this.db
       .prepare(
-        `SELECT r.id, r.order_id, r.refund_amount, r.restock, r.status,
+        `SELECT r.id, r.order_id, r.refund_amount, r.point_shortfall_deduction,
+                r.points_restored, r.points_clawback, r.restock, r.status,
                 r.created_at, r.resolved_at,
                 COALESCE(r.resolved_at, r.created_at) AS effective_at,
                 o.payment_method,
                 o.created_at AS order_created_at,
                 o.subtotal AS order_subtotal,
                 o.invoice_discount AS order_invoice_discount,
+                o.points_discount AS order_points_discount,
                 o.tax_amount AS order_tax_amount,
                 o.total_amount AS order_total_amount
          FROM returns r
@@ -129,11 +133,12 @@ class ReportRepository {
     return this.db
       .prepare(
         `SELECT ri.id, ri.return_id, ri.product_id, ri.qty, ri.refund_line_amount,
-                r.order_id, r.restock, r.status,
+                r.order_id, r.restock, r.status, r.point_shortfall_deduction,
                 COALESCE(r.resolved_at, r.created_at) AS effective_at,
                 o.payment_method,
                 o.subtotal AS order_subtotal,
                 o.invoice_discount AS order_invoice_discount,
+                o.points_discount AS order_points_discount,
                 o.tax_amount AS order_tax_amount,
                 o.total_amount AS order_total_amount,
                 oi.unit_cost_snapshot, oi.unit_price_snapshot, oi.product_name_snapshot,
@@ -274,6 +279,20 @@ class ReportRepository {
       docCount: Number(row?.doc_count) || 0,
       totalQty: Number(row?.total_qty) || 0,
       totalValue: Number(row?.total_value) || 0,
+    };
+  }
+
+  getLoyaltyLiabilitySummary() {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(loyalty_points), 0) AS total_points,
+                COUNT(CASE WHEN loyalty_points > 0 THEN 1 END) AS holders_count
+         FROM customers`,
+      )
+      .get();
+    return {
+      totalOutstandingPoints: Number(row?.total_points) || 0,
+      holdersCount: Number(row?.holders_count) || 0,
     };
   }
 }

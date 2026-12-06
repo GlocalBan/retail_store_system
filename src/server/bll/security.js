@@ -126,9 +126,13 @@ function verifyToken(token, secret) {
   }
 
   try {
+    const header = JSON.parse(base64UrlDecode(encodedHeader));
+    if (!header || header.alg !== 'HS256' || header.typ !== 'JWT') return null;
     const payload = JSON.parse(base64UrlDecode(encodedPayload));
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
     const nowSec = Math.floor(Date.now() / 1000);
-    if (!payload.exp || payload.exp <= nowSec) return null;
+    if (!Number.isFinite(payload.exp) || payload.exp <= nowSec) return null;
+    if (payload.iat !== undefined && !Number.isFinite(payload.iat)) return null;
     return payload;
   } catch {
     return null;

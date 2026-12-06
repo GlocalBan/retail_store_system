@@ -209,6 +209,119 @@ class CustomerRepository {
     this.db.prepare(`UPDATE customers SET ${sets.join(', ')} WHERE id = ?`).run(...params);
     return this.findById(id);
   }
+
+  updatePoints(id, nextBalance) {
+    this.db.prepare('UPDATE customers SET loyalty_points = ? WHERE id = ?').run(Number(nextBalance) || 0, id);
+    return this.findById(id);
+  }
+
+  getLoyaltyLiabilitySummary() {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(loyalty_points), 0) AS total_points,
+                COUNT(CASE WHEN loyalty_points > 0 THEN 1 END) AS holders_count
+         FROM customers`,
+      )
+      .get();
+    return {
+      totalOutstandingPoints: Number(row?.total_points) || 0,
+      holdersCount: Number(row?.holders_count) || 0,
+    };
+  }
+}
+
+class CustomerPointRepository {
+  constructor(db) {
+    this.db = db;
+  }
+
+  nextId() {
+    const rows = this.db.prepare(`SELECT id FROM customer_point_transactions WHERE id LIKE 'PT%'`).all();
+    let maxNum = 0;
+    for (const r of rows) {
+      const m = /^PT(\d+)$/.exec(r.id);
+      if (m) maxNum = Math.max(maxNum, Number(m[1]));
+    }
+    return `PT${String(maxNum + 1).padStart(5, '0')}`;
+  }
+
+  findByIdempotencyKey(key) {
+    const clean = String(key || '').trim();
+    if (!clean) return null;
+    return (
+      this.db
+        .prepare('SELECT * FROM customer_point_transactions WHERE idempotency_key = ? LIMIT 1')
+        .get(clean) || null
+    );
+  }
+
+  append(entry) {
+    const id = entry.id || this.nextId();
+    const createdAt = entry.createdAt || entry.created_at || new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO customer_point_transactions (
+           id, customer_id, type, delta_points, balance_after, order_id, return_id,
+           actor_id, actor_name, idempotency_key, note, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        id,
+        entry.customerId || entry.customer_id,
+        entry.type,
+        Number(entry.deltaPoints ?? entry.delta_points),
+        Number(entry.balanceAfter ?? entry.balance_after),
+        entry.orderId || entry.order_id || null,
+        entry.returnId || entry.return_id || null,
+        entry.actorId || entry.actor_id || null,
+        entry.actorName || entry.actor_name || 'Hệ thống',
+        entry.idempotencyKey || entry.idempotency_key || null,
+        entry.note || '',
+        createdAt,
+      );
+    return this.db.prepare('SELECT * FROM customer_point_transactions WHERE id = ?').get(id);
+  }
+
+  listByCustomer(customerId, { type = '', limit = 50 } = {}) {
+    const clauses = ['customer_id = ?'];
+    const params = [customerId];
+    if (type && String(type).trim()) {
+      clauses.push('type = ?');
+      params.push(String(type).trim());
+    }
+    const safeLimit = Math.min(200, Math.max(1, Number(limit) || 50));
+    params.push(safeLimit);
+    return this.db
+      .prepare(
+        `SELECT * FROM customer_point_transactions
+         WHERE ${clauses.join(' AND ')}
+         ORDER BY created_at DESC, id DESC
+         LIMIT ?`,
+      )
+      .all(...params);
+  }
+
+  getSummaryByCustomer(customerId) {
+    const row = this.db
+      .prepare(
+        `SELECT
+           COALESCE(SUM(CASE WHEN type = 'EARN' THEN delta_points ELSE 0 END), 0) AS total_earned,
+           COALESCE(SUM(CASE WHEN type = 'REDEEM' THEN ABS(delta_points) ELSE 0 END), 0) AS total_redeemed,
+           COALESCE(SUM(CASE WHEN type = 'RETURN_RESTORE' THEN delta_points ELSE 0 END), 0) AS total_restored,
+           COALESCE(SUM(CASE WHEN type = 'RETURN_CLAWBACK' THEN ABS(delta_points) ELSE 0 END), 0) AS total_clawed_back,
+           COALESCE(SUM(CASE WHEN type = 'ADJUST' THEN delta_points ELSE 0 END), 0) AS total_adjusted
+         FROM customer_point_transactions
+         WHERE customer_id = ?`,
+      )
+      .get(customerId);
+    return {
+      totalEarned: Number(row?.total_earned) || 0,
+      totalRedeemed: Number(row?.total_redeemed) || 0,
+      totalRestored: Number(row?.total_restored) || 0,
+      totalClawedBack: Number(row?.total_clawed_back) || 0,
+      totalAdjusted: Number(row?.total_adjusted) || 0,
+    };
+  }
 }
 
 class OrderRepository {
@@ -360,10 +473,11 @@ class OrderRepository {
       .prepare(
         `INSERT INTO orders (
            id, customer_id, cashier_id, shift_id, discount_mode, promotion_id, voucher_id,
-           subtotal, invoice_discount, tax_rate, tax_amount, total_amount,
+           subtotal, invoice_discount, points_redeemed, points_discount, points_earned, point_value_snapshot,
+           tax_rate, tax_amount, total_amount,
            payment_method, cash_received, cash_change, payment_ref, idempotency_key,
            status, note, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -375,6 +489,10 @@ class OrderRepository {
         header.voucher_id || null,
         header.subtotal,
         header.invoice_discount || 0,
+        header.points_redeemed || 0,
+        header.points_discount || 0,
+        header.points_earned || 0,
+        header.point_value_snapshot || 0,
         header.tax_rate || 0,
         header.tax_amount || 0,
         header.total_amount,
@@ -655,15 +773,47 @@ class ReturnRepository {
       sets.push('refund_shift_id = ?');
       params.push(extra.refund_shift_id);
     }
+    if (extra.refund_amount !== undefined) {
+      sets.push('refund_amount = ?');
+      params.push(Number(extra.refund_amount) || 0);
+    }
+    if (extra.points_restored !== undefined) {
+      sets.push('points_restored = ?');
+      params.push(Number(extra.points_restored) || 0);
+    }
+    if (extra.points_clawback !== undefined) {
+      sets.push('points_clawback = ?');
+      params.push(Number(extra.points_clawback) || 0);
+    }
+    if (extra.point_shortfall_deduction !== undefined) {
+      sets.push('point_shortfall_deduction = ?');
+      params.push(Number(extra.point_shortfall_deduction) || 0);
+    }
     params.push(id);
     this.db.prepare(`UPDATE returns SET ${sets.join(', ')} WHERE id = ?`).run(...params);
     return this.findById(id);
+  }
+
+  getApprovedPointReturnTotals(orderId) {
+    const row = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(points_restored), 0) AS restored_total,
+                COALESCE(SUM(points_clawback), 0) AS clawed_total
+         FROM returns
+         WHERE order_id = ? AND status = 'DaXacNhan'`,
+      )
+      .get(orderId);
+    return {
+      restoredTotal: Number(row?.restored_total) || 0,
+      clawedTotal: Number(row?.clawed_total) || 0,
+    };
   }
 }
 
 module.exports = {
   PromotionRepository,
   CustomerRepository,
+  CustomerPointRepository,
   OrderRepository,
   ReturnRepository,
 };

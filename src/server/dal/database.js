@@ -66,12 +66,14 @@ const PERMISSION_DEFINITIONS = [
   { code: 'VOUCHER_MANAGE', module: 'Khuyến mãi & Đối tác', description: 'Tạo, phát hành hàng loạt và quản lý mã Voucher giảm giá' },
   { code: 'SHIFT_MANAGE', module: 'Bán hàng (POS)', description: 'Mở ca, chốt ca và đối soát tiền mặt quầy thu ngân' },
   { code: 'PAYABLE_MANAGE', module: 'Quản lý Kho', description: 'Quản lý công nợ nhà cung cấp, thanh toán và trả hàng NCC' },
-  { code: 'AUDIT_ADMIN_APPROVE', module: 'Quản lý Kho', description: 'Duyệt kiểm kê kho vượt ngưỡng giá trị lớn (cấp Admin)' },
+  { code: 'AUDIT_ADMIN_APPROVE', module: 'Quản lý Kho', description: 'Duyệt kiểm kê kho vượt ngưỡng giá trị lớn (Quản lý độc lập khác người lập & kiểm đếm)' },
   { code: 'SUPPLIER_PORTAL', module: 'Khuyến mãi & Đối tác', description: 'Cổng nhà cung cấp xác nhận và thương lượng đơn đặt hàng (PO)' },
+  { code: 'LOYALTY_VIEW', module: 'Khuyến mãi & Đối tác', description: 'Xem số dư điểm, sổ cái lịch sử điểm và đổi điểm thành viên tại POS' },
+  { code: 'LOYALTY_ADJUST', module: 'Khuyến mãi & Đối tác', description: 'Điều chỉnh điểm thưởng thành viên thủ công (+/-) có lý do' },
 ];
 
 const ROLE_PERMISSION_MATRIX = {
-  ADMIN: PERMISSION_DEFINITIONS.map((p) => p.code),
+  ADMIN: ['STAFF_MANAGE', 'THAM_SO_MANAGE', 'AUDIT_LOG_VIEW', 'BACKUP_MANAGE'],
   MANAGER: [
     'DASHBOARD_VIEW',
     'POS_SELL',
@@ -85,6 +87,7 @@ const ROLE_PERMISSION_MATRIX = {
     'INVENTORY_VIEW',
     'INVENTORY_AUDIT',
     'INVENTORY_APPROVE',
+    'AUDIT_ADMIN_APPROVE',
     'BATCH_MANAGE',
     'PURCHASE_CREATE',
     'PURCHASE_APPROVE',
@@ -92,6 +95,8 @@ const ROLE_PERMISSION_MATRIX = {
     'SUPPLIER_VIEW',
     'SUPPLIER_MANAGE',
     'CUSTOMER_MANAGE',
+    'LOYALTY_VIEW',
+    'LOYALTY_ADJUST',
     'PROMOTION_MANAGE',
     'VOUCHER_MANAGE',
     'SHIFT_MANAGE',
@@ -104,6 +109,7 @@ const ROLE_PERMISSION_MATRIX = {
     'RETURN_CREATE',
     'PRODUCT_VIEW',
     'CUSTOMER_MANAGE',
+    'LOYALTY_VIEW',
     'SHIFT_MANAGE',
   ],
   WAREHOUSE: [
@@ -246,6 +252,46 @@ const DEFAULT_THAM_SO = [
     gia_tri: '15',
     nhom_tham_so: 'NHAP_HANG',
     mo_ta: 'Cảnh báo khi đơn giá nhập chênh lệch lớn hơn tỷ lệ % này so với giá vốn gần nhất.',
+  },
+  {
+    ma_tham_so: 'TichDiemKichHoat',
+    ten_tham_so: 'Kích hoạt tích & đổi điểm thành viên',
+    kieu_du_lieu: 'BOOLEAN',
+    gia_tri: 'true',
+    nhom_tham_so: 'TICH_DIEM',
+    mo_ta: 'Bật/tắt toàn bộ chức năng tích lũy điểm và đổi điểm giảm giá tại quầy POS.',
+  },
+  {
+    ma_tham_so: 'TienTichMotDiem',
+    ten_tham_so: 'Số tiền thực trả để tích 1 điểm (₫)',
+    kieu_du_lieu: 'NUMBER',
+    gia_tri: '20000',
+    nhom_tham_so: 'TICH_DIEM',
+    mo_ta: 'Mỗi bội số số tiền thực thanh toán này tích 1 điểm thưởng (làm tròn xuống).',
+  },
+  {
+    ma_tham_so: 'GiaTriMotDiem',
+    ten_tham_so: 'Giá trị quy đổi 1 điểm khi giảm giá (₫)',
+    kieu_du_lieu: 'NUMBER',
+    gia_tri: '1000',
+    nhom_tham_so: 'TICH_DIEM',
+    mo_ta: 'Số tiền chiết khấu thương mại (trước thuế GTGT) tương ứng 1 điểm đổi.',
+  },
+  {
+    ma_tham_so: 'DiemDoiToiThieu',
+    ten_tham_so: 'Số điểm đổi tối thiểu mỗi đơn hàng',
+    kieu_du_lieu: 'NUMBER',
+    gia_tri: '10',
+    nhom_tham_so: 'TICH_DIEM',
+    mo_ta: 'Khách hàng cần đạt tối thiểu số điểm này mới được áp dụng đổi điểm trên POS.',
+  },
+  {
+    ma_tham_so: 'TyLeDoiDiemToiDaPct',
+    ten_tham_so: 'Tỷ lệ giảm giá tối đa bằng điểm (% trước VAT)',
+    kieu_du_lieu: 'NUMBER',
+    gia_tri: '50',
+    nhom_tham_so: 'TICH_DIEM',
+    mo_ta: 'Giới hạn phần trăm tối đa giá trị đơn sau KM/Voucher trước thuế được trừ bằng điểm (0 - 100%).',
   },
 ];
 
@@ -415,6 +461,7 @@ CREATE TABLE IF NOT EXISTS customers (
   phone TEXT NOT NULL UNIQUE,
   email TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'HoatDong' CHECK (status IN ('HoatDong', 'TamNgung')),
+  loyalty_points INTEGER NOT NULL DEFAULT 0 CHECK (loyalty_points >= 0),
   created_at TEXT NOT NULL
 );
 
@@ -737,6 +784,10 @@ CREATE TABLE IF NOT EXISTS orders (
   voucher_id TEXT,
   subtotal INTEGER NOT NULL CHECK (subtotal >= 0),
   invoice_discount INTEGER NOT NULL DEFAULT 0 CHECK (invoice_discount >= 0),
+  points_redeemed INTEGER NOT NULL DEFAULT 0 CHECK (points_redeemed >= 0),
+  points_discount INTEGER NOT NULL DEFAULT 0 CHECK (points_discount >= 0),
+  points_earned INTEGER NOT NULL DEFAULT 0 CHECK (points_earned >= 0),
+  point_value_snapshot INTEGER NOT NULL DEFAULT 0 CHECK (point_value_snapshot >= 0),
   tax_rate REAL NOT NULL DEFAULT 0 CHECK (tax_rate >= 0),
   tax_amount INTEGER NOT NULL DEFAULT 0 CHECK (tax_amount >= 0),
   total_amount INTEGER NOT NULL CHECK (total_amount >= 0),
@@ -796,6 +847,9 @@ CREATE TABLE IF NOT EXISTS returns (
   reason TEXT NOT NULL,
   restock INTEGER NOT NULL DEFAULT 1,
   refund_amount INTEGER NOT NULL DEFAULT 0 CHECK (refund_amount >= 0),
+  points_restored INTEGER NOT NULL DEFAULT 0 CHECK (points_restored >= 0),
+  points_clawback INTEGER NOT NULL DEFAULT 0 CHECK (points_clawback >= 0),
+  point_shortfall_deduction INTEGER NOT NULL DEFAULT 0 CHECK (point_shortfall_deduction >= 0),
   status TEXT NOT NULL DEFAULT 'ChoDuyet' CHECK (status IN ('ChoDuyet', 'DaXacNhan', 'TuChoi')),
   created_at TEXT NOT NULL,
   resolved_at TEXT,
@@ -813,6 +867,25 @@ CREATE TABLE IF NOT EXISTS return_items (
   refund_line_amount INTEGER NOT NULL DEFAULT 0 CHECK (refund_line_amount >= 0),
   FOREIGN KEY (return_id) REFERENCES returns(id) ON DELETE CASCADE,
   FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE RESTRICT
+);
+
+CREATE TABLE IF NOT EXISTS customer_point_transactions (
+  id TEXT PRIMARY KEY,
+  customer_id TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('SEED_INIT', 'EARN', 'REDEEM', 'RETURN_RESTORE', 'RETURN_CLAWBACK', 'ADJUST')),
+  delta_points INTEGER NOT NULL CHECK (delta_points != 0),
+  balance_after INTEGER NOT NULL CHECK (balance_after >= 0),
+  order_id TEXT,
+  return_id TEXT,
+  actor_id TEXT,
+  actor_name TEXT NOT NULL DEFAULT 'Hệ thống',
+  idempotency_key TEXT,
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE RESTRICT,
+  FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE RESTRICT,
+  FOREIGN KEY (return_id) REFERENCES returns(id) ON DELETE RESTRICT,
+  FOREIGN KEY (actor_id) REFERENCES users(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS stock_movements (
@@ -914,9 +987,13 @@ CREATE INDEX IF NOT EXISTS idx_returns_order ON returns(order_id);
 CREATE INDEX IF NOT EXISTS idx_returns_status_created ON returns(status, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_order_item_batches_order_product ON order_item_batches(order_id, product_id);
 CREATE INDEX IF NOT EXISTS idx_supplier_credits_supplier ON supplier_credits(supplier_id);
+CREATE INDEX IF NOT EXISTS idx_customer_point_tx_customer ON customer_point_transactions(customer_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_customer_point_tx_order ON customer_point_transactions(order_id);
+CREATE INDEX IF NOT EXISTS idx_customer_point_tx_return ON customer_point_transactions(return_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_point_tx_idempotency ON customer_point_transactions(idempotency_key) WHERE idempotency_key IS NOT NULL;
 
 -- ============================================================================
--- TRIGGERS BẤT BIẾN (APPEND-ONLY) TẠI TẦNG CSDL CHO AUDIT_LOGS & STOCK_MOVEMENTS
+-- TRIGGERS BẤT BIẾN (APPEND-ONLY) TẠI TẦNG CSDL CHO AUDIT_LOGS, STOCK_MOVEMENTS & SỔ CÁI ĐIỂM
 -- ============================================================================
 CREATE TRIGGER IF NOT EXISTS trg_audit_logs_no_update
 BEFORE UPDATE ON audit_logs
@@ -940,6 +1017,18 @@ CREATE TRIGGER IF NOT EXISTS trg_stock_movements_no_delete
 BEFORE DELETE ON stock_movements
 BEGIN
   SELECT RAISE(ABORT, 'stock_movements (LichSuTonKho) là bảng bất biến (append-only), cấm DELETE.');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_customer_point_transactions_no_update
+BEFORE UPDATE ON customer_point_transactions
+BEGIN
+  SELECT RAISE(ABORT, 'customer_point_transactions là sổ cái bất biến (append-only), cấm UPDATE.');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_customer_point_transactions_no_delete
+BEFORE DELETE ON customer_point_transactions
+BEGIN
+  SELECT RAISE(ABORT, 'customer_point_transactions là sổ cái bất biến (append-only), cấm DELETE.');
 END;
 `;
 
@@ -991,9 +1080,20 @@ function runSafeMigrations(db) {
   ensureColumn('users', 'token_version', 'INTEGER NOT NULL DEFAULT 1');
   ensureColumn('stock_audit_items', 'applied_delta', 'INTEGER');
   ensureColumn('stock_audit_items', 'unit_cost_snapshot', 'INTEGER');
+  ensureColumn('customers', 'loyalty_points', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('orders', 'points_redeemed', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('orders', 'points_discount', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('orders', 'points_earned', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('orders', 'point_value_snapshot', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('returns', 'points_restored', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('returns', 'points_clawback', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('returns', 'point_shortfall_deduction', 'INTEGER NOT NULL DEFAULT 0');
   db.exec('CREATE INDEX IF NOT EXISTS idx_returns_refund_shift ON returns(refund_shift_id)');
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency_key ON orders(idempotency_key) WHERE idempotency_key IS NOT NULL',
+  );
+  db.exec(
+    'CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_point_tx_idempotency ON customer_point_transactions(idempotency_key) WHERE idempotency_key IS NOT NULL',
   );
 }
 
@@ -1059,6 +1159,13 @@ function seedCoreData(db) {
     for (const p of PERMISSION_DEFINITIONS) {
       upsertPerm.run(p.code, p.module, p.description);
     }
+
+    // Enforce Least-Privilege System Admin on existing DBs before seeding canonical matrix
+    db.prepare(
+      `DELETE FROM role_permissions
+       WHERE role_code = 'ADMIN'
+         AND permission_code NOT IN ('STAFF_MANAGE', 'THAM_SO_MANAGE', 'AUDIT_LOG_VIEW', 'BACKUP_MANAGE')`,
+    ).run();
 
     const insertRolePerm = db.prepare(`
       INSERT OR IGNORE INTO role_permissions (role_code, permission_code)
@@ -1343,6 +1450,30 @@ function seedCoreData(db) {
       ];
       for (const [cid, cname, cphone, cemail] of seedCustomers) {
         insertCustomer.run(cid, cname, cphone, cemail, nowIso);
+      }
+    }
+
+    // Idempotent seed of initial demo loyalty points (runs once when ledger is empty)
+    const pointTxCount = db.prepare('SELECT COUNT(*) AS cnt FROM customer_point_transactions').get().cnt;
+    if (pointTxCount === 0) {
+      const demoPointSeeds = [
+        { id: 'PT-SEED-KH001', customerId: 'KH001', points: 50, note: 'Khởi tạo điểm thành viên demo cho Nguyễn Minh Anh' },
+        { id: 'PT-SEED-KH002', customerId: 'KH002', points: 25, note: 'Khởi tạo điểm thành viên demo cho Trần Thanh Tùng' },
+      ];
+      const findCust = db.prepare('SELECT id, loyalty_points FROM customers WHERE id = ?');
+      const setCustPts = db.prepare('UPDATE customers SET loyalty_points = ? WHERE id = ?');
+      const insertPointSeed = db.prepare(`
+        INSERT INTO customer_point_transactions (
+          id, customer_id, type, delta_points, balance_after, order_id, return_id,
+          actor_id, actor_name, idempotency_key, note, created_at
+        ) VALUES (?, ?, 'SEED_INIT', ?, ?, NULL, NULL, NULL, 'Hệ thống', NULL, ?, ?)
+      `);
+      for (const seedPt of demoPointSeeds) {
+        const c = findCust.get(seedPt.customerId);
+        if (c && Number(c.loyalty_points || 0) === 0) {
+          setCustPts.run(seedPt.points, c.id);
+          insertPointSeed.run(seedPt.id, c.id, seedPt.points, seedPt.points, seedPt.note, nowIso);
+        }
       }
     }
 

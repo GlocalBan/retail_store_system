@@ -333,6 +333,7 @@ const {
 const {
   PromotionRepository,
   CustomerRepository,
+  CustomerPointRepository,
   OrderRepository,
   ReturnRepository,
 } = require('./salesRepositories.js');
@@ -361,6 +362,7 @@ function createRepositories(db) {
     stockAudits: new StockAuditRepository(db),
     promotions: new PromotionRepository(db),
     customers: new CustomerRepository(db),
+    customerPoints: new CustomerPointRepository(db),
     orders: new OrderRepository(db),
     returns: new ReturnRepository(db),
     reports: new ReportRepository(db),
@@ -387,6 +389,7 @@ module.exports = {
   StockAuditRepository,
   PromotionRepository,
   CustomerRepository,
+  CustomerPointRepository,
   OrderRepository,
   ReturnRepository,
   ReportRepository,

@@ -7,6 +7,10 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
   'Permissions-Policy': 'camera=(self), microphone=(), geolocation=()',
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Cross-Origin-Resource-Policy': 'same-origin',
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
 };
 
 function sendJson(res, statusCode, payload, extraHeaders = {}) {
@@ -44,6 +48,13 @@ function sendError(res, err) {
   });
 }
 
+const DANGEROUS_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeJsonReviver(key, value) {
+  if (DANGEROUS_JSON_KEYS.has(key)) return undefined;
+  return value;
+}
+
 function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     let total = 0;
@@ -61,7 +72,12 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
       const raw = Buffer.concat(chunks).toString('utf8').trim();
       if (!raw) return resolve({});
       try {
-        resolve(JSON.parse(raw));
+        const parsed = JSON.parse(raw, sanitizeJsonReviver);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          reject(new NghiepVuException('Dữ liệu JSON gửi lên phải là một đối tượng (object).', 400, 'INVALID_JSON_OBJECT'));
+          return;
+        }
+        resolve(parsed);
       } catch {
         reject(new NghiepVuException('Dữ liệu JSON gửi lên không hợp lệ.', 400, 'INVALID_JSON'));
       }
@@ -209,6 +225,17 @@ function createAuthGuards(repos) {
   function authorize(req, requiredPermission) {
     const auth = authenticate(req);
     if (requiredPermission && !auth.permissions.includes(requiredPermission)) {
+      try {
+        repos.auditLogs?.append({
+          actor: auth.user,
+          action: 'SECURITY_BLOCKED',
+          entityType: 'RBAC',
+          entityId: requiredPermission,
+          detail: `Chặn truy cập trái phép (${auth.user.username} · ${auth.user.role_code}) vào quyền ${requiredPermission} (${req?.method || ''} ${req?.url || ''}).`,
+        });
+      } catch {
+        // Never mask 403 Forbidden if audit logging fails
+      }
       throw new ForbiddenException(
         `Vai trò "${auth.user.role_display_name}" không có quyền thực hiện thao tác này (${requiredPermission}).`,
       );

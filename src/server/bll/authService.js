@@ -3,6 +3,8 @@ const { withTransaction } = require('../dal/database.js');
 const { hashPassword, verifyPassword, signToken } = require('./security.js');
 const { NghiepVuException, UnauthorizedException, ForbiddenException, assertRule } = require('./errors.js');
 
+const DUMMY_PASSWORD_HASH = hashPassword('__retailflow_dummy_timing_pad__');
+
 const PROFILE_PHONE_REGEX = /^$|^\+?[\d\s().-]{8,18}$/;
 const PROFILE_EMAIL_REGEX = /^$|^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const FORBIDDEN_PROFILE_FIELDS = new Set([
@@ -50,6 +52,20 @@ class AuthService {
     this.repos = repos;
   }
 
+  _logFailedLogin(username, reason, user = null) {
+    try {
+      this.repos.auditLogs?.append({
+        actor: user || { id: null, username: String(username || '').slice(0, 64) || 'anonymous', role_code: 'GUEST' },
+        action: 'AUTH_LOGIN_FAILED',
+        entityType: 'User',
+        entityId: user?.id || String(username || '').slice(0, 64) || 'anonymous',
+        detail: `Đăng nhập thất bại (${String(username || '').slice(0, 64) || 'unknown'}): ${reason}`,
+      });
+    } catch {
+      // Never mask 401 if audit logging fails
+    }
+  }
+
   login(username, password) {
     const cleanUsername = String(username || '').trim();
     const cleanPassword = String(password || '');
@@ -57,13 +73,18 @@ class AuthService {
 
     const user = this.repos.users.findByUsername(cleanUsername);
     if (!user) {
+      // Equalize scrypt verification time to prevent username enumeration side-channel
+      verifyPassword(cleanPassword, DUMMY_PASSWORD_HASH);
+      this._logFailedLogin(cleanUsername, 'Tài khoản không tồn tại');
+      throw new UnauthorizedException('Tên đăng nhập hoặc mật khẩu không chính xác.');
+    }
+    if (!verifyPassword(cleanPassword, user.password_hash)) {
+      this._logFailedLogin(cleanUsername, 'Sai mật khẩu', user);
       throw new UnauthorizedException('Tên đăng nhập hoặc mật khẩu không chính xác.');
     }
     if (user.status !== 'ACTIVE') {
+      this._logFailedLogin(cleanUsername, 'Tài khoản đang bị khóa', user);
       throw new UnauthorizedException('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên.');
-    }
-    if (!verifyPassword(cleanPassword, user.password_hash)) {
-      throw new UnauthorizedException('Tên đăng nhập hoặc mật khẩu không chính xác.');
     }
 
     const permissions = this.repos.roles.getPermissionsForRole(user.role_code);
