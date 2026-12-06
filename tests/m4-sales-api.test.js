@@ -167,10 +167,13 @@ test('M4-02: 401/403/200 RBAC matrix across Promotions, Customers, POS Checkout,
     assert.equal(ck.status, 201);
     const orderId = ck.data.item.id;
 
-    // ThuNgan must NOT see unitCost in order detail; QuanLy & Admin CAN see unitCost
+    // ThuNgan must NOT see unitCost in order detail; QuanLy CAN see unitCost; Admin is forbidden (403)
     const orderAsCashier = await srv.reqJson('GET', `/api/orders/${orderId}`, { token: cashierToken });
     assert.equal(orderAsCashier.status, 200);
     assert.equal(orderAsCashier.data.item.items[0].unitCost, undefined, 'unitCost must be hidden from ThuNgan');
+
+    const orderAsAdmin = await srv.reqJson('GET', `/api/orders/${orderId}`, { token: adminToken });
+    assert.equal(orderAsAdmin.status, 403);
 
     const orderAsManager = await srv.reqJson('GET', `/api/orders/${orderId}`, { token: managerToken });
     assert.equal(orderAsManager.status, 200);
@@ -198,18 +201,19 @@ test('M4-02: 401/403/200 RBAC matrix across Promotions, Customers, POS Checkout,
       403,
     );
 
-    // QuanLy & Admin can list all promotions and approve returns
+    // QuanLy can list all promotions and approve returns; Admin is forbidden (403) on sales operations
     assert.equal((await srv.reqJson('GET', '/api/promotions', { token: managerToken })).status, 200);
-    assert.equal((await srv.reqJson('GET', '/api/promotions', { token: adminToken })).status, 200);
+    assert.equal((await srv.reqJson('GET', '/api/promotions', { token: adminToken })).status, 403);
+    assert.equal((await srv.reqJson('POST', `/api/returns/${retId}/approve`, { token: adminToken })).status, 403);
     assert.equal(
       (await srv.reqJson('POST', `/api/returns/${retId}/approve`, { token: managerToken })).status,
       200,
     );
 
     // Hard-DELETE forbidden (403) on promotions, orders, returns
-    assert.equal((await srv.reqJson('DELETE', '/api/promotions/KM001', { token: adminToken })).status, 403);
-    assert.equal((await srv.reqJson('DELETE', `/api/orders/${orderId}`, { token: adminToken })).status, 403);
-    assert.equal((await srv.reqJson('DELETE', `/api/returns/${retId}`, { token: adminToken })).status, 403);
+    assert.equal((await srv.reqJson('DELETE', '/api/promotions/KM001', { token: managerToken })).status, 403);
+    assert.equal((await srv.reqJson('DELETE', `/api/orders/${orderId}`, { token: managerToken })).status, 403);
+    assert.equal((await srv.reqJson('DELETE', `/api/returns/${retId}`, { token: managerToken })).status, 403);
   } finally {
     await srv.close();
   }

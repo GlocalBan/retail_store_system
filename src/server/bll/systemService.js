@@ -48,6 +48,7 @@ const BACKUP_TABLES = [
   { key: 'voucherRedemptions', table: 'voucher_redemptions', orderBy: 'id' },
   { key: 'returns', table: 'returns', orderBy: 'created_at DESC' },
   { key: 'returnItems', table: 'return_items', orderBy: 'id' },
+  { key: 'customerPointTransactions', table: 'customer_point_transactions', orderBy: 'created_at DESC, id DESC' },
   { key: 'stockAudits', table: 'stock_audits', orderBy: 'created_at DESC' },
   { key: 'stockAuditItems', table: 'stock_audit_items', orderBy: 'id' },
   { key: 'stockAuditRounds', table: 'stock_audit_rounds', orderBy: 'id' },
@@ -67,6 +68,18 @@ CREATE TRIGGER IF NOT EXISTS trg_stock_movements_no_delete
 BEFORE DELETE ON stock_movements
 BEGIN
   SELECT RAISE(ABORT, 'stock_movements (LichSuTonKho) là bảng bất biến (append-only), cấm DELETE.');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_customer_point_transactions_no_update
+BEFORE UPDATE ON customer_point_transactions
+BEGIN
+  SELECT RAISE(ABORT, 'customer_point_transactions là sổ cái bất biến (append-only), cấm UPDATE.');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_customer_point_transactions_no_delete
+BEFORE DELETE ON customer_point_transactions
+BEGIN
+  SELECT RAISE(ABORT, 'customer_point_transactions là sổ cái bất biến (append-only), cấm DELETE.');
 END;
 `;
 
@@ -121,6 +134,11 @@ class SystemService {
       bankAccount: map.SoTaiKhoanVietQR || '',
       bankOwner: map.ChuTaiKhoanVietQR || '',
       receiptNote: map.LoiNhanHoaDon || '',
+      loyaltyEnabled: map.TichDiemKichHoat !== false,
+      loyaltyEarnAmountPerPoint: Number(map.TienTichMotDiem ?? 20000),
+      loyaltyPointValue: Number(map.GiaTriMotDiem ?? 1000),
+      loyaltyMinRedeemPoints: Number(map.DiemDoiToiThieu ?? 10),
+      loyaltyMaxRedeemPct: Number(map.TyLeDoiDiemToiDaPct ?? 50),
       demoMode: !isProduction,
     };
   }
@@ -155,9 +173,17 @@ class SystemService {
         } else if (ma === 'NguongLechKiemKeGiaTri') {
           assertRule(Number.isInteger(num) && num >= 0 && num <= 1000000000, 'Ngưỡng lệch giá trị kiểm kê phải là số nguyên từ 0 đến 1.000.000.000 ₫.', 400);
         } else if (ma === 'NguongDuyetKiemKeAdmin') {
-          assertRule(Number.isInteger(num) && num >= 0 && num <= 10000000000, 'Ngưỡng duyệt kiểm kê cấp Admin phải là số nguyên không âm.', 400);
+          assertRule(Number.isInteger(num) && num >= 0 && num <= 10000000000, 'Ngưỡng duyệt kiểm kê giá trị lớn phải là số nguyên không âm.', 400);
         } else if (ma === 'CanhBaoLechGiaNhapPct') {
           assertRule(num >= 0 && num <= 100, 'Ngưỡng cảnh báo lệch đơn giá nhập (%) phải từ 0% đến 100%.', 400);
+        } else if (ma === 'TienTichMotDiem') {
+          assertRule(Number.isInteger(num) && num >= 1000 && num <= 100000000, 'Số tiền tích 1 điểm phải là số nguyên từ 1.000 đến 100.000.000 ₫.', 400);
+        } else if (ma === 'GiaTriMotDiem') {
+          assertRule(Number.isInteger(num) && num >= 1 && num <= 1000000, 'Giá trị quy đổi 1 điểm phải là số nguyên từ 1 đến 1.000.000 ₫.', 400);
+        } else if (ma === 'DiemDoiToiThieu') {
+          assertRule(Number.isInteger(num) && num >= 1 && num <= 1000000, 'Số điểm đổi tối thiểu phải là số nguyên từ 1 đến 1.000.000 điểm.', 400);
+        } else if (ma === 'TyLeDoiDiemToiDaPct') {
+          assertRule(num >= 0 && num <= 100, 'Tỷ lệ giảm giá tối đa bằng điểm (%) phải từ 0% đến 100%.', 400);
         } else {
           assertRule(num >= 0, `Tham số "${existing.ten_tham_so}" không được là số âm.`, 400);
         }
@@ -338,6 +364,8 @@ class SystemService {
       withTransaction(this.db, () => {
         this.db.exec('DROP TRIGGER IF EXISTS trg_stock_movements_no_update');
         this.db.exec('DROP TRIGGER IF EXISTS trg_stock_movements_no_delete');
+        this.db.exec('DROP TRIGGER IF EXISTS trg_customer_point_transactions_no_update');
+        this.db.exec('DROP TRIGGER IF EXISTS trg_customer_point_transactions_no_delete');
 
         // Clear all operational tables in reverse dependency order
         for (let i = BACKUP_TABLES.length - 1; i >= 0; i--) {
@@ -440,6 +468,32 @@ class SystemService {
         if (stockDrift) {
           throw new NghiepVuException(
             `Bản sao lưu lệch tồn kho giữa sản phẩm "${stockDrift.sku}" (${stockDrift.stock_qty}) và tổng lô khả dụng (${stockDrift.salable_sum}). Đã hủy phục hồi.`,
+            400,
+            'INVALID_BACKUP_INVARIANT',
+          );
+        }
+        const negCustomers = this.db
+          .prepare('SELECT id, name, loyalty_points FROM customers WHERE loyalty_points < 0 LIMIT 1')
+          .get();
+        if (negCustomers) {
+          throw new NghiepVuException(
+            `Bản sao lưu vi phạm bất biến dữ liệu: khách hàng "${negCustomers.name}" có số dư điểm âm (${negCustomers.loyalty_points}).`,
+            400,
+            'INVALID_BACKUP_INVARIANT',
+          );
+        }
+        const pointsDrift = this.db
+          .prepare(
+            `SELECT c.id, c.name, c.loyalty_points,
+                    COALESCE((SELECT SUM(pt.delta_points) FROM customer_point_transactions pt WHERE pt.customer_id = c.id), 0) AS ledger_sum
+             FROM customers c
+             WHERE c.loyalty_points != COALESCE((SELECT SUM(pt.delta_points) FROM customer_point_transactions pt WHERE pt.customer_id = c.id), 0)
+             LIMIT 1`,
+          )
+          .get();
+        if (pointsDrift) {
+          throw new NghiepVuException(
+            `Bản sao lưu lệch số dư điểm khách hàng "${pointsDrift.name}" (${pointsDrift.loyalty_points}) so với sổ cái (${pointsDrift.ledger_sum}). Đã hủy phục hồi.`,
             400,
             'INVALID_BACKUP_INVARIANT',
           );

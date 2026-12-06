@@ -863,9 +863,9 @@ class WarehouseService {
   _shouldBlindMask(auditRow, actor) {
     if (!auditRow || auditRow.status !== 'DangDem') return false;
     if (!actor) return false;
-    // Nhân viên kho hoặc người được giao kiểm đếm không phải Admin/Manager sẽ bị ẩn số sổ sách khi đang đếm mù
+    // Nhân viên kho hoặc người được giao kiểm đếm không phải Quản lý sẽ bị ẩn số sổ sách khi đang đếm mù
     if (actor.role_code === 'WAREHOUSE') return true;
-    if (actor.id === auditRow.assigned_to && !['ADMIN', 'MANAGER'].includes(actor.role_code)) return true;
+    if (actor.id === auditRow.assigned_to && actor.role_code !== 'MANAGER') return true;
     return false;
   }
 
@@ -1348,14 +1348,14 @@ class WarehouseService {
         });
       }
 
-      const hasAdminApprove =
-        options?.canAdminApprove !== undefined ? Boolean(options.canAdminApprove) : actor.role_code === 'ADMIN';
+      const hasHighValueApprove =
+        options?.canAdminApprove !== undefined ? Boolean(options.canAdminApprove) : actor.role_code === 'MANAGER';
       if (
         (totalAbsDiffValue >= adminApprovalThreshold || Number(existing.requires_admin_approval) === 1) &&
-        !hasAdminApprove
+        !hasHighValueApprove
       ) {
         throw new ForbiddenException(
-          `Phiếu kiểm kê "${id}" có tổng giá trị chênh lệch ${totalAbsDiffValue.toLocaleString('vi-VN')} ₫ vượt ngưỡng ${adminApprovalThreshold.toLocaleString('vi-VN')} ₫ — yêu cầu tài khoản có quyền duyệt kiểm kê cấp Admin (AUDIT_ADMIN_APPROVE).`,
+          `Phiếu kiểm kê "${id}" có tổng giá trị chênh lệch ${totalAbsDiffValue.toLocaleString('vi-VN')} ₫ vượt ngưỡng ${adminApprovalThreshold.toLocaleString('vi-VN')} ₫ — yêu cầu Quản lý độc lập có quyền duyệt kiểm kê lớn (AUDIT_ADMIN_APPROVE).`,
         );
       }
 

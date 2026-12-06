@@ -447,22 +447,26 @@ test('M5-02: End-to-end SQLite reports reconciliation across DaThanhToan, TraMot
 test('M5-03: BR-08 date range validation (fromDate > toDate, invalid format, invalid groupBy -> 400)', async () => {
   const srv = await startTestServer();
   try {
+    const managerToken = await srv.loginAs('quanly');
     const adminToken = await srv.loginAs('admin');
 
+    assert.equal((await srv.reqJson('GET', '/api/reports/sales', { token: adminToken })).status, 403);
+    assert.equal((await srv.reqJson('GET', '/api/reports/dashboard', { token: adminToken })).status, 403);
+
     assert.equal(
-      (await srv.reqJson('GET', '/api/reports/sales?fromDate=2026-12-31&toDate=2026-01-01', { token: adminToken })).status,
+      (await srv.reqJson('GET', '/api/reports/sales?fromDate=2026-12-31&toDate=2026-01-01', { token: managerToken })).status,
       400,
     );
     assert.equal(
-      (await srv.reqJson('GET', '/api/reports/sales?fromDate=2026-02-31&toDate=2026-03-01', { token: adminToken })).status,
+      (await srv.reqJson('GET', '/api/reports/sales?fromDate=2026-02-31&toDate=2026-03-01', { token: managerToken })).status,
       400,
     );
     assert.equal(
-      (await srv.reqJson('GET', '/api/reports/sales?groupBy=year', { token: adminToken })).status,
+      (await srv.reqJson('GET', '/api/reports/sales?groupBy=year', { token: managerToken })).status,
       400,
     );
     assert.equal(
-      (await srv.reqJson('GET', '/api/reports/dashboard?fromDate=2026-12-31&toDate=2026-01-01', { token: adminToken })).status,
+      (await srv.reqJson('GET', '/api/reports/dashboard?fromDate=2026-12-31&toDate=2026-01-01', { token: managerToken })).status,
       400,
     );
   } finally {
@@ -483,22 +487,22 @@ test('M5-04: Full System 4-Role RBAC Matrix (401/403/200) spanning M1 -> M5', as
       ['GET', '/api/tham-so', { unauth: 401, admin: 200, quanly: 403, thungan: 403, kho: 403 }],
       ['GET', '/api/audit-logs', { unauth: 401, admin: 200, quanly: 403, thungan: 403, kho: 403 }],
 
-      ['GET', '/api/products', { unauth: 401, admin: 200, quanly: 200, thungan: 200, kho: 200 }],
-      ['GET', '/api/suppliers', { unauth: 401, admin: 200, quanly: 200, thungan: 403, kho: 200 }],
-      ['GET', '/api/stock-movements', { unauth: 401, admin: 200, quanly: 200, thungan: 403, kho: 200 }],
+      ['GET', '/api/products', { unauth: 401, admin: 403, quanly: 200, thungan: 200, kho: 200 }],
+      ['GET', '/api/suppliers', { unauth: 401, admin: 403, quanly: 200, thungan: 403, kho: 200 }],
+      ['GET', '/api/stock-movements', { unauth: 401, admin: 403, quanly: 200, thungan: 403, kho: 200 }],
 
-      ['GET', '/api/purchases', { unauth: 401, admin: 200, quanly: 200, thungan: 403, kho: 200 }],
-      ['GET', '/api/stock-audits', { unauth: 401, admin: 200, quanly: 200, thungan: 403, kho: 200 }],
+      ['GET', '/api/purchases', { unauth: 401, admin: 403, quanly: 200, thungan: 403, kho: 200 }],
+      ['GET', '/api/stock-audits', { unauth: 401, admin: 403, quanly: 200, thungan: 403, kho: 200 }],
 
-      ['GET', '/api/promotions', { unauth: 401, admin: 200, quanly: 200, thungan: 403, kho: 403 }],
-      ['GET', '/api/promotions?activeOnly=true', { unauth: 401, admin: 200, quanly: 200, thungan: 200, kho: 403 }],
-      ['GET', '/api/customers', { unauth: 401, admin: 200, quanly: 200, thungan: 200, kho: 403 }],
-      ['GET', '/api/orders', { unauth: 401, admin: 200, quanly: 200, thungan: 200, kho: 403 }],
-      ['GET', '/api/returns', { unauth: 401, admin: 200, quanly: 200, thungan: 200, kho: 403 }],
+      ['GET', '/api/promotions', { unauth: 401, admin: 403, quanly: 200, thungan: 403, kho: 403 }],
+      ['GET', '/api/promotions?activeOnly=true', { unauth: 401, admin: 403, quanly: 200, thungan: 200, kho: 403 }],
+      ['GET', '/api/customers', { unauth: 401, admin: 403, quanly: 200, thungan: 200, kho: 403 }],
+      ['GET', '/api/orders', { unauth: 401, admin: 403, quanly: 200, thungan: 200, kho: 403 }],
+      ['GET', '/api/returns', { unauth: 401, admin: 403, quanly: 200, thungan: 200, kho: 403 }],
 
-      ['GET', '/api/reports/dashboard', { unauth: 401, admin: 200, quanly: 200, thungan: 403, kho: 403 }],
-      ['GET', '/api/reports/sales', { unauth: 401, admin: 200, quanly: 200, thungan: 403, kho: 403 }],
-      ['GET', '/api/reports/inventory', { unauth: 401, admin: 200, quanly: 200, thungan: 403, kho: 200 }],
+      ['GET', '/api/reports/dashboard', { unauth: 401, admin: 403, quanly: 200, thungan: 403, kho: 403 }],
+      ['GET', '/api/reports/sales', { unauth: 401, admin: 403, quanly: 200, thungan: 403, kho: 403 }],
+      ['GET', '/api/reports/inventory', { unauth: 401, admin: 403, quanly: 200, thungan: 403, kho: 200 }],
     ];
 
     for (const [method, path, exp] of matrix) {

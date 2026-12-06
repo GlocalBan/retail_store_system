@@ -53,6 +53,22 @@ function createApiRouter(db, options = {}) {
         const clientIp = getClientIp(req);
         const rateStatus = loginRateLimiter.check(clientIp, body.username);
         if (!rateStatus.allowed) {
+          try {
+            const targetUser = repos.users.findByUsername(String(body.username || '').trim());
+            repos.auditLogs?.append({
+              actor: targetUser || {
+                id: null,
+                username: String(body.username || '').slice(0, 64) || 'anonymous',
+                role_code: 'GUEST',
+              },
+              action: 'AUTH_RATE_LIMITED',
+              entityType: 'User',
+              entityId: targetUser?.id || String(body.username || '').slice(0, 64) || 'anonymous',
+              detail: `Chặn đăng nhập quá ngưỡng (429) từ IP ${clientIp} với tài khoản "${String(body.username || '').slice(0, 64)}".`,
+            });
+          } catch {
+            // Do not mask rate-limit error if logging fails
+          }
           const err = new NghiepVuException(
             `Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau ${rateStatus.retryAfterSeconds} giây.`,
             429,
@@ -98,9 +114,41 @@ function createApiRouter(db, options = {}) {
 
       if (method === 'POST' && pathname === '/api/auth/change-password') {
         const auth = authenticate(req, { allowMustChangePassword: true });
+        const clientIp = getClientIp(req);
+        const rateKey = `${auth.user.username}::change-password`;
+        const rateStatus = loginRateLimiter.check(clientIp, rateKey);
+        if (!rateStatus.allowed) {
+          try {
+            repos.auditLogs?.append({
+              actor: auth.user,
+              action: 'AUTH_RATE_LIMITED',
+              entityType: 'User',
+              entityId: auth.user.id,
+              detail: `Chặn đổi mật khẩu liên tục (429) từ IP ${clientIp} (${auth.user.username}).`,
+            });
+          } catch {
+            // Do not mask rate-limit error if logging fails
+          }
+          const err = new NghiepVuException(
+            `Đổi mật khẩu sai quá nhiều lần. Vui lòng thử lại sau ${rateStatus.retryAfterSeconds} giây.`,
+            429,
+            'TOO_MANY_REQUESTS',
+            { retryAfterSeconds: rateStatus.retryAfterSeconds },
+          );
+          err.headers = { 'Retry-After': String(rateStatus.retryAfterSeconds) };
+          throw err;
+        }
         const body = await readJsonBody(req);
-        const result = authService.changePassword(auth.user, body);
-        return sendJson(res, 200, result);
+        try {
+          const result = authService.changePassword(auth.user, body);
+          loginRateLimiter.reset(clientIp, rateKey);
+          return sendJson(res, 200, result);
+        } catch (cpErr) {
+          if (cpErr && (cpErr.code === 'INVALID_PASSWORD' || cpErr.statusCode === 401)) {
+            loginRateLimiter.recordFailure(clientIp, rateKey);
+          }
+          throw cpErr;
+        }
       }
 
       // ─── RBAC PERMISSION CHECK ENDPOINT (For automated & UI verification) ──
@@ -1069,6 +1117,37 @@ function createApiRouter(db, options = {}) {
         return sendJson(res, 200, salesService.getCustomerHistory(decodeURIComponent(custHistoryMatch[1])));
       }
 
+      const custPointsMatch = /^\/api\/customers\/([^/]+)\/points$/.exec(pathname);
+      if (method === 'GET' && custPointsMatch) {
+        authorize(req, 'LOYALTY_VIEW');
+        const targetId = decodeURIComponent(custPointsMatch[1]);
+        const limitRaw = urlObj.searchParams.get('limit');
+        return sendJson(
+          res,
+          200,
+          salesService.getCustomerPoints(targetId, {
+            type: urlObj.searchParams.get('type') || '',
+            limit: limitRaw ? Number(limitRaw) : 50,
+          }),
+        );
+      }
+
+      const custPointsAdjustMatch = /^\/api\/customers\/([^/]+)\/points\/adjust$/.exec(pathname);
+      if (method === 'POST' && custPointsAdjustMatch) {
+        const auth = authorize(req, 'LOYALTY_ADJUST');
+        const targetId = decodeURIComponent(custPointsAdjustMatch[1]);
+        const body = await readJsonBody(req);
+        const headerKey = String(req.headers['idempotency-key'] || '').trim();
+        const result = salesService.adjustCustomerPoints(auth.user, targetId, body, {
+          idempotencyKey: headerKey || body.idempotencyKey || '',
+        });
+        if (result && result.idempotentReplay) {
+          const { idempotentReplay, ...rest } = result;
+          return sendJson(res, 200, { ...rest, idempotentReplay });
+        }
+        return sendJson(res, 201, result);
+      }
+
       const custIdMatch = /^\/api\/customers\/([^/]+)$/.exec(pathname);
       if (custIdMatch) {
         const targetId = decodeURIComponent(custIdMatch[1]);
@@ -1088,6 +1167,21 @@ function createApiRouter(db, options = {}) {
       if (method === 'POST' && (pathname === '/api/pos/checkout' || pathname === '/api/orders')) {
         const auth = authorize(req, 'POS_SELL');
         const body = await readJsonBody(req);
+        const requestedRedeem = Number(body?.redeemPoints ?? body?.pointsRedeemed ?? 0);
+        if (Number.isFinite(requestedRedeem) && requestedRedeem > 0 && !auth.permissions.includes('LOYALTY_VIEW')) {
+          try {
+            repos.auditLogs?.append({
+              actor: auth.user,
+              action: 'SECURITY_BLOCKED',
+              entityType: 'Order',
+              entityId: 'NEW_CHECKOUT',
+              detail: `Tài khoản "${auth.user.username}" không có quyền LOYALTY_VIEW nhưng cố đổi ${requestedRedeem} điểm tại POS.`,
+            });
+          } catch {
+            // Do not mask ForbiddenException if logging fails
+          }
+          throw new ForbiddenException('Bạn không có quyền sử dụng tính năng quy đổi điểm khách hàng.');
+        }
         const headerKey = String(req.headers['idempotency-key'] || '').trim();
         const result = salesService.checkout(auth.user, body, {
           idempotencyKey: headerKey || body.idempotencyKey || '',

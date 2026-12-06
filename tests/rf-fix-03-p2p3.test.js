@@ -257,8 +257,15 @@ test('P2-F07A-01: Write-off approval enforces SoD (creator self-approval -> 403;
     const selfApp = await srv.reqJson('POST', `/api/writeoffs/${wo.data.item.id}/approve`, { token: managerToken });
     assert.equal(selfApp.status, 403);
 
-    // Distinct authorized approver (admin) -> 200 OK
-    const otherApp = await srv.reqJson('POST', `/api/writeoffs/${wo.data.item.id}/approve`, { token: adminToken });
+    // Admin blocked 403 on operational write-offs; distinct authorized Manager -> 200 OK
+    assert.equal((await srv.reqJson('POST', `/api/writeoffs/${wo.data.item.id}/approve`, { token: adminToken })).status, 403);
+    const createMgr2 = await srv.reqJson('POST', '/api/staff', {
+      token: adminToken,
+      body: { fullName: 'Quản lý 2', username: 'quanly2_wo', password: 'password123', role: 'MANAGER', status: 'ACTIVE' },
+    });
+    assert.equal(createMgr2.status, 201);
+    const manager2Token = await srv.loginAs('quanly2_wo', 'password123');
+    const otherApp = await srv.reqJson('POST', `/api/writeoffs/${wo.data.item.id}/approve`, { token: manager2Token });
     assert.equal(otherApp.status, 200, JSON.stringify(otherApp.data));
     assert.equal(otherApp.data.item.status, 'DaDuyet');
   } finally {
@@ -463,10 +470,17 @@ test('P2-F08B-01: Return approval enforces SoD (creator self-approval -> 403; di
     const selfApp = await srv.reqJson('POST', `/api/returns/${ret.data.item.id}/approve`, { token: managerToken });
     assert.equal(selfApp.status, 403);
 
-    // Distinct authorized approver (admin) -> 200
-    const adminApp = await srv.reqJson('POST', `/api/returns/${ret.data.item.id}/approve`, { token: adminToken });
-    assert.equal(adminApp.status, 200);
-    assert.equal(adminApp.data.item.status, 'DaXacNhan');
+    // Admin blocked 403 on operational returns; distinct authorized Manager -> 200
+    assert.equal((await srv.reqJson('POST', `/api/returns/${ret.data.item.id}/approve`, { token: adminToken })).status, 403);
+    const createMgr2 = await srv.reqJson('POST', '/api/staff', {
+      token: adminToken,
+      body: { fullName: 'Quản lý 2', username: 'quanly2_ret', password: 'password123', role: 'MANAGER', status: 'ACTIVE' },
+    });
+    assert.equal(createMgr2.status, 201);
+    const manager2Token = await srv.loginAs('quanly2_ret', 'password123');
+    const mgr2App = await srv.reqJson('POST', `/api/returns/${ret.data.item.id}/approve`, { token: manager2Token });
+    assert.equal(mgr2App.status, 200);
+    assert.equal(mgr2App.data.item.status, 'DaXacNhan');
   } finally {
     await srv.close();
   }

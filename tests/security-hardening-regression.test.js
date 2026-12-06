@@ -189,8 +189,14 @@ test('SEC-04: Purchase & Supplier Return SoD + pending write-off/return batch ov
   try {
     const manager = await srv.loginAs('quanly');
     const admin = await srv.loginAs('admin');
+    const createMgr2 = await srv.reqRaw('POST', '/api/staff', {
+      token: admin.token,
+      body: { fullName: 'Quản lý 2', username: 'quanly2_sec', password: 'password123', role: 'MANAGER', status: 'ACTIVE' },
+    });
+    assert.equal(createMgr2.status, 201);
+    const manager2 = await srv.loginAs('quanly2_sec', 'password123');
 
-    // Manager creates Draft PO -> self-confirm MUST fail 403 SoD; Admin confirms -> 200
+    // Manager creates Draft PO -> self-confirm MUST fail 403 SoD; Admin blocked 403; Manager2 confirms -> 200
     const poRes = await srv.reqRaw('POST', '/api/purchases', {
       token: manager.token,
       body: {
@@ -202,7 +208,8 @@ test('SEC-04: Purchase & Supplier Return SoD + pending write-off/return batch ov
     assert.equal(poRes.status, 201);
     const poId = poRes.data.item.id;
     assert.equal((await srv.reqRaw('POST', `/api/purchases/${poId}/confirm`, { token: manager.token })).status, 403);
-    assert.equal((await srv.reqRaw('POST', `/api/purchases/${poId}/confirm`, { token: admin.token })).status, 200);
+    assert.equal((await srv.reqRaw('POST', `/api/purchases/${poId}/confirm`, { token: admin.token })).status, 403);
+    assert.equal((await srv.reqRaw('POST', `/api/purchases/${poId}/confirm`, { token: manager2.token })).status, 200);
 
     // Pending write-off + supplier return double-reservation guard
     const prodRes = await srv.reqRaw('POST', '/api/products', {
@@ -238,14 +245,15 @@ test('SEC-04: Purchase & Supplier Return SoD + pending write-off/return batch ov
     });
     assert.ok(srOver.status === 400 || srOver.status === 409, `Expected 400/409, got ${srOver.status}`);
 
-    // Reserving 2 units succeeds -> manager self-approval MUST fail 403 SoD; admin approval succeeds 200
+    // Reserving 2 units succeeds -> manager self-approval MUST fail 403 SoD; admin blocked 403; manager2 succeeds 200
     const srOk = await srv.reqRaw('POST', '/api/supplier-returns', {
       token: manager.token,
       body: { supplierId: 'NCC001', reason: 'Trả phần còn lại', items: [{ batchId: batch.id, qty: 2 }] },
     });
     assert.equal(srOk.status, 201);
     assert.equal((await srv.reqRaw('POST', `/api/supplier-returns/${srOk.data.item.id}/approve`, { token: manager.token })).status, 403);
-    assert.equal((await srv.reqRaw('POST', `/api/supplier-returns/${srOk.data.item.id}/approve`, { token: admin.token })).status, 200);
+    assert.equal((await srv.reqRaw('POST', `/api/supplier-returns/${srOk.data.item.id}/approve`, { token: admin.token })).status, 403);
+    assert.equal((await srv.reqRaw('POST', `/api/supplier-returns/${srOk.data.item.id}/approve`, { token: manager2.token })).status, 200);
   } finally {
     await srv.close();
   }
@@ -298,8 +306,12 @@ test('SEC-05: THAM_SO range validation, backup invariant rejection, supplier dea
       (await srv.reqRaw('POST', `/api/purchases/${poRes.data.item.id}/send`, { token: manager.token, body: {} })).status,
       200,
     );
+    assert.equal(
+      (await srv.reqRaw('PATCH', '/api/suppliers/NCC003/status', { token: admin.token, body: { status: 'NgungHopTac' } })).status,
+      403,
+    );
     const deactSup = await srv.reqRaw('PATCH', '/api/suppliers/NCC003/status', {
-      token: admin.token,
+      token: manager.token,
       body: { status: 'NgungHopTac' },
     });
     assert.equal(deactSup.status, 409);

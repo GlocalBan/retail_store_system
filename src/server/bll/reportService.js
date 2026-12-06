@@ -89,10 +89,20 @@ function isRestockedFlag(val) {
 function getOrderPreTax(orderLike) {
   if (!orderLike) return 0;
   if (orderLike.subtotal !== undefined && orderLike.subtotal !== null) {
-    return Math.max(0, (Number(orderLike.subtotal) || 0) - (Number(orderLike.invoice_discount) || 0));
+    return Math.max(
+      0,
+      (Number(orderLike.subtotal) || 0) -
+        (Number(orderLike.invoice_discount) || 0) -
+        (Number(orderLike.points_discount) || 0),
+    );
   }
   if (orderLike.order_subtotal !== undefined && orderLike.order_subtotal !== null) {
-    return Math.max(0, (Number(orderLike.order_subtotal) || 0) - (Number(orderLike.order_invoice_discount) || 0));
+    return Math.max(
+      0,
+      (Number(orderLike.order_subtotal) || 0) -
+        (Number(orderLike.order_invoice_discount) || 0) -
+        (Number(orderLike.order_points_discount) || 0),
+    );
   }
   const total = Number(orderLike.total_amount ?? orderLike.order_total_amount) || 0;
   const tax = Number(orderLike.tax_amount ?? orderLike.order_tax_amount) || 0;
@@ -177,12 +187,16 @@ function allocateReturnFinancials(validReturns = [], validReturnItems = [], orde
     const ord = orderById.get(orderId) || null;
     const oTotal = Math.max(0, Number(ord?.total_amount ?? rets[0].order_total_amount) || 0);
     const oPreTax = ord ? getOrderPreTax(ord) : getOrderPreTax(rets[0]);
-    const sumRefundAmt = rets.reduce((s, r) => s + (Number(r.refund_amount) || 0), 0);
+    const sumRefundAmt = rets.reduce(
+      (s, r) => s + (Number(r.refund_amount) || 0) + (Number(r.point_shortfall_deduction) || 0),
+      0,
+    );
     const isFullOrderRefund = oTotal > 0 && sumRefundAmt >= oTotal;
     let usedPreTax = 0;
 
     rets.forEach((r, idx) => {
-      const amt = Math.max(0, Number(r.refund_amount) || 0);
+      // NĐ 70/2025: tách doanh thu/VAT dựa trên giá trị hàng hoàn trước khi cấn trừ thiếu điểm
+      const amt = Math.max(0, (Number(r.refund_amount) || 0) + (Number(r.point_shortfall_deduction) || 0));
       let split;
       if (isFullOrderRefund && idx === rets.length - 1) {
         const remPre = Math.max(0, oPreTax - usedPreTax);
@@ -305,6 +319,8 @@ function computeFinancialMetrics({
   let totalSubtotal = 0;
   let totalLineDiscount = 0;
   let totalInvoiceDiscount = 0;
+  let totalPointsDiscount = 0;
+  let pointShortfallRecovery = 0;
   let orderCount = 0;
   let returnCount = 0;
 
@@ -317,6 +333,7 @@ function computeFinancialMetrics({
       grossCollected += Number(o.total_amount) || 0;
       totalSubtotal += Number(o.subtotal) || 0;
       totalInvoiceDiscount += Number(o.invoice_discount) || 0;
+      totalPointsDiscount += Number(o.points_discount) || 0;
     }
     for (const oi of validOrderItems) {
       totalLineDiscount += Number(oi.line_discount) || 0;
@@ -326,6 +343,7 @@ function computeFinancialMetrics({
       refundTotal += sp.refundTotal;
       refundPreTax += sp.refundPreTax;
       refundTax += sp.refundTax;
+      pointShortfallRecovery += Number(r.point_shortfall_deduction) || 0;
     }
   } else {
     orderCount = filteredOrderIds.size;
@@ -380,6 +398,8 @@ function computeFinancialMetrics({
   const netRevenuePreTax = grossRevenuePreTax - refundPreTax;
   const netTax = grossTax - refundTax;
   const netCollected = grossCollected - refundTotal;
+  const netCashRefund = Math.max(0, refundTotal - pointShortfallRecovery);
+  const netCollectedCash = grossCollected - netCashRefund;
   const netCogs = grossCogs - restockedReturnCogs;
   const grossProfit = netRevenuePreTax - netCogs;
   const grossMarginPct =
@@ -755,6 +775,10 @@ function computeFinancialMetrics({
       totalSubtotal,
       totalLineDiscount,
       totalInvoiceDiscount,
+      totalPointsDiscount,
+      pointShortfallRecovery,
+      netCashRefund,
+      netCollectedCash,
       // Standard accounting pre-tax / VAT / collected separation
       grossRevenuePreTax,
       grossTax,
@@ -792,6 +816,22 @@ class ReportService {
     this.db = db;
     this.repos = repos;
     this.systemService = systemService;
+  }
+
+  _getLoyaltyLiability() {
+    const agg =
+      this.repos.reports && typeof this.repos.reports.getLoyaltyLiabilitySummary === 'function'
+        ? this.repos.reports.getLoyaltyLiabilitySummary()
+        : { totalOutstandingPoints: 0, holdersCount: 0 };
+    const cfg = this.systemService ? this.systemService.getPublicStoreConfig() : null;
+    const pointValue = Math.max(1, Number(cfg?.loyaltyPointValue ?? 1000));
+    const totalOutstandingPoints = Number(agg.totalOutstandingPoints) || 0;
+    return {
+      totalOutstandingPoints,
+      holdersCount: Number(agg.holdersCount) || 0,
+      pointValue,
+      estimatedLiabilityVnd: totalOutstandingPoints * pointValue,
+    };
   }
 
   getDashboard({ days = 7, fromDate = '', toDate = '' } = {}) {
@@ -937,6 +977,7 @@ class ReportService {
         })),
       },
       recentOrders,
+      loyaltyLiability: this._getLoyaltyLiability(),
     };
   }
 
@@ -1005,6 +1046,7 @@ class ReportService {
       ...metrics,
       summary: summaryWithShrinkage,
       topProducts: metrics.topProducts.slice(0, 15),
+      loyaltyLiability: this._getLoyaltyLiability(),
     };
   }
 

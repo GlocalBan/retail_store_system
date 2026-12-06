@@ -503,10 +503,17 @@ test('P0-F01-08: GRN self-approval is rejected (403 SoD); different approver suc
     assert.equal(selfConfirm.status, 403);
     assert.equal(srv.db.prepare('SELECT status FROM purchase_receipts WHERE id = ?').get(grnId).status, 'ChoDuyet');
 
-    // Different actor (admin) confirms -> 200
-    const adminConfirm = await srv.reqJson('POST', `/api/grns/${grnId}/confirm`, { token: admin });
-    assert.equal(adminConfirm.status, 200);
-    assert.equal(adminConfirm.data.item.status, 'DaDuyet');
+    // Admin cannot approve operational GRN (403); distinct independent Manager confirms -> 200
+    assert.equal((await srv.reqJson('POST', `/api/grns/${grnId}/confirm`, { token: admin })).status, 403);
+    const createMgr2 = await srv.reqJson('POST', '/api/staff', {
+      token: admin,
+      body: { fullName: 'Quản lý 2', username: 'quanly2', password: 'password123', role: 'MANAGER', status: 'ACTIVE' },
+    });
+    assert.equal(createMgr2.status, 201);
+    const quanly2 = await srv.loginAs('quanly2', 'password123');
+    const mgr2Confirm = await srv.reqJson('POST', `/api/grns/${grnId}/confirm`, { token: quanly2 });
+    assert.equal(mgr2Confirm.status, 200);
+    assert.equal(mgr2Confirm.data.item.status, 'DaDuyet');
   } finally {
     await srv.close();
   }

@@ -122,13 +122,17 @@ test('M3-02: 401/403/200 RBAC matrix across all M3 Purchases, Restock Suggestion
       403,
     );
 
-    // Hard DELETE blocked even for Manager/Admin (Soft-delete via Cancelled/DaHuy)
+    // Hard DELETE blocked even for Manager (Soft-delete via Cancelled/DaHuy)
     assert.equal((await srv.reqJson('DELETE', `/api/purchases/${poId}`, { token: managerToken })).status, 403);
-    assert.equal((await srv.reqJson('DELETE', `/api/stock-audits/${auditId}`, { token: adminToken })).status, 403);
+    assert.equal((await srv.reqJson('DELETE', `/api/stock-audits/${auditId}`, { token: managerToken })).status, 403);
 
-    // QuanLy & Admin allowed to approve/cancel
+    // Admin strictly forbidden from operational warehouse approvals
+    assert.equal((await srv.reqJson('POST', `/api/purchases/${poId}/confirm`, { token: adminToken })).status, 403);
+    assert.equal((await srv.reqJson('POST', `/api/stock-audits/${auditId}/approve`, { token: adminToken })).status, 403);
+
+    // QuanLy allowed to approve/cancel
     assert.equal((await srv.reqJson('POST', `/api/purchases/${poId}/confirm`, { token: managerToken })).status, 200);
-    assert.equal((await srv.reqJson('POST', `/api/stock-audits/${auditId}/approve`, { token: adminToken })).status, 200);
+    assert.equal((await srv.reqJson('POST', `/api/stock-audits/${auditId}/approve`, { token: managerToken })).status, 200);
   } finally {
     await srv.close();
   }

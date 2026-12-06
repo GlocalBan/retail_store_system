@@ -649,15 +649,28 @@ test('P2-05 (2e): Blind Stock Audit masking, Round 2 recount (different actor), 
     assert.equal(round2.data.item.requiresAdminApproval, true);
     assert.equal(round2.data.item.rounds.length, 2);
 
-    // 6. Manager tries to approve -> blocked 403 (both self-recount/creator AND requiresAdminApproval)
+    // 6. Manager who created/recounted tries to approve -> blocked 403; Admin also blocked 403 (strict RBAC)
     const mgrApprove = await srv.reqJson('POST', `/api/stock-audits/${auditId}/approve`, { token: managerToken });
     assert.equal(mgrApprove.status, 403);
+    assert.equal((await srv.reqJson('POST', `/api/stock-audits/${auditId}/approve`, { token: adminToken })).status, 403);
 
-    // 7. Admin approves -> 200 DaDuyet & stock updated
-    const admApprove = await srv.reqJson('POST', `/api/stock-audits/${auditId}/approve`, { token: adminToken });
-    assert.equal(admApprove.status, 200, JSON.stringify(admApprove.data));
-    assert.equal(admApprove.data.item.status, 'DaDuyet');
-    assert.equal((await srv.reqJson('GET', '/api/products/SP001', { token: adminToken })).data.item.stockQty, sp1.stockQty - largeDelta);
+    // 7. Independent second Manager approves -> 200 DaDuyet & stock updated
+    const createMgr2 = await srv.reqJson('POST', '/api/staff', {
+      token: adminToken,
+      body: {
+        fullName: 'Quản lý Độc Lập 2',
+        username: 'quanly2',
+        password: 'password123',
+        role: 'MANAGER',
+        status: 'ACTIVE',
+      },
+    });
+    assert.equal(createMgr2.status, 201, JSON.stringify(createMgr2.data));
+    const manager2Token = await srv.loginAs('quanly2', 'password123');
+    const indMgrApprove = await srv.reqJson('POST', `/api/stock-audits/${auditId}/approve`, { token: manager2Token });
+    assert.equal(indMgrApprove.status, 200, JSON.stringify(indMgrApprove.data));
+    assert.equal(indMgrApprove.data.item.status, 'DaDuyet');
+    assert.equal((await srv.reqJson('GET', '/api/products/SP001', { token: managerToken })).data.item.stockQty, sp1.stockQty - largeDelta);
   } finally {
     await srv.close();
   }
@@ -749,18 +762,20 @@ test('P2-07 (RBAC Matrix): 401/403/200 enforcement across all 5 roles (ADMIN, MA
     };
 
     const matrix = [
-      // [method, path, allowedRoles]
-      ['GET', '/api/vouchers', ['ADMIN', 'MANAGER']],
-      ['GET', '/api/vouchers?activeOnly=true', ['ADMIN', 'MANAGER', 'CASHIER']],
-      ['GET', '/api/promotions/near-expiry-suggestions', ['ADMIN', 'MANAGER']],
-      ['GET', '/api/shifts/current', ['ADMIN', 'MANAGER', 'CASHIER']],
-      ['GET', '/api/supplier-portal/purchases', ['ADMIN', 'SUPPLIER']],
-      ['GET', '/api/grns', ['ADMIN', 'MANAGER', 'WAREHOUSE']],
-      ['GET', '/api/payables', ['ADMIN', 'MANAGER']],
-      ['GET', '/api/supplier-returns', ['ADMIN', 'MANAGER', 'WAREHOUSE']],
-      ['GET', '/api/batches/near-expiry', ['ADMIN', 'MANAGER', 'WAREHOUSE']],
-      ['GET', '/api/reports/dashboard', ['ADMIN', 'MANAGER']],
+      // [method, path, allowedRoles] — ADMIN strictly holds only STAFF/THAM_SO/AUDIT_LOG/BACKUP
+      ['GET', '/api/vouchers', ['MANAGER']],
+      ['GET', '/api/vouchers?activeOnly=true', ['MANAGER', 'CASHIER']],
+      ['GET', '/api/promotions/near-expiry-suggestions', ['MANAGER']],
+      ['GET', '/api/shifts/current', ['MANAGER', 'CASHIER']],
+      ['GET', '/api/supplier-portal/purchases', ['SUPPLIER']],
+      ['GET', '/api/grns', ['MANAGER', 'WAREHOUSE']],
+      ['GET', '/api/payables', ['MANAGER']],
+      ['GET', '/api/supplier-returns', ['MANAGER', 'WAREHOUSE']],
+      ['GET', '/api/batches/near-expiry', ['MANAGER', 'WAREHOUSE']],
+      ['GET', '/api/reports/dashboard', ['MANAGER']],
       ['GET', '/api/staff', ['ADMIN']],
+      ['GET', '/api/tham-so', ['ADMIN']],
+      ['GET', '/api/audit-logs', ['ADMIN']],
     ];
 
     for (const [method, urlPath, allowedRoles] of matrix) {

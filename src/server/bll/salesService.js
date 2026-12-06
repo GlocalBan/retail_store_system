@@ -1,6 +1,12 @@
 'use strict';
 const { withTransaction } = require('../dal/database.js');
-const { ConflictException, ForbiddenException, NotFoundException, assertRule } = require('./errors.js');
+const {
+  NghiepVuException,
+  ConflictException,
+  ForbiddenException,
+  NotFoundException,
+  assertRule,
+} = require('./errors.js');
 
 const PROMO_STATUS_LABELS = {
   SapDienRa: 'Sắp diễn ra',
@@ -98,6 +104,43 @@ function parseNonNegativeInt(value, fieldLabel) {
   return num;
 }
 
+function normalizePhone(phone) {
+  return String(phone || '').replace(/\D/g, '');
+}
+
+function parseRedeemPoints(value) {
+  if (value === undefined || value === null || value === '') return 0;
+  assertRule(typeof value !== 'boolean', 'Số điểm đổi phải là số nguyên không âm.', 400);
+  if (typeof value === 'string') {
+    assertRule(/^\d+$/.test(value.trim()), 'Số điểm đổi phải là số nguyên không âm.', 400);
+  }
+  const num = Number(value);
+  assertRule(
+    Number.isSafeInteger(num) && num >= 0 && num <= 1000000,
+    'Số điểm đổi phải là số nguyên từ 0 đến 1.000.000.',
+    400,
+  );
+  return num;
+}
+
+function parseAdjustDelta(value) {
+  assertRule(
+    value !== undefined && value !== null && value !== '' && typeof value !== 'boolean',
+    'Số điểm điều chỉnh phải là số nguyên khác 0.',
+    400,
+  );
+  if (typeof value === 'string') {
+    assertRule(/^-?\d+$/.test(value.trim()), 'Số điểm điều chỉnh phải là số nguyên khác 0.', 400);
+  }
+  const num = Number(value);
+  assertRule(
+    Number.isSafeInteger(num) && num !== 0 && Math.abs(num) <= 100000,
+    'Số điểm điều chỉnh phải là số nguyên khác 0 và trong khoảng [-100.000, +100.000].',
+    400,
+  );
+  return num;
+}
+
 /**
  * BR-04: Tính mức giảm giá khuyến mãi cho hóa đơn (không vượt quá Tạm tính).
  */
@@ -126,7 +169,7 @@ function computePromotionDiscount(promotion, subtotal) {
  * 4. ThueVAT = TienSauGiam * TyLeVAT (đọc từ THAM_SO)
  * 5. TongThanhToan = MAX(0, TienSauGiam + ThueVAT)
  */
-function calculateOrderPricing({ items = [], promotion = null, taxRate = 0 } = {}) {
+function calculateOrderPricing({ items = [], promotion = null, pointsDiscount = 0, taxRate = 0 } = {}) {
   const safeTaxRate = Math.max(0, Number(taxRate) || 0);
   let subtotal = 0;
   for (const item of items) {
@@ -138,13 +181,16 @@ function calculateOrderPricing({ items = [], promotion = null, taxRate = 0 } = {
     subtotal += lineGross - clampedLineDiscount;
   }
   const invoiceDiscount = computePromotionDiscount(promotion, subtotal);
-  const afterDiscount = Math.max(0, subtotal - invoiceDiscount);
+  const afterPromo = Math.max(0, subtotal - invoiceDiscount);
+  const safePointsDiscount = Math.max(0, Math.min(afterPromo, Math.round(Number(pointsDiscount) || 0)));
+  const afterDiscount = Math.max(0, afterPromo - safePointsDiscount);
   const taxAmount = Math.round((afterDiscount * safeTaxRate) / 100);
   const totalAmount = Math.max(0, afterDiscount + taxAmount);
 
   return {
     subtotal,
     invoiceDiscount,
+    pointsDiscount: safePointsDiscount,
     afterDiscount,
     taxRate: safeTaxRate,
     taxAmount,
@@ -257,9 +303,10 @@ function toShiftDto(row, liveMetrics = null, { blind = false } = {}) {
   };
 }
 
-function toCustomerDto(row) {
+function toCustomerDto(row, pointValue = 1000) {
   const gross = Number(row.gross_spent) || 0;
   const refunded = Number(row.refunded_total) || 0;
+  const loyaltyPoints = Number(row.loyalty_points) || 0;
   return {
     id: row.id,
     name: row.name,
@@ -267,8 +314,26 @@ function toCustomerDto(row) {
     email: row.email || '',
     status: row.status,
     active: row.status === 'HoatDong',
+    loyaltyPoints,
+    estimatedPointValueVnd: loyaltyPoints * Math.max(0, Number(pointValue) || 0),
     orderCount: Number(row.order_count) || 0,
     netSpent: Math.max(0, gross - refunded),
+    createdAt: row.created_at,
+  };
+}
+
+function toPointTransactionDto(row) {
+  return {
+    id: row.id,
+    customerId: row.customer_id,
+    type: row.type,
+    deltaPoints: Number(row.delta_points) || 0,
+    balanceAfter: Number(row.balance_after) || 0,
+    orderId: row.order_id || null,
+    returnId: row.return_id || null,
+    actorId: row.actor_id || null,
+    actorName: row.actor_name || 'Hệ thống',
+    note: row.note || '',
     createdAt: row.created_at,
   };
 }
@@ -291,6 +356,10 @@ function toOrderSummaryDto(row) {
     voucherName: row.voucher_name || '',
     subtotal: Number(row.subtotal) || 0,
     invoiceDiscount: Number(row.invoice_discount) || 0,
+    pointsRedeemed: Number(row.points_redeemed) || 0,
+    pointsDiscount: Number(row.points_discount) || 0,
+    pointsEarned: Number(row.points_earned) || 0,
+    pointValueSnapshot: Number(row.point_value_snapshot) || 0,
     taxRate: Number(row.tax_rate) || 0,
     taxAmount: Number(row.tax_amount) || 0,
     totalAmount: Number(row.total_amount) || 0,
@@ -341,18 +410,26 @@ function toOrderDetailDto(row, { canViewCost = false, storeConfig = null, pendin
     return dto;
   });
 
-  const returns = (row.returns || []).map((r) => ({
-    id: r.id,
-    reason: r.reason,
-    restock: Boolean(r.restock),
-    refundAmount: Number(r.refund_amount) || 0,
-    status: r.status,
-    statusLabel: RETURN_STATUS_LABELS[r.status] || r.status,
-    createdByName: r.created_by_name,
-    approvedByName: r.approved_by_name || null,
-    createdAt: r.created_at,
-    resolvedAt: r.resolved_at || null,
-  }));
+  const returns = (row.returns || []).map((r) => {
+    const refundAmount = Number(r.refund_amount) || 0;
+    const pointShortfallDeduction = Number(r.point_shortfall_deduction) || 0;
+    return {
+      id: r.id,
+      reason: r.reason,
+      restock: Boolean(r.restock),
+      refundAmount,
+      baseRefundAmount: refundAmount + pointShortfallDeduction,
+      pointsRestored: Number(r.points_restored) || 0,
+      pointsClawback: Number(r.points_clawback) || 0,
+      pointShortfallDeduction,
+      status: r.status,
+      statusLabel: RETURN_STATUS_LABELS[r.status] || r.status,
+      createdByName: r.created_by_name,
+      approvedByName: r.approved_by_name || null,
+      createdAt: r.created_at,
+      resolvedAt: r.resolved_at || null,
+    };
+  });
 
   return {
     ...toOrderSummaryDto(row),
@@ -381,6 +458,10 @@ function toReturnSummaryDto(row) {
     reason: row.reason,
     restock: Boolean(row.restock),
     refundAmount: Number(row.refund_amount) || 0,
+    baseRefundAmount: (Number(row.refund_amount) || 0) + (Number(row.point_shortfall_deduction) || 0),
+    pointsRestored: Number(row.points_restored) || 0,
+    pointsClawback: Number(row.points_clawback) || 0,
+    pointShortfallDeduction: Number(row.point_shortfall_deduction) || 0,
     status: row.status,
     statusLabel: RETURN_STATUS_LABELS[row.status] || row.status,
     itemCount: Number(row.item_count) || 0,
@@ -1315,17 +1396,56 @@ class SalesService {
     return toShiftDto(closed);
   }
 
-  // ─── CUSTOMERS ─────────────────────────────────────────────────────────────
+  // ─── CUSTOMERS & LOYALTY POINTS ────────────────────────────────────────────
+
+  _getLoyaltyConfig() {
+    const cfg = this.systemService ? this.systemService.getPublicStoreConfig() : {};
+    return {
+      enabled: cfg.loyaltyEnabled !== false,
+      earnAmountPerPoint: Math.max(1000, Number(cfg.loyaltyEarnAmountPerPoint ?? 20000)),
+      pointValue: Math.max(1, Number(cfg.loyaltyPointValue ?? 1000)),
+      minRedeemPoints: Math.max(1, Number(cfg.loyaltyMinRedeemPoints ?? 10)),
+      maxRedeemPct: Math.min(100, Math.max(0, Number(cfg.loyaltyMaxRedeemPct ?? 50))),
+    };
+  }
+
+  _logSecurityBlock(actor, entityType, entityId, detail) {
+    try {
+      this.repos.auditLogs?.append({
+        actor,
+        action: 'SECURITY_BLOCKED',
+        entityType,
+        entityId,
+        detail,
+      });
+    } catch {
+      // Never mask primary ForbiddenException if logging fails
+    }
+  }
 
   listCustomers(filters = {}) {
+    const loyaltyCfg = this._getLoyaltyConfig();
     const rows = this.repos.customers.list({
       search: filters.search || '',
       status: filters.status || '',
     });
-    return { items: rows.map(toCustomerDto) };
+    const liability = this.repos.customers.getLoyaltyLiabilitySummary();
+    return {
+      items: rows.map((r) => toCustomerDto(r, loyaltyCfg.pointValue)),
+      summary: {
+        totalOutstandingPoints: liability.totalOutstandingPoints,
+        holdersCount: liability.holdersCount,
+        estimatedLiabilityVnd: liability.totalOutstandingPoints * loyaltyCfg.pointValue,
+        pointValue: loyaltyCfg.pointValue,
+      },
+    };
   }
 
   createCustomer(actor, input) {
+    if (input && ('loyaltyPoints' in input || 'loyalty_points' in input)) {
+      this._logSecurityBlock(actor, 'Customer', 'NEW', `Chặn Mass Assignment trường điểm khi tạo khách hàng bởi ${actor.username}.`);
+      throw new ForbiddenException('Không được phép chỉnh sửa trực tiếp số dư điểm qua API khách hàng.');
+    }
     const name = String(input?.name || '').trim();
     const phone = String(input?.phone || '').trim();
     const email = String(input?.email || '').trim();
@@ -1347,10 +1467,14 @@ class SalesService {
       });
       return cust;
     });
-    return toCustomerDto(created);
+    return toCustomerDto(created, this._getLoyaltyConfig().pointValue);
   }
 
   updateCustomer(actor, id, input) {
+    if (input && ('loyaltyPoints' in input || 'loyalty_points' in input)) {
+      this._logSecurityBlock(actor, 'Customer', id, `Chặn Mass Assignment trường điểm khi sửa khách hàng ${id} bởi ${actor.username}.`);
+      throw new ForbiddenException('Không được phép chỉnh sửa trực tiếp số dư điểm qua API khách hàng.');
+    }
     const existing = this.repos.customers.findById(id);
     if (!existing) throw new NotFoundException(`Không tìm thấy khách hàng mã "${id}".`);
     const name = String(input?.name ?? existing.name).trim();
@@ -1376,7 +1500,7 @@ class SalesService {
       });
       return cust;
     });
-    return toCustomerDto(updated);
+    return toCustomerDto(updated, this._getLoyaltyConfig().pointValue);
   }
 
   getCustomerHistory(id) {
@@ -1384,8 +1508,103 @@ class SalesService {
     if (!cust) throw new NotFoundException(`Không tìm thấy khách hàng mã "${id}".`);
     const orders = this.repos.orders.list({ customerId: id }).map(toOrderSummaryDto);
     return {
-      customer: toCustomerDto(cust),
+      customer: toCustomerDto(cust, this._getLoyaltyConfig().pointValue),
       orders,
+    };
+  }
+
+  getCustomerPoints(id, filters = {}) {
+    const cust = this.repos.customers.findById(id);
+    if (!cust) throw new NotFoundException(`Không tìm thấy khách hàng mã "${id}".`);
+    const loyaltyCfg = this._getLoyaltyConfig();
+    const rows = this.repos.customerPoints.listByCustomer(id, {
+      type: filters.type || '',
+      limit: filters.limit || 50,
+    });
+    const summary = this.repos.customerPoints.getSummaryByCustomer(id);
+    return {
+      customer: toCustomerDto(cust, loyaltyCfg.pointValue),
+      config: loyaltyCfg,
+      summary: {
+        currentBalance: Number(cust.loyalty_points) || 0,
+        estimatedValueVnd: (Number(cust.loyalty_points) || 0) * loyaltyCfg.pointValue,
+        ...summary,
+      },
+      items: rows.map(toPointTransactionDto),
+    };
+  }
+
+  adjustCustomerPoints(actor, id, input = {}, options = {}) {
+    const deltaPoints = parseAdjustDelta(input?.deltaPoints ?? input?.delta);
+    const reason = String(input?.reason || '').trim();
+    assertRule(
+      reason.length >= 5 && reason.length <= 300 && !/[\x00-\x1f\x7f]/.test(reason),
+      'Lý do điều chỉnh điểm bắt buộc từ 5 đến 300 ký tự và không chứa ký tự điều khiển.',
+      400,
+    );
+    const idempotencyKey =
+      String(input?.idempotencyKey ?? options?.idempotencyKey ?? '').trim().slice(0, 128) || null;
+
+    const txResult = withTransaction(this.db, () => {
+      const cust = this.repos.customers.findById(id);
+      if (!cust) throw new NotFoundException(`Không tìm thấy khách hàng mã "${id}".`);
+
+      if (idempotencyKey) {
+        const dupTx = this.repos.customerPoints.findByIdempotencyKey(idempotencyKey);
+        if (dupTx) {
+          const samePayload =
+            dupTx.customer_id === id &&
+            dupTx.type === 'ADJUST' &&
+            Number(dupTx.delta_points) === deltaPoints;
+          assertRule(
+            samePayload,
+            `Khóa Idempotency-Key "${idempotencyKey}" đã dùng cho giao dịch điều chỉnh điểm khác.`,
+            409,
+            'IDEMPOTENCY_KEY_CONFLICT',
+          );
+          return { customer: cust, transaction: dupTx, idempotentReplay: true };
+        }
+      }
+
+      const currentBalance = Number(cust.loyalty_points) || 0;
+      const newBalance = currentBalance + deltaPoints;
+      if (newBalance < 0) {
+        throw new NghiepVuException(
+          `Không thể trừ ${Math.abs(deltaPoints)} điểm: số dư hiện có chỉ còn ${currentBalance} điểm (cấm âm điểm).`,
+          409,
+          'INSUFFICIENT_POINTS',
+        );
+      }
+
+      const updatedCust = this.repos.customers.updatePoints(cust.id, newBalance);
+      const txRow = this.repos.customerPoints.append({
+        customerId: cust.id,
+        type: 'ADJUST',
+        deltaPoints,
+        balanceAfter: newBalance,
+        actorId: actor.id,
+        actorName: actor.full_name || actor.username,
+        idempotencyKey,
+        note: `Điều chỉnh thủ công: ${reason}`,
+      });
+
+      this.repos.auditLogs.append({
+        actor,
+        action: 'CUSTOMER_POINTS_ADJUST',
+        entityType: 'Customer',
+        entityId: cust.id,
+        detail: `Điều chỉnh điểm khách hàng ${cust.name} (${deltaPoints > 0 ? `+${deltaPoints}` : deltaPoints} điểm: ${currentBalance} → ${newBalance}) · Lý do: ${reason}`,
+        before: { loyaltyPoints: currentBalance },
+        after: { loyaltyPoints: newBalance, deltaPoints, reason, transactionId: txRow.id },
+      });
+
+      return { customer: updatedCust, transaction: txRow, idempotentReplay: false };
+    });
+
+    return {
+      customer: toCustomerDto(txResult.customer, this._getLoyaltyConfig().pointValue),
+      transaction: toPointTransactionDto(txResult.transaction),
+      idempotentReplay: txResult.idempotentReplay,
     };
   }
 
@@ -1485,9 +1704,35 @@ class SalesService {
     );
 
     const customerId = String(input?.customerId || '').trim() || null;
+    const redeemPoints = parseRedeemPoints(input?.redeemPoints ?? input?.pointsRedeemed);
     const note = String(input?.note || '').trim();
     const paymentRef = String(input?.paymentRef || '').trim();
     const idempotencyKey = String(input?.idempotencyKey ?? options?.idempotencyKey ?? '').trim().slice(0, 128) || null;
+
+    // Anti-Point Skimming (chặn ngoài TX để AUDIT_LOG SECURITY_BLOCKED không bị rollback)
+    if (customerId) {
+      const preCust = this.repos.customers.findById(customerId);
+      if (preCust) {
+        const staffRow = actor?.id && this.repos.staff ? this.repos.staff.findById(actor.id) : null;
+        const staffPhone = normalizePhone(actor?.phone || staffRow?.phone || '');
+        const custPhone = normalizePhone(preCust.phone || '');
+        const staffEmail = String(actor?.email || staffRow?.email || '').trim().toLowerCase();
+        const custEmail = String(preCust.email || '').trim().toLowerCase();
+        const samePhone = staffPhone.length >= 6 && custPhone === staffPhone;
+        const sameEmail = staffEmail.length > 0 && custEmail === staffEmail;
+        if (samePhone || sameEmail) {
+          this._logSecurityBlock(
+            actor,
+            'Order',
+            customerId,
+            `Chặn Anti-Point Skimming: nhân viên ${actor?.username || actor?.id} gắn khách hàng "${preCust.name}" (${customerId}) trùng SĐT/Email cá nhân.`,
+          );
+          throw new ForbiddenException(
+            'Chặn gian lận tích điểm: thu ngân không được gắn hồ sơ khách hàng trùng SĐT hoặc Email của chính mình vào hóa đơn.',
+          );
+        }
+      }
+    }
 
     const txResult = withTransaction(this.db, () => {
       // F-08A: Kiểm tra Idempotency-Key trước khi khấu trừ kho hay tạo hóa đơn mới
@@ -1518,20 +1763,29 @@ class SalesService {
           const refMatches =
             paymentMethod === 'CASH' ||
             paymentRef.toLowerCase() === String(existingOrder.payment_ref || '').trim().toLowerCase();
+          const redeemMatches = redeemPoints === (Number(existingOrder.points_redeemed) || 0);
           const compatible =
             reqItemsSig === existingItemsSig &&
             paymentMethod === existingOrder.payment_method &&
             (customerId || '') === (existingOrder.customer_id || '') &&
             promoMatches &&
             voucherMatches &&
-            refMatches;
+            refMatches &&
+            redeemMatches;
           assertRule(
             compatible,
             `Khóa chống trùng lặp (Idempotency-Key: "${idempotencyKey}") đã được dùng cho hóa đơn "${existingOrder.id}" với nội dung giỏ hàng hoặc phương thức thanh toán khác (F-08A).`,
             409,
             'IDEMPOTENCY_KEY_CONFLICT',
           );
-          return { order: existingOrder, idempotentReplay: true };
+          const replayCust = existingOrder.customer_id
+            ? this.repos.customers.findById(existingOrder.customer_id)
+            : null;
+          return {
+            order: existingOrder,
+            idempotentReplay: true,
+            customerBalanceAfter: replayCust ? Number(replayCust.loyalty_points) || 0 : null,
+          };
         }
       }
 
@@ -1540,10 +1794,15 @@ class SalesService {
         this.repos.batches.sweepExpiredBatches(todayYmdVn());
       }
 
+      let activeCust = null;
       if (customerId) {
-        const cust = this.repos.customers.findById(customerId);
-        assertRule(Boolean(cust), `Khách hàng mã "${customerId}" không tồn tại.`, 400);
-        assertRule(cust.status === 'HoatDong', `Khách hàng "${cust.name}" đang tạm ngừng, không thể gắn hóa đơn.`, 400);
+        activeCust = this.repos.customers.findById(customerId);
+        assertRule(Boolean(activeCust), `Khách hàng mã "${customerId}" không tồn tại.`, 400);
+        assertRule(
+          activeCust.status === 'HoatDong',
+          `Khách hàng "${activeCust.name}" đang tạm ngừng, không thể gắn hóa đơn.`,
+          400,
+        );
       }
 
       // Bước 1: Kiểm tra tồn kho khả dụng + đóng băng giá bán & giá vốn trực tiếp từ DB (không tin giá từ client)
@@ -1672,13 +1931,55 @@ class SalesService {
         invoiceDiscount = validatedP.discountAmount;
       }
 
+      const loyaltyCfg = this._getLoyaltyConfig();
+      const afterPromo = Math.max(0, baseSubtotal - invoiceDiscount);
+      let pointsDiscount = 0;
+      if (redeemPoints > 0) {
+        assertRule(
+          loyaltyCfg.enabled,
+          'Chương trình tích điểm hiện đang tắt trong Thiết lập hệ thống.',
+          400,
+        );
+        assertRule(
+          Boolean(activeCust),
+          'Phải chọn khách hàng thành viên trước khi quy đổi điểm thưởng.',
+          400,
+        );
+        assertRule(
+          redeemPoints >= loyaltyCfg.minRedeemPoints,
+          `Số điểm quy đổi tối thiểu là ${loyaltyCfg.minRedeemPoints} điểm.`,
+          400,
+        );
+        const currentCustPoints = Number(activeCust.loyalty_points) || 0;
+        if (redeemPoints > currentCustPoints) {
+          throw new NghiepVuException(
+            `Khách hàng "${activeCust.name}" chỉ còn ${currentCustPoints} điểm, không đủ để đổi ${redeemPoints} điểm.`,
+            409,
+            'INSUFFICIENT_POINTS',
+          );
+        }
+        const rawPointsDiscount = redeemPoints * loyaltyCfg.pointValue;
+        const maxPointsDiscount = Math.floor((afterPromo * loyaltyCfg.maxRedeemPct) / 100);
+        assertRule(
+          rawPointsDiscount <= maxPointsDiscount && rawPointsDiscount <= afterPromo,
+          `Số tiền giảm từ điểm (${rawPointsDiscount.toLocaleString('vi-VN')} ₫) vượt quá giới hạn tối đa ${loyaltyCfg.maxRedeemPct}% tiền hàng (${maxPointsDiscount.toLocaleString('vi-VN')} ₫).`,
+          400,
+        );
+        pointsDiscount = rawPointsDiscount;
+      }
+
       const taxRate = this._getTaxRate();
-      const afterDiscount = Math.max(0, baseSubtotal - invoiceDiscount);
+      const afterDiscount = Math.max(0, afterPromo - pointsDiscount);
       const taxAmount = Math.round((afterDiscount * taxRate) / 100);
       const totalAmount = Math.max(0, afterDiscount + taxAmount);
+      const pointsEarned =
+        loyaltyCfg.enabled && activeCust && loyaltyCfg.earnAmountPerPoint > 0
+          ? Math.floor(totalAmount / loyaltyCfg.earnAmountPerPoint)
+          : 0;
       const pricing = {
         subtotal: baseSubtotal,
         invoiceDiscount,
+        pointsDiscount,
         afterDiscount,
         taxRate,
         taxAmount,
@@ -1748,6 +2049,10 @@ class SalesService {
           voucher_id: appliedVoucher ? appliedVoucher.id : null,
           subtotal: pricing.subtotal,
           invoice_discount: pricing.invoiceDiscount,
+          points_redeemed: redeemPoints,
+          points_discount: pricing.pointsDiscount,
+          points_earned: pointsEarned,
+          point_value_snapshot: loyaltyCfg.pointValue,
           tax_rate: pricing.taxRate,
           tax_amount: pricing.taxAmount,
           total_amount: pricing.totalAmount,
@@ -1837,6 +2142,40 @@ class SalesService {
         });
       }
 
+      // Bước 7b: Cập nhật sổ cái điểm thưởng khách hàng (đổi điểm trước, tích điểm sau)
+      let customerBalanceAfter = activeCust ? Number(activeCust.loyalty_points) || 0 : null;
+      if (activeCust && (redeemPoints > 0 || pointsEarned > 0)) {
+        let runningPts = Number(activeCust.loyalty_points) || 0;
+        if (redeemPoints > 0) {
+          runningPts -= redeemPoints;
+          this.repos.customerPoints.append({
+            customerId: activeCust.id,
+            type: 'REDEEM',
+            deltaPoints: -redeemPoints,
+            balanceAfter: runningPts,
+            orderId: order.id,
+            actorId: actor.id,
+            actorName: actor.full_name || actor.username,
+            note: `Đổi ${redeemPoints} điểm (-${pricing.pointsDiscount.toLocaleString('vi-VN')} ₫) tại HĐ ${order.id}`,
+          });
+        }
+        if (pointsEarned > 0) {
+          runningPts += pointsEarned;
+          this.repos.customerPoints.append({
+            customerId: activeCust.id,
+            type: 'EARN',
+            deltaPoints: pointsEarned,
+            balanceAfter: runningPts,
+            orderId: order.id,
+            actorId: actor.id,
+            actorName: actor.full_name || actor.username,
+            note: `Tích ${pointsEarned} điểm từ HĐ ${order.id} (${pricing.totalAmount.toLocaleString('vi-VN')} ₫)`,
+          });
+        }
+        this.repos.customers.updatePoints(activeCust.id, runningPts);
+        customerBalanceAfter = runningPts;
+      }
+
       // Hook kiểm thử rollback nguyên tử trong test nội bộ (không gọi từ HTTP)
       if (typeof options._beforeCommitHook === 'function') {
         options._beforeCommitHook();
@@ -1848,7 +2187,7 @@ class SalesService {
         action: 'ORDER_CHECKOUT',
         entityType: 'Order',
         entityId: order.id,
-        detail: `Thanh toán POS ${order.id}: ${resolvedLines.length} mặt hàng, tổng ${pricing.totalAmount.toLocaleString('vi-VN')} ₫ (${PAYMENT_METHOD_LABELS[paymentMethod]}${appliedVoucher ? `, Voucher ${appliedVoucher.code}` : appliedPromo ? `, KM ${appliedPromo.code}` : ''}${totalLineDiscount > 0 ? `, giảm dòng hàng ${totalLineDiscount.toLocaleString('vi-VN')} ₫` : ''})`,
+        detail: `Thanh toán POS ${order.id}: ${resolvedLines.length} mặt hàng, tổng ${pricing.totalAmount.toLocaleString('vi-VN')} ₫ (${PAYMENT_METHOD_LABELS[paymentMethod]}${appliedVoucher ? `, Voucher ${appliedVoucher.code}` : appliedPromo ? `, KM ${appliedPromo.code}` : ''}${redeemPoints > 0 ? `, đổi ${redeemPoints}đ (-${pricing.pointsDiscount.toLocaleString('vi-VN')} ₫)` : ''}${pointsEarned > 0 ? `, +${pointsEarned}đ` : ''}${totalLineDiscount > 0 ? `, giảm dòng hàng ${totalLineDiscount.toLocaleString('vi-VN')} ₫` : ''})`,
         after: {
           orderId: order.id,
           shiftId: openShift?.id || null,
@@ -1856,6 +2195,10 @@ class SalesService {
           subtotal: pricing.subtotal,
           totalLineDiscount,
           invoiceDiscount: pricing.invoiceDiscount,
+          pointsRedeemed: redeemPoints,
+          pointsDiscount: pricing.pointsDiscount,
+          pointsEarned,
+          customerBalanceAfter,
           taxAmount: pricing.taxAmount,
           totalAmount: pricing.totalAmount,
           paymentMethod,
@@ -1864,11 +2207,14 @@ class SalesService {
         },
       });
 
-      return { order, idempotentReplay: false };
+      return { order, idempotentReplay: false, customerBalanceAfter };
     });
 
     const storeConfig = this.systemService ? this.systemService.getPublicStoreConfig() : null;
     const dto = toOrderDetailDto(txResult.order, { canViewCost: false, storeConfig });
+    if (txResult.customerBalanceAfter !== null && txResult.customerBalanceAfter !== undefined) {
+      dto.customerBalanceAfter = txResult.customerBalanceAfter;
+    }
     return txResult.idempotentReplay ? { ...dto, idempotentReplay: true } : dto;
   }
 
@@ -2303,8 +2649,95 @@ class SalesService {
       );
       this.repos.orders.updateStatus(order.id, allReturned ? 'DaHoanTra' : 'TraMotPhan');
 
-      if (typeof options._beforeCommitHook === 'function') {
-        options._beforeCommitHook();
+      // Quyết toán điểm thưởng trả hàng zero-loss (hoàn điểm đã đổi -> thu hồi điểm đã tích -> cấn trừ tiền nếu thiếu điểm)
+      const baseRefund = Number(existing.refund_amount) || 0;
+      let pointsRestored = 0;
+      let actualClawback = 0;
+      let pointShortfallDeduction = 0;
+      let finalRefundAmount = baseRefund;
+      let loyaltyBalanceAfter = null;
+
+      const orderPointsRedeemed = Number(order.points_redeemed) || 0;
+      const orderPointsEarned = Number(order.points_earned) || 0;
+      if (order.customer_id && (orderPointsRedeemed > 0 || orderPointsEarned > 0)) {
+        const cust = this.repos.customers.findById(order.customer_id);
+        if (cust) {
+          const prevTotals =
+            typeof this.repos.returns.getApprovedPointReturnTotals === 'function'
+              ? this.repos.returns.getApprovedPointReturnTotals(order.id)
+              : { restoredTotal: 0, clawedTotal: 0 };
+          const prevRestored = Number(prevTotals.restoredTotal) || 0;
+          const prevClawed = Number(prevTotals.clawedTotal) || 0;
+
+          const orderTotal = Number(order.total_amount) || 0;
+          let returnRatio = orderTotal > 0 ? Math.min(1, baseRefund / orderTotal) : 0;
+          if (orderTotal <= 0 && !allReturned) {
+            const totalQtyOrdered = (refreshedOrder.items || []).reduce((s, i) => s + (Number(i.qty) || 0), 0);
+            const returnQtyHere = (existing.items || []).reduce((s, i) => s + (Number(i.qty) || 0), 0);
+            returnRatio = totalQtyOrdered > 0 ? Math.min(1, returnQtyHere / totalQtyOrdered) : 0;
+          }
+
+          if (allReturned) {
+            pointsRestored = Math.max(0, orderPointsRedeemed - prevRestored);
+          } else {
+            pointsRestored = Math.min(
+              Math.max(0, orderPointsRedeemed - prevRestored),
+              Math.floor(orderPointsRedeemed * returnRatio),
+            );
+          }
+
+          const pointsClawbackTarget = allReturned
+            ? Math.max(0, orderPointsEarned - prevClawed)
+            : Math.min(
+                Math.max(0, orderPointsEarned - prevClawed),
+                Math.floor(orderPointsEarned * returnRatio),
+              );
+
+          let runningBalance = Number(cust.loyalty_points) || 0;
+          if (pointsRestored > 0) {
+            runningBalance += pointsRestored;
+            this.repos.customerPoints.append({
+              customerId: cust.id,
+              type: 'RETURN_RESTORE',
+              deltaPoints: pointsRestored,
+              balanceAfter: runningBalance,
+              orderId: order.id,
+              returnId: id,
+              actorId: actor.id,
+              actorName: actor.full_name || actor.username,
+              note: `Hoàn lại ${pointsRestored} điểm đã đổi từ HĐ ${order.id} (phiếu trả ${id})`,
+            });
+          }
+
+          actualClawback = Math.min(runningBalance, pointsClawbackTarget);
+          const shortfallPts = Math.max(0, pointsClawbackTarget - actualClawback);
+          const unitPointVal =
+            Number(order.point_value_snapshot) > 0
+              ? Number(order.point_value_snapshot)
+              : this._getLoyaltyConfig().pointValue;
+          pointShortfallDeduction = Math.min(baseRefund, shortfallPts * unitPointVal);
+          finalRefundAmount = Math.max(0, baseRefund - pointShortfallDeduction);
+
+          if (actualClawback > 0) {
+            runningBalance -= actualClawback;
+            this.repos.customerPoints.append({
+              customerId: cust.id,
+              type: 'RETURN_CLAWBACK',
+              deltaPoints: -actualClawback,
+              balanceAfter: runningBalance,
+              orderId: order.id,
+              returnId: id,
+              actorId: actor.id,
+              actorName: actor.full_name || actor.username,
+              note: `Thu hồi ${actualClawback} điểm đã tích từ HĐ ${order.id} (phiếu trả ${id}${pointShortfallDeduction > 0 ? `, cấn trừ thiếu điểm ${pointShortfallDeduction.toLocaleString('vi-VN')} ₫` : ''})`,
+            });
+          }
+
+          if (pointsRestored > 0 || actualClawback > 0) {
+            this.repos.customers.updatePoints(cust.id, runningBalance);
+          }
+          loyaltyBalanceAfter = runningBalance;
+        }
       }
 
       // F-05A: Stamp refund_shift_id to ONE single open shift paying out physical cash (never double-count across shifts)
@@ -2322,19 +2755,32 @@ class SalesService {
         approved_by: actor.id,
         resolved_at: new Date().toISOString(),
         refund_shift_id: refundShiftId,
+        refund_amount: finalRefundAmount,
+        points_restored: pointsRestored,
+        points_clawback: actualClawback,
+        point_shortfall_deduction: pointShortfallDeduction,
       });
+
+      if (typeof options._beforeCommitHook === 'function') {
+        options._beforeCommitHook();
+      }
 
       this.repos.auditLogs.append({
         actor,
         action: 'RETURN_APPROVE',
         entityType: 'Return',
         entityId: id,
-        detail: `Xác nhận trả hàng ${id} (HĐ ${order.id}, hoàn ${Number(existing.refund_amount).toLocaleString('vi-VN')} ₫${refundShiftId ? ` · Ca ${refundShiftId}` : ''}, ${existing.restock ? 'xử lý hoàn kho theo lô gốc' : 'hàng lỗi không hoàn tồn'})`,
+        detail: `Xác nhận trả hàng ${id} (HĐ ${order.id}, hoàn ${finalRefundAmount.toLocaleString('vi-VN')} ₫${pointShortfallDeduction > 0 ? ` (cấn trừ thiếu điểm ${pointShortfallDeduction.toLocaleString('vi-VN')} ₫)` : ''}${refundShiftId ? ` · Ca ${refundShiftId}` : ''}, ${existing.restock ? 'xử lý hoàn kho theo lô gốc' : 'hàng lỗi không hoàn tồn'})`,
         before: { status: 'ChoDuyet' },
         after: {
           status: 'DaXacNhan',
           orderStatus: allReturned ? 'DaHoanTra' : 'TraMotPhan',
-          refundAmount: Number(existing.refund_amount) || 0,
+          refundAmount: finalRefundAmount,
+          baseRefundAmount: baseRefund,
+          pointsRestored,
+          pointsClawback: actualClawback,
+          pointShortfallDeduction,
+          loyaltyBalanceAfter,
           refundShiftId,
           restockChanges,
         },
