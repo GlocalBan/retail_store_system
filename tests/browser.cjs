@@ -704,7 +704,7 @@ async function main() {
     await submit('checkout-form');
     await delay(250);
     await check(
-      `store.data.orders.length===${ordersBefore + 1} && store.data.orders[0].payment==='cash' && (store.data.products.find(p=>p.id===${JSON.stringify(soldPid)})||{}).stock===${stockBefore - 1}`,
+      `store.data.orders.length===${ordersBefore + 1} && store.data.orders[0].payment==='cash' && (store.data.products.find(p=>p.id===${JSON.stringify(soldPid)})||{}).stock===${stockBefore - 1} && !!document.querySelector('#modal[open] [data-action="close-modal"]') && !document.querySelector('#checkout-form')`,
       'cash payment persists and reduces stock',
     );
     await screenshot('04-invoice.png');
@@ -718,7 +718,7 @@ async function main() {
       await submit('checkout-form');
       await delay(200);
       await check(
-        `store.data.orders[0].payment===${JSON.stringify(method)} && store.data.orders[0].paymentRef===${JSON.stringify('TEST-' + method)}`,
+        `store.data.orders[0].payment===${JSON.stringify(method)} && store.data.orders[0].paymentRef===${JSON.stringify('TEST-' + method)} && !!document.querySelector('#modal[open] [data-action="close-modal"]') && !document.querySelector('#checkout-form')`,
         method + ' payment recorded',
       );
       await click('[data-action="close-modal"]');
