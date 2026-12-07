@@ -91,7 +91,7 @@ function purchasesView() {
                         ${po.status === 'Draft' ? action('purchase-edit', 'Sửa', 'edit', 'xs', `data-id="${e(po.id)}"`) : ''}
                         ${po.status === 'Draft' ? action('purchase-send', 'Gửi NCC', 'arrow', 'xs teal', `data-id="${e(po.id)}"`) : ''}
                         ${po.status === 'NCCPhanHoi' && canApprove ? action('purchase-counter', 'Thương lượng', 'edit', 'xs warning', `data-id="${e(po.id)}"`) : ''}
-                        ${['GuiNCC', 'NCCPhanHoi', 'ThuongLuong'].includes(po.status) && canApprove ? action('purchase-agree', 'Chốt PO', 'check', 'xs teal', `data-id="${e(po.id)}"`) : ''}
+                        ${po.status === 'NCCPhanHoi' && canApprove ? action('purchase-agree', 'Chốt PO', 'check', 'xs teal', `data-id="${e(po.id)}"`) : ''}
                         ${['DaThongNhat', 'DangNhanHang'].includes(po.status) ? action('grn-new', 'Lập GRN', 'truck', 'xs primary', `data-purchase-id="${e(po.id)}"`) : ''}
                         ${po.status === 'Draft' && canApprove ? action('purchase-confirm', 'Duyệt nhập', 'check', 'xs primary', `data-id="${e(po.id)}"`) : ''}
                       </div>

@@ -41,10 +41,14 @@ function handleNavigationAction(a) {
         store.setAuthenticatedUser(null);
         resetApiCaches();
         if (typeof resetPosCart === 'function') resetPosCart();
-        posHeldOrders = [];
-        try {
-          sessionStorage.removeItem('rf_pos_held_orders');
-        } catch {}
+        if (typeof clearHeldOrdersStorage === 'function') {
+          clearHeldOrdersStorage();
+        } else {
+          posHeldOrders = [];
+          try {
+            sessionStorage.removeItem('rf_pos_held_orders');
+          } catch {}
+        }
         productsTab = 'products';
         inventoryTab = 'stock';
         promotionsTab = 'promotions';
@@ -87,10 +91,18 @@ function handleNavigationAction(a) {
       closeModal();
       break;
 
+    case 'close-confirm-modal':
+      if (typeof closeConfirmModal === 'function') closeConfirmModal();
+      break;
+
     case 'confirm': {
       if (window.__confirmInFlight) break;
-      const fn = modalContext.onConfirm;
-      closeModal();
+      const fn = confirmContext?.onConfirm || modalContext?.onConfirm;
+      if (confirmContext?.onConfirm && typeof closeConfirmModal === 'function') {
+        closeConfirmModal();
+      } else {
+        closeModal();
+      }
       if (typeof fn === 'function') {
         window.__confirmInFlight = true;
         Promise.resolve()

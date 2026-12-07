@@ -76,18 +76,42 @@ function createServer(options = {}) {
       return;
     }
 
-    fs.readFile(target, (err, data) => {
-      if (err) {
+    fs.stat(target, (statErr, stat) => {
+      if (statErr || !stat.isFile()) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
         res.end('Not found');
         return;
       }
-      res.writeHead(200, {
-        'Content-Type': MIME_TYPES[path.extname(target)],
-        'Cache-Control': 'no-store',
-        ...SECURITY_HEADERS,
+      const isIndex = relativeTarget === 'index.html';
+      const isAsset = relativeTarget.startsWith('assets' + path.sep);
+      const cacheControl = isIndex ? 'no-store' : isAsset ? 'public, max-age=86400' : 'no-cache';
+      const etag = `W/"${stat.size}-${Math.trunc(stat.mtimeMs)}"`;
+
+      if (!isIndex && req.headers['if-none-match'] === etag) {
+        res.writeHead(304, {
+          'Cache-Control': cacheControl,
+          ETag: etag,
+          ...SECURITY_HEADERS,
+        });
+        res.end();
+        return;
+      }
+
+      fs.readFile(target, (err, data) => {
+        if (err) {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8', ...SECURITY_HEADERS });
+          res.end('Not found');
+          return;
+        }
+        const headers = {
+          'Content-Type': MIME_TYPES[path.extname(target)],
+          'Cache-Control': cacheControl,
+          ...SECURITY_HEADERS,
+        };
+        if (!isIndex) headers.ETag = etag;
+        res.writeHead(200, headers);
+        res.end(data);
       });
-      res.end(data);
     });
   });
 

@@ -42,6 +42,8 @@ function notify(message, error = false) {
   setTimeout(() => n.remove(), 4200);
 }
 
+let confirmContext = {};
+
 function showModal(title, html, wide = false) {
   if (typeof stopBarcodeCamera === 'function') stopBarcodeCamera();
   const modal = $('#modal');
@@ -63,7 +65,15 @@ function closeModal(force = false) {
   if (typeof stopBarcodeCamera === 'function') stopBarcodeCamera();
   const modal = $('#modal');
   if (modal?.open) modal.close();
+  if (modal) modal.innerHTML = '';
   modalContext = {};
+}
+
+function closeConfirmModal() {
+  const cm = $('#confirm-modal');
+  if (cm?.open) cm.close();
+  if (cm) cm.innerHTML = '';
+  confirmContext = {};
 }
 
 function dataForm(form) {
@@ -94,9 +104,24 @@ function paginate(list, key) {
 }
 
 function confirmation(title, body, onConfirm) {
-  modalContext = { type: 'confirm', onConfirm };
-  showModal(
-    title,
-    `<div class="modal-content"><p class="confirm-body">${body}</p></div><div class="modal-footer">${action('close-modal', 'Hủy')}${action('confirm', 'Xác nhận', 'check', 'primary')}</div>`,
-  );
+  const cm = $('#confirm-modal');
+  if (!cm) {
+    modalContext = { type: 'confirm', onConfirm };
+    showModal(
+      title,
+      `<div class="modal-content"><p class="confirm-body">${body}</p></div><div class="modal-footer">${action('close-modal', 'Hủy')}${action('confirm', 'Xác nhận', 'check', 'primary')}</div>`,
+    );
+    return;
+  }
+  confirmContext = { type: 'confirm', onConfirm };
+  cm.className = '';
+  cm.style.width = '480px';
+  cm.style.maxWidth = 'calc(100vw - 28px)';
+  cm.innerHTML = `<div class="modal-header"><h2 id="confirm-modal-title">${title}</h2>${ib('close-confirm-modal', 'close', 'Đóng hộp thoại')}</div><div class="modal-content"><p class="confirm-body">${body}</p></div><div class="modal-footer">${action('close-confirm-modal', 'Hủy')}${action('confirm', 'Xác nhận', 'check', 'primary')}</div>`;
+  hydrateIcons();
+  if (!cm.open) cm.showModal();
+  setTimeout(() => {
+    const el = $('[data-action="confirm"]', cm) || $('button', cm);
+    el?.focus();
+  }, 30);
 }

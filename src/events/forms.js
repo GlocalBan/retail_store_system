@@ -26,6 +26,7 @@ document.addEventListener('submit', async (event) => {
           promotionsTab = 'promotions';
           purchasesTab = 'pos';
           store.setAuthenticatedUser(res.user);
+          if (typeof restoreHeldOrdersFromStorage === 'function') restoreHeldOrdersFromStorage();
           try {
             const cfg = await api.getStoreConfig();
             syncStoreSettingsFromServer(cfg.storeConfig);

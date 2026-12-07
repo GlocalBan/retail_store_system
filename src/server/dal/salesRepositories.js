@@ -419,6 +419,34 @@ class OrderRepository {
       .all(...params);
   }
 
+  getSummary({ shiftId = '' } = {}) {
+    const cleanShift = String(shiftId || '').trim();
+    const where = cleanShift ? 'WHERE o.shift_id = ?' : '';
+    const params = cleanShift ? [cleanShift] : [];
+    return (
+      this.db
+        .prepare(
+          `SELECT
+             COUNT(*) AS total,
+             COALESCE(SUM(CASE WHEN o.status = 'DaThanhToan' THEN 1 ELSE 0 END), 0) AS paid_count,
+             COALESCE(SUM(CASE WHEN o.status IN ('TraMotPhan', 'DaHoanTra') THEN 1 ELSE 0 END), 0) AS returned_count,
+             COALESCE(SUM(CASE WHEN o.status != 'DaHuy' THEN o.total_amount ELSE 0 END), 0) AS gross_revenue,
+             COALESCE(SUM(CASE WHEN o.status != 'DaHuy' THEN COALESCE((SELECT SUM(r.refund_amount) FROM returns r WHERE r.order_id = o.id AND r.status = 'DaXacNhan'), 0) ELSE 0 END), 0) AS refunded_total,
+             COALESCE(SUM(CASE WHEN o.status != 'DaHuy' THEN COALESCE((SELECT SUM(r.point_shortfall_deduction) FROM returns r WHERE r.order_id = o.id AND r.status = 'DaXacNhan'), 0) ELSE 0 END), 0) AS shortfall_total
+           FROM orders o
+           ${where}`,
+        )
+        .get(...params) || {
+        total: 0,
+        paid_count: 0,
+        returned_count: 0,
+        gross_revenue: 0,
+        refunded_total: 0,
+        shortfall_total: 0,
+      }
+    );
+  }
+
   findById(id) {
     const header =
       this.db
@@ -683,6 +711,28 @@ class ReturnRepository {
          ORDER BY r.created_at DESC, r.id DESC`,
       )
       .all(...params);
+  }
+
+  getSummary() {
+    return (
+      this.db
+        .prepare(
+          `SELECT
+             COUNT(*) AS total,
+             COALESCE(SUM(CASE WHEN status = 'ChoDuyet' THEN 1 ELSE 0 END), 0) AS pending_count,
+             COALESCE(SUM(CASE WHEN status = 'DaXacNhan' THEN 1 ELSE 0 END), 0) AS approved_count,
+             COALESCE(SUM(CASE WHEN status = 'TuChoi' THEN 1 ELSE 0 END), 0) AS rejected_count,
+             COALESCE(SUM(CASE WHEN status = 'DaXacNhan' THEN refund_amount ELSE 0 END), 0) AS total_refunded
+           FROM returns`,
+        )
+        .get() || {
+        total: 0,
+        pending_count: 0,
+        approved_count: 0,
+        rejected_count: 0,
+        total_refunded: 0,
+      }
+    );
   }
 
   findById(id) {

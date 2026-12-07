@@ -1,20 +1,56 @@
 /* Shared browser state, Lucide v1.76.0 vector icon bridge, and HTML helpers.
- * Uses pure in-memory store for session/config mirror (zero legacy localStorage business persistence). */
+ * Lightweight BrowserSessionStore strictly gated by backend RBAC permissions (zero legacy seed/localStorage). */
 'use strict';
-const { Store, totals, METHODS, ROLES, ROLE_SHORT, ACCESS, PAGE_PERMISSIONS, clone, getExpiryInfo } = Retail;
-const _memoryStorage = {
-  _map: new Map(),
-  getItem(k) {
-    return this._map.has(k) ? this._map.get(k) : null;
-  },
-  setItem(k, v) {
-    this._map.set(k, String(v));
-  },
-  removeItem(k) {
-    this._map.delete(k);
-  },
+const { METHODS, ROLES, ROLE_SHORT, ACCESS, PAGE_PERMISSIONS, clone } = Retail;
+const DEFAULT_STORE_SETTINGS = {
+  name: 'RetailFlow',
+  address: '',
+  phone: '',
+  taxRate: 8,
+  bank: '',
+  bankAccount: '',
+  bankOwner: '',
+  receiptNote: '',
+  demoMode: false,
+  defaultMinStock: 15,
+  returnWindowDays: 7,
+  maxCashierLineDiscountPct: 10,
+  loyaltyEnabled: true,
+  loyaltyEarnAmountPerPoint: 20000,
+  loyaltyPointValue: 1000,
+  loyaltyMinRedeemPoints: 10,
+  loyaltyMaxRedeemPct: 50,
 };
-const store = new Store(_memoryStorage);
+class BrowserSessionStore {
+  constructor() {
+    this.authUser = null;
+    this.loadError = '';
+    this.data = { settings: { ...DEFAULT_STORE_SETTINGS } };
+  }
+  get user() {
+    return this.authUser;
+  }
+  setAuthenticatedUser(user) {
+    this.authUser = user || null;
+  }
+  hasPermission(permissionCode) {
+    const u = this.authUser;
+    return Boolean(u && Array.isArray(u.permissions) && u.permissions.includes(permissionCode));
+  }
+  can(page) {
+    const u = this.authUser;
+    if (!u || !Array.isArray(u.permissions)) return false;
+    const rolePages = ACCESS[u.role] || [];
+    const requiredPerm = PAGE_PERMISSIONS[page];
+    return Boolean(requiredPerm && u.permissions.includes(requiredPerm) && rolePages.includes(page));
+  }
+  requirePermission(permissionCode) {
+    if (!this.hasPermission(permissionCode)) {
+      throw new Error('Bạn không có quyền thực hiện thao tác này.');
+    }
+  }
+}
+const store = new BrowserSessionStore();
 // Clean up any stale legacy prototype key left in browser localStorage
 try {
   if (typeof localStorage !== 'undefined') localStorage.removeItem('retailflow-store');
@@ -191,8 +227,20 @@ if (typeof document !== 'undefined' && !window.__rfImgFallbackBound) {
     true,
   );
 }
+const getExpiryInfo = (expiryDate, nearDays = 14) => {
+  if (!expiryDate) return { status: 'valid', label: 'Còn hạn', color: 'green' };
+  const expYmd = String(expiryDate).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(expYmd)) return { status: 'valid', label: 'Còn hạn', color: 'green' };
+  const todayYmd = dayKey(new Date());
+  const [y1, m1, d1] = todayYmd.split('-').map(Number);
+  const [y2, m2, d2] = expYmd.split('-').map(Number);
+  const diffDays = Math.round((Date.UTC(y2, m2 - 1, d2) - Date.UTC(y1, m1 - 1, d1)) / 86400000);
+  if (diffDays <= 0) return { status: 'expired', label: 'Hết hạn', color: 'red' };
+  if (diffDays <= nearDays) return { status: 'near_expiry', label: `Cận date - còn ${diffDays} ngày`, color: 'yellow' };
+  return { status: 'valid', label: 'Còn hạn', color: 'green' };
+};
 const expiryBadge = (expiryDate, compact = false) => {
-  const info = getExpiryInfo ? getExpiryInfo(expiryDate) : { status: 'valid', label: 'Còn hạn', color: 'green' };
+  const info = getExpiryInfo(expiryDate);
   if (compact) {
     if (info.status === 'valid') return '';
     return `<span class="badge ${info.color} expiry-tag">${e(info.label)}</span>`;

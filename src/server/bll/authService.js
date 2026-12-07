@@ -1,6 +1,6 @@
 'use strict';
 const { withTransaction } = require('../dal/database.js');
-const { hashPassword, verifyPassword, signToken } = require('./security.js');
+const { hashPassword, hashPasswordAsync, verifyPasswordAsync, signToken } = require('./security.js');
 const { NghiepVuException, UnauthorizedException, ForbiddenException, assertRule } = require('./errors.js');
 
 const DUMMY_PASSWORD_HASH = hashPassword('__retailflow_dummy_timing_pad__');
@@ -66,19 +66,19 @@ class AuthService {
     }
   }
 
-  login(username, password) {
+  async login(username, password) {
     const cleanUsername = String(username || '').trim();
     const cleanPassword = String(password || '');
     assertRule(cleanUsername.length > 0 && cleanPassword.length > 0, 'Vui lòng nhập đầy đủ tên đăng nhập và mật khẩu.', 400);
 
     const user = this.repos.users.findByUsername(cleanUsername);
     if (!user) {
-      // Equalize scrypt verification time to prevent username enumeration side-channel
-      verifyPassword(cleanPassword, DUMMY_PASSWORD_HASH);
+      // Equalize async scrypt verification time to prevent username enumeration side-channel without blocking event loop
+      await verifyPasswordAsync(cleanPassword, DUMMY_PASSWORD_HASH);
       this._logFailedLogin(cleanUsername, 'Tài khoản không tồn tại');
       throw new UnauthorizedException('Tên đăng nhập hoặc mật khẩu không chính xác.');
     }
-    if (!verifyPassword(cleanPassword, user.password_hash)) {
+    if (!(await verifyPasswordAsync(cleanPassword, user.password_hash))) {
       this._logFailedLogin(cleanUsername, 'Sai mật khẩu', user);
       throw new UnauthorizedException('Tên đăng nhập hoặc mật khẩu không chính xác.');
     }
@@ -169,7 +169,7 @@ class AuthService {
     return sanitizeUser(updated, permissions);
   }
 
-  changePassword(actor, { currentPassword, newPassword, confirmPassword }) {
+  async changePassword(actor, { currentPassword, newPassword, confirmPassword }) {
     assertRule(typeof currentPassword === 'string' && currentPassword.length > 0, 'Vui lòng nhập mật khẩu hiện tại.', 400);
     assertRule(typeof newPassword === 'string' && newPassword.length >= 6, 'Mật khẩu mới phải có tối thiểu 6 ký tự.', 400);
     assertRule(newPassword.length <= 100, 'Mật khẩu mới không được vượt quá 100 ký tự.', 400);
@@ -182,14 +182,15 @@ class AuthService {
     if (!user || user.status !== 'ACTIVE') {
       throw new UnauthorizedException('Tài khoản không hợp lệ hoặc đã bị khóa.');
     }
-    if (!verifyPassword(currentPassword, user.password_hash)) {
+    if (!(await verifyPasswordAsync(currentPassword, user.password_hash))) {
       throw new NghiepVuException('Mật khẩu hiện tại không chính xác.', 400, 'INVALID_PASSWORD');
     }
 
+    const newPasswordHash = await hashPasswordAsync(newPassword);
     const nextTokenVersion = Number(user.token_version || 1) + 1;
     const updatedUser = withTransaction(this.db, () => {
       const rec = this.repos.users.update(user.id, {
-        password_hash: hashPassword(newPassword),
+        password_hash: newPasswordHash,
         must_change_password: 0,
         token_version: nextTokenVersion,
       });

@@ -79,7 +79,7 @@ function createApiRouter(db, options = {}) {
           throw err;
         }
         try {
-          const result = authService.login(body.username, body.password);
+          const result = await authService.login(body.username, body.password);
           loginRateLimiter.reset(clientIp, body.username);
           return sendJson(res, 200, result);
         } catch (loginErr) {
@@ -140,7 +140,7 @@ function createApiRouter(db, options = {}) {
         }
         const body = await readJsonBody(req);
         try {
-          const result = authService.changePassword(auth.user, body);
+          const result = await authService.changePassword(auth.user, body);
           loginRateLimiter.reset(clientIp, rateKey);
           return sendJson(res, 200, result);
         } catch (cpErr) {
@@ -201,7 +201,7 @@ function createApiRouter(db, options = {}) {
       if (method === 'POST' && pathname === '/api/staff') {
         const auth = authorize(req, 'STAFF_MANAGE');
         const body = await readJsonBody(req);
-        const item = staffService.createStaff(auth.user, body);
+        const item = await staffService.createStaff(auth.user, body);
         return sendJson(res, 201, { item });
       }
 
@@ -209,7 +209,7 @@ function createApiRouter(db, options = {}) {
       if (method === 'PATCH' && staffStatusMatch) {
         const auth = authorize(req, 'STAFF_MANAGE');
         const body = await readJsonBody(req);
-        const item = staffService.setStaffStatus(auth.user, decodeURIComponent(staffStatusMatch[1]), body.status);
+        const item = await staffService.setStaffStatus(auth.user, decodeURIComponent(staffStatusMatch[1]), body.status);
         return sendJson(res, 200, { item });
       }
 
@@ -219,7 +219,7 @@ function createApiRouter(db, options = {}) {
         if (method === 'PUT' || method === 'PATCH') {
           const auth = authorize(req, 'STAFF_MANAGE');
           const body = await readJsonBody(req);
-          const item = staffService.updateStaff(auth.user, targetId, body);
+          const item = await staffService.updateStaff(auth.user, targetId, body);
           return sendJson(res, 200, { item });
         }
         if (method === 'DELETE') {

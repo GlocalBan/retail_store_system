@@ -43,7 +43,7 @@ function promotionsView() {
         ['Tổng mã Voucher', number(vs.total || 0), 'Lưu trữ trong bảng vouchers', 'tag'],
         ['Đang hiệu lực', number(vs.activeCount || 0), 'Khả dụng tại màn hình POS', 'check'],
         ['Tạm dừng / Kết thúc', number((vs.pausedCount || 0) + (vs.endedCount || 0)), 'Ngừng áp dụng mới', 'lock'],
-        ['Tổng lượt quy đổi', number(vs.totalRedemptions || 0), 'Ghi nhận trong voucher_redemptions', 'receipt'],
+        ['Tổng lượt quy đổi', number(vs.totalRedeemed ?? vs.totalRedemptions ?? 0), 'Ghi nhận trong voucher_redemptions', 'receipt'],
       ]) +
       `<div class="tabs">${tabs
         .map(

@@ -67,6 +67,40 @@ function verifyPassword(plainPassword, storedHash) {
   }
 }
 
+function hashPasswordAsync(plainPassword) {
+  if (typeof plainPassword !== 'string' || plainPassword.length < 6) {
+    return Promise.reject(new Error('Mật khẩu phải có ít nhất 6 ký tự.'));
+  }
+  const salt = crypto.randomBytes(16).toString('hex');
+  return new Promise((resolve, reject) => {
+    crypto.scrypt(plainPassword, salt, SCRYPT_KEYLEN, SCRYPT_PARAMS, (err, derived) => {
+      if (err) return reject(err);
+      resolve(`scrypt$${salt}$${derived.toString('hex')}`);
+    });
+  });
+}
+
+function verifyPasswordAsync(plainPassword, storedHash) {
+  if (typeof plainPassword !== 'string' || typeof storedHash !== 'string') {
+    return Promise.resolve(false);
+  }
+  const parts = storedHash.split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return Promise.resolve(false);
+  const [, salt, hexHash] = parts;
+  return new Promise((resolve) => {
+    crypto.scrypt(plainPassword, salt, SCRYPT_KEYLEN, SCRYPT_PARAMS, (err, derived) => {
+      if (err) return resolve(false);
+      try {
+        const expected = Buffer.from(hexHash, 'hex');
+        if (derived.length !== expected.length) return resolve(false);
+        resolve(crypto.timingSafeEqual(derived, expected));
+      } catch {
+        resolve(false);
+      }
+    });
+  });
+}
+
 function base64UrlEncode(input) {
   const buf = Buffer.isBuffer(input) ? input : Buffer.from(String(input), 'utf8');
   return buf.toString('base64').replace(/=/g, '').replace(/\+/g, '-').replace(/\//g, '_');
@@ -142,6 +176,8 @@ function verifyToken(token, secret) {
 module.exports = {
   hashPassword,
   verifyPassword,
+  hashPasswordAsync,
+  verifyPasswordAsync,
   signToken,
   verifyToken,
   resolveJwtSecret,

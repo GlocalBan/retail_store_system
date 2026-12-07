@@ -38,6 +38,7 @@
     setAuthToken('');
     store.setAuthenticatedUser(null);
     resetApiCaches();
+    if (typeof clearHeldOrdersStorage === 'function') clearHeldOrdersStorage();
     loginScreen(error?.status === 401 ? '' : error.message);
   }
 })();

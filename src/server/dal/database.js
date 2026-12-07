@@ -1109,6 +1109,7 @@ function openDatabase(dbPath) {
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   }
   const db = new DatabaseSync(targetPath);
+  db.exec('PRAGMA busy_timeout = 5000;');
   db.exec(SCHEMA_SQL);
   runSafeMigrations(db);
   seedCoreData(db);

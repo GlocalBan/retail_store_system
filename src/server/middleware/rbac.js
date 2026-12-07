@@ -89,18 +89,34 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
 }
 
 function getClientIp(req) {
+  const trustProxy = ['1', 'true'].includes(String(process.env.TRUST_PROXY || '').trim().toLowerCase());
+  if (trustProxy) {
+    const xff = req?.headers?.['x-forwarded-for'] || req?.headers?.['X-Forwarded-For'];
+    if (typeof xff === 'string' && xff.trim()) {
+      const first = xff
+        .split(',')
+        .map((s) => s.trim())
+        .find(Boolean);
+      if (first) return first;
+    }
+  }
   return String(req?.socket?.remoteAddress || 'unknown').trim() || 'unknown';
 }
 
 function createLoginRateLimiter(options = {}) {
   const maxFailedAttempts = Math.max(1, Number(options.maxFailedAttempts ?? 5));
   const ipMaxFailedAttempts = Math.max(maxFailedAttempts, Number(options.ipMaxFailedAttempts ?? maxFailedAttempts * 5));
+  const accountMaxFailedAttempts = Math.max(
+    maxFailedAttempts * 3,
+    Number(options.accountMaxFailedAttempts ?? maxFailedAttempts * 3),
+  );
   const windowMs = Math.max(1000, Number(options.windowMs ?? 15 * 60 * 1000));
   const lockMs = Math.max(1000, Number(options.lockMs ?? 5 * 60 * 1000));
   const maxKeys = Math.max(100, Number(options.maxKeys ?? 5000));
 
   const userBuckets = new Map();
   const ipBuckets = new Map();
+  const accountBuckets = new Map();
 
   function pruneMap(map, now) {
     if (map.size <= maxKeys) return;
@@ -108,6 +124,15 @@ function createLoginRateLimiter(options = {}) {
       const activeTimestamps = entry.timestamps.filter((t) => now - t < windowMs);
       if (activeTimestamps.length === 0 && (!entry.lockedUntil || entry.lockedUntil <= now)) {
         map.delete(k);
+      }
+    }
+    // F-08: Prefer evicting unlocked entries so attacker flooding cannot evict active lockouts
+    if (map.size > maxKeys) {
+      for (const [k, entry] of map.entries()) {
+        if (map.size <= maxKeys) break;
+        if (!entry.lockedUntil || entry.lockedUntil <= now) {
+          map.delete(k);
+        }
       }
     }
     while (map.size > maxKeys) {
@@ -120,6 +145,11 @@ function createLoginRateLimiter(options = {}) {
   function makeUserKey(ip, username) {
     const cleanUser = String(username || '').trim().toLowerCase();
     return `${ip}::${cleanUser || '_empty_'}`;
+  }
+
+  function makeAccountKey(username) {
+    const cleanUser = String(username || '').trim().toLowerCase();
+    return cleanUser ? `acct::${cleanUser}` : '';
   }
 
   function checkBucket(map, key, now) {
@@ -154,23 +184,64 @@ function createLoginRateLimiter(options = {}) {
       const now = Date.now();
       const userCheck = checkBucket(userBuckets, makeUserKey(ip, username), now);
       if (!userCheck.allowed) return userCheck;
+      const acctKey = makeAccountKey(username);
+      if (acctKey) {
+        const acctCheck = checkBucket(accountBuckets, acctKey, now);
+        if (!acctCheck.allowed) return acctCheck;
+      }
       return checkBucket(ipBuckets, `ip::${ip}`, now);
     },
     recordFailure(ip, username) {
       const now = Date.now();
       bumpBucket(userBuckets, makeUserKey(ip, username), maxFailedAttempts, now);
+      const acctKey = makeAccountKey(username);
+      if (acctKey) {
+        bumpBucket(accountBuckets, acctKey, accountMaxFailedAttempts, now);
+      }
       bumpBucket(ipBuckets, `ip::${ip}`, ipMaxFailedAttempts, now);
     },
     reset(ip, username) {
       userBuckets.delete(makeUserKey(ip, username));
+      const acctKey = makeAccountKey(username);
+      if (acctKey) accountBuckets.delete(acctKey);
     },
   };
+}
+
+function isSameOriginStateChange(req) {
+  const secFetch = String(req?.headers?.['sec-fetch-site'] || '')
+    .trim()
+    .toLowerCase();
+  if (secFetch && secFetch !== 'same-origin') {
+    return false;
+  }
+  const reqHost = String(req?.headers?.host || '')
+    .trim()
+    .toLowerCase();
+  const rawOrigin = String(req?.headers?.origin || '').trim();
+  let originHost = '';
+  if (rawOrigin) {
+    try {
+      originHost = new URL(rawOrigin).host.toLowerCase();
+    } catch {
+      return false;
+    }
+    if (!reqHost || originHost !== reqHost) {
+      return false;
+    }
+  }
+  return secFetch === 'same-origin' || (Boolean(originHost) && originHost === reqHost);
 }
 
 function extractToken(req) {
   const authHeader = req.headers.authorization || req.headers.Authorization || '';
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
     return authHeader.slice(7).trim();
+  }
+  const method = String(req?.method || 'GET').toUpperCase();
+  // F-08: Reject cookie fallback on state-changing requests without same-origin proof (CSRF protection)
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !isSameOriginStateChange(req)) {
+    return '';
   }
   const cookieHeader = req.headers.cookie || '';
   for (const part of cookieHeader.split(';')) {

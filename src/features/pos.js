@@ -915,17 +915,38 @@ function resetPosCart() {
   customerSearchState.customerId = '';
 }
 
+function getHeldOrdersStorageKey() {
+  const uid = store?.user?.id;
+  return uid ? `rf_pos_held_orders_${uid}` : '';
+}
+
+function clearHeldOrdersStorage() {
+  posHeldOrders = [];
+  try {
+    const key = getHeldOrdersStorageKey();
+    if (key) sessionStorage.removeItem(key);
+    sessionStorage.removeItem('rf_pos_held_orders');
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function persistHeldOrders() {
   try {
-    sessionStorage.setItem('rf_pos_held_orders', JSON.stringify(posHeldOrders || []));
+    const key = getHeldOrdersStorageKey();
+    if (!key) return;
+    sessionStorage.setItem(key, JSON.stringify(posHeldOrders || []));
   } catch {
     // ignore storage quota errors
   }
 }
 
 function restoreHeldOrdersFromStorage() {
+  posHeldOrders = [];
   try {
-    const raw = sessionStorage.getItem('rf_pos_held_orders');
+    const key = getHeldOrdersStorageKey();
+    if (!key) return;
+    const raw = sessionStorage.getItem(key);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) posHeldOrders = parsed.slice(0, 5);

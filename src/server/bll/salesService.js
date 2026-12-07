@@ -1748,17 +1748,16 @@ class SalesService {
         fromDate,
         toDate,
       });
-      const allShiftRows = this.repos.orders.list({ shiftId: openShift.id });
-      const activeShiftOrders = allShiftRows.filter((o) => o.status !== 'DaHuy');
-      const shiftGross = activeShiftOrders.reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
-      const shiftRefunded = activeShiftOrders.reduce((s, o) => s + (Number(o.refunded_amount) || 0), 0);
-      const shiftShortfall = activeShiftOrders.reduce((s, o) => s + (Number(o.point_shortfall_total) || 0), 0);
+      const sumRow = this.repos.orders.getSummary({ shiftId: openShift.id });
+      const shiftGross = Number(sumRow.gross_revenue) || 0;
+      const shiftRefunded = Number(sumRow.refunded_total) || 0;
+      const shiftShortfall = Number(sumRow.shortfall_total) || 0;
       return {
         items: shiftRows.map(toOrderSummaryDto),
         summary: {
-          total: allShiftRows.length,
-          paidCount: allShiftRows.filter((o) => o.status === 'DaThanhToan').length,
-          returnedCount: allShiftRows.filter((o) => ['TraMotPhan', 'DaHoanTra'].includes(o.status)).length,
+          total: Number(sumRow.total) || 0,
+          paidCount: Number(sumRow.paid_count) || 0,
+          returnedCount: Number(sumRow.returned_count) || 0,
           grossRevenue: shiftGross,
           refundedTotal: shiftRefunded,
           netRevenue: Math.max(0, shiftGross - shiftRefunded - shiftShortfall),
@@ -1776,18 +1775,17 @@ class SalesService {
       fromDate,
       toDate,
     });
-    const allRows = this.repos.orders.list({});
-    const activeOrders = allRows.filter((o) => o.status !== 'DaHuy');
-    const grossTotal = activeOrders.reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
-    const refundedTotal = activeOrders.reduce((s, o) => s + (Number(o.refunded_amount) || 0), 0);
-    const shortfallTotal = activeOrders.reduce((s, o) => s + (Number(o.point_shortfall_total) || 0), 0);
+    const sumRow = this.repos.orders.getSummary();
+    const grossTotal = Number(sumRow.gross_revenue) || 0;
+    const refundedTotal = Number(sumRow.refunded_total) || 0;
+    const shortfallTotal = Number(sumRow.shortfall_total) || 0;
 
     return {
       items: rows.map(toOrderSummaryDto),
       summary: {
-        total: allRows.length,
-        paidCount: allRows.filter((o) => o.status === 'DaThanhToan').length,
-        returnedCount: allRows.filter((o) => ['TraMotPhan', 'DaHoanTra'].includes(o.status)).length,
+        total: Number(sumRow.total) || 0,
+        paidCount: Number(sumRow.paid_count) || 0,
+        returnedCount: Number(sumRow.returned_count) || 0,
         grossRevenue: grossTotal,
         refundedTotal,
         netRevenue: Math.max(0, grossTotal - refundedTotal - shortfallTotal),
@@ -2425,17 +2423,15 @@ class SalesService {
       fromDate,
       toDate,
     });
-    const allRows = this.repos.returns.list({});
+    const sumRow = this.repos.returns.getSummary();
     return {
       items: rows.map(toReturnSummaryDto),
       summary: {
-        total: allRows.length,
-        pendingCount: allRows.filter((r) => r.status === 'ChoDuyet').length,
-        approvedCount: allRows.filter((r) => r.status === 'DaXacNhan').length,
-        rejectedCount: allRows.filter((r) => r.status === 'TuChoi').length,
-        totalRefunded: allRows
-          .filter((r) => r.status === 'DaXacNhan')
-          .reduce((s, r) => s + (Number(r.refund_amount) || 0), 0),
+        total: Number(sumRow.total) || 0,
+        pendingCount: Number(sumRow.pending_count) || 0,
+        approvedCount: Number(sumRow.approved_count) || 0,
+        rejectedCount: Number(sumRow.rejected_count) || 0,
+        totalRefunded: Number(sumRow.total_refunded) || 0,
       },
     };
   }

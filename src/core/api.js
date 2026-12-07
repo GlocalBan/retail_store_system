@@ -119,7 +119,7 @@ const apiState = {
   writeoffsLoaded: false,
   // Phase 2 (BƯỚC 2): Vouchers, Near-Expiry Promo Suggestions, Shifts, GRNs, Payables, Supplier Returns, Supplier Portal
   vouchers: [],
-  vouchersSummary: { total: 0, activeCount: 0, pausedCount: 0, endedCount: 0, totalRedemptions: 0 },
+  vouchersSummary: { total: 0, activeCount: 0, pausedCount: 0, endedCount: 0, totalRedeemed: 0 },
   vouchersLoaded: false,
   activeVouchers: [],
   activeVouchersLoaded: false,
@@ -226,6 +226,12 @@ function resetApiCaches() {
   apiState.activePromotions = [];
   apiState.activePromotionsLoaded = false;
   apiState.customers = [];
+  apiState.customersSummary = {
+    totalOutstandingPoints: 0,
+    holdersCount: 0,
+    estimatedLiabilityVnd: 0,
+    pointValue: 1000,
+  };
   apiState.customersLoaded = false;
   apiState.orders = [];
   apiState.ordersSummary = { total: 0, paidCount: 0, returnedCount: 0, grossRevenue: 0, refundedTotal: 0, netRevenue: 0 };
@@ -263,7 +269,7 @@ function resetApiCaches() {
   apiState.writeoffsSummary = { total: 0, pendingCount: 0, approvedCount: 0, cancelledCount: 0, totalApprovedLoss: 0 };
   apiState.writeoffsLoaded = false;
   apiState.vouchers = [];
-  apiState.vouchersSummary = { total: 0, activeCount: 0, pausedCount: 0, endedCount: 0, totalRedemptions: 0 };
+  apiState.vouchersSummary = { total: 0, activeCount: 0, pausedCount: 0, endedCount: 0, totalRedeemed: 0 };
   apiState.vouchersLoaded = false;
   apiState.activeVouchers = [];
   apiState.activeVouchersLoaded = false;

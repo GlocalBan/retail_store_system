@@ -1,6 +1,6 @@
 'use strict';
 const { withTransaction } = require('../dal/database.js');
-const { hashPassword } = require('./security.js');
+const { hashPasswordAsync } = require('./security.js');
 const { sanitizeUser } = require('./authService.js');
 const { ConflictException, NotFoundException, assertRule } = require('./errors.js');
 
@@ -54,7 +54,7 @@ class StaffService {
     return this.repos.roles.findAll();
   }
 
-  createStaff(actor, input) {
+  async createStaff(actor, input) {
     const fullName = String(input.fullName || input.name || '').trim();
     const username = String(input.username || '').trim();
     const password = String(input.password || '');
@@ -112,10 +112,11 @@ class StaffService {
       assertRule(Boolean(supplier), `Nhà cung cấp mã "${supplierId}" không tồn tại trong hệ thống.`, 400);
     }
 
+    const passwordHash = await hashPasswordAsync(password);
     const created = withTransaction(this.db, () => {
       const record = this.repos.users.create({
         username,
-        password_hash: hashPassword(password),
+        password_hash: passwordHash,
         full_name: fullName,
         email,
         phone,
@@ -138,7 +139,7 @@ class StaffService {
     return sanitizeUser(created);
   }
 
-  updateStaff(actor, id, input) {
+  async updateStaff(actor, id, input) {
     const existing = this.repos.users.findById(id);
     if (!existing) {
       throw new NotFoundException('Không tìm thấy tài khoản nhân viên cần cập nhật.');
@@ -226,7 +227,7 @@ class StaffService {
     const newPassword = typeof input.password === 'string' ? input.password : '';
     if (newPassword.length > 0) {
       assertRule(newPassword.length >= 6 && newPassword.length <= 100, 'Mật khẩu mới phải từ 6 đến 100 ký tự.', 400);
-      updateFields.password_hash = hashPassword(newPassword);
+      updateFields.password_hash = await hashPasswordAsync(newPassword);
       // F-06: Khi Admin đặt lại mật khẩu của nhân sự khác mà không chỉ định cờ rõ ràng, bắt buộc đổi mật khẩu ở lần đăng nhập đầu
       if (
         actor &&
