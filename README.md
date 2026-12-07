@@ -128,6 +128,14 @@ Mã FR, UC, AD và SD trong bảng dưới đây giữ theo [báo cáo Nhóm 3, 
 
 ## Quy trình hoàn thiện và rà soát đồ án
 
+### Luồng nâng cao có thể nghiệm thu
+
+- **Bán lẻ thực tế.** Cấu hình thuế GTGT và quy cách trong Sản phẩm, bán theo lốc/thùng tại POS, đối chiếu các nhóm VAT trên hóa đơn. Phương thức **Kết hợp phương thức** cho phép thu đủ một lần bằng nhiều cách. Két chỉ ghi phần tiền mặt. Quản lý thiết lập PIN tại POS, thu ngân dùng PIN cho giảm giá vượt hạn mức hoặc giao dịch chi két. Mã hóa đơn `PENDING_ISSUE` chờ nhà cung cấp dịch vụ phát hành. [Kiểm thử Stage B](tests/stage-b-retail-ops.test.js)
+- **Chi nhánh và POS offline.** Quản trị trụ sở tạo chi nhánh, quầy và phân công nhân viên ở màn hình Nhân viên. Kho dùng tab **Điều chuyển kho** để xuất và xác nhận nhận bằng hai tài khoản. POS đã tải danh mục có thể bán khi mất mạng, in phiếu tạm và đồng bộ khi có kết nối. Hàng chờ lưu tại trình duyệt theo nhân viên, chi nhánh và quầy. [Kiểm thử Stage C](tests/stage-c-multistore-offline.test.js)
+- **Dữ liệu và vận hành.** SQLite là mô hình triển khai hiện tại. Kế hoạch chuyển PostgreSQL nêu hợp đồng giao dịch, cách cô lập chi nhánh và chênh lệch DDL. [ADR 001](docs/adr/001-multistore-postgres-readiness.md)
+
+### Các bước thực hiện
+
 | Bước | Đầu ra và cách kiểm tra trên RetailFlow |
 | --- | --- |
 | **1. Khảo sát và khoanh phạm vi** | Ghi ai làm gì tại quầy và trong kho, sự kiện khởi động, chứng từ vào/ra và điểm bàn giao. Dùng ảnh màn hình, dữ liệu mẫu hoặc bằng chứng khảo sát có thật, ghi nguồn và thời điểm quan sát. |
@@ -151,7 +159,7 @@ npm audit --audit-level=high
 ```
 
 - `npm run lint` kiểm tra cú pháp JavaScript. `npm run build` gọi cùng bộ kiểm tra cú pháp.
-- `npm test` chạy bộ test domain, API, kho/POS, báo cáo, production, phân quyền, kiểm toán và scanner. Phần lớn test API dùng SQLite trong bộ nhớ. Một số ca migration tạo tệp dữ liệu tạm.
+- `npm test` chạy bộ test domain, API, kho/POS, báo cáo, production, phân quyền, kiểm toán, scanner, nghiệp vụ VAT và thanh toán kết hợp, điều chuyển liên chi nhánh và đồng bộ POS offline. Phần lớn test API dùng SQLite trong bộ nhớ. Một số ca migration tạo tệp dữ liệu tạm.
 - `npm run test:browser` cần Chrome, Chromium hoặc Edge có sẵn. Có thể chỉ đường dẫn trình duyệt bằng `CHROME_PATH`, `CHROMIUM_PATH` hoặc `EDGE_PATH`. E2E dùng cơ sở dữ liệu thử tạm và ghi ảnh vào `preview/`.
 - [CI](.github/workflows/ci.yml) chạy lint, test, audit, E2E trên Chrome headless và production smoke. [CD](.github/workflows/cd.yml) build, smoke-test container và phát hành image vào GHCR khi CI trên `main` thành công. CD gọi webhook triển khai nếu đã cấu hình `DEPLOY_WEBHOOK_URL`.
 

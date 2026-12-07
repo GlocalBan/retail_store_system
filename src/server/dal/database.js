@@ -1,7 +1,8 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { DatabaseSync } = require('node:sqlite');
+const { openStorage, tableColumns, withTransaction } = require('./dbAdapter.js');
+const { BRANCH_TABLES, REGISTER_TABLES } = require('./branchScope.js');
 const { hashPassword } = require('../bll/security.js');
 
 const ROLE_DEFINITIONS = [
@@ -325,9 +326,6 @@ const DEFAULT_UNITS = [
 ];
 
 const SCHEMA_SQL = `
-PRAGMA foreign_keys = ON;
-PRAGMA journal_mode = WAL;
-
 -- ============================================================================
 -- NHÓM 1: PHÂN QUYỀN RBAC & NGƯỜI DÙNG (Chuẩn 9 quy tắc OOD — chỉ lớp persistent)
 -- ============================================================================
@@ -1038,7 +1036,7 @@ END;
 
 function runSafeMigrations(db) {
   const ensureColumn = (table, col, defSql) => {
-    const cols = db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    const cols = tableColumns(db, table);
     if (!cols.includes(col)) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${defSql}`);
     }
@@ -1107,6 +1105,7 @@ function runSafeMigrations(db) {
   ensureColumn('orders', 'einvoice_lookup_code', 'TEXT');
   ensureColumn('orders', 'einvoice_status', "TEXT CHECK (einvoice_status IN ('PENDING_ISSUE','ISSUED','ADJUSTED','CANCELLED'))");
   ensureColumn('orders', 'einvoice_issued_at', 'TEXT');
+  ensureColumn('orders', 'offline_receipt_id', 'TEXT');
   ensureColumn('returns', 'adjustment_einvoice_code', 'TEXT');
   ensureColumn('returns', 'cash_refund_amount', 'INTEGER CHECK (cash_refund_amount >= 0)');
   ensureColumn('return_items', 'tax_rate', 'INTEGER');
@@ -1178,6 +1177,83 @@ function runSafeMigrations(db) {
   );
   CREATE INDEX IF NOT EXISTS idx_pos_exception_logs_type_time ON pos_exception_logs(type, created_at);
   CREATE INDEX IF NOT EXISTS idx_pos_exception_logs_actor_time ON pos_exception_logs(actor_id, created_at);`);
+  ensureColumn('pos_exception_logs', 'event_key', 'TEXT');
+  db.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_pos_exception_event ON pos_exception_logs(event_key) WHERE event_key IS NOT NULL');
+
+  const newHeadquartersColumn = !tableColumns(db, 'users').includes('is_hq');
+  ensureColumn('users', 'branch_id', "TEXT NOT NULL DEFAULT 'CN01'");
+  ensureColumn('users', 'is_hq', 'INTEGER NOT NULL DEFAULT 0 CHECK (is_hq IN (0, 1))');
+  if (newHeadquartersColumn) {
+    db.exec(`UPDATE users SET is_hq = 1 WHERE (username = 'admin' AND role_code = 'ADMIN')
+      OR (username = 'quanly' AND role_code = 'MANAGER');`);
+  }
+  ensureColumn('branches', 'code', 'TEXT');
+  for (const table of BRANCH_TABLES) {
+    ensureColumn(table, 'branch_id', "TEXT NOT NULL DEFAULT 'CN01'");
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_${table}_branch ON ${table}(branch_id)`);
+  }
+  for (const table of REGISTER_TABLES) ensureColumn(table, 'register_id', "TEXT NOT NULL DEFAULT 'POS-01'");
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_branches_code ON branches(code);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_offline_receipt ON orders(offline_receipt_id) WHERE offline_receipt_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS registers (
+      id TEXT PRIMARY KEY,
+      branch_id TEXT NOT NULL REFERENCES branches(id),
+      code TEXT NOT NULL,
+      name TEXT NOT NULL,
+      active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+      UNIQUE (branch_id, code)
+    );
+    CREATE TABLE IF NOT EXISTS branch_inventory (
+      branch_id TEXT NOT NULL REFERENCES branches(id),
+      product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+      stock_qty INTEGER NOT NULL DEFAULT 0 CHECK (stock_qty >= 0),
+      cost_price INTEGER NOT NULL DEFAULT 0 CHECK (cost_price >= 0),
+      damaged_stock_qty INTEGER NOT NULL DEFAULT 0 CHECK (damaged_stock_qty >= 0),
+      PRIMARY KEY (branch_id, product_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_product_batches_branch_fefo ON product_batches (branch_id, product_id, expiry_date);
+    CREATE INDEX IF NOT EXISTS idx_orders_branch_register ON orders (branch_id, register_id, created_at);
+    CREATE TABLE IF NOT EXISTS stock_transfers (
+      id TEXT PRIMARY KEY,
+      source_branch_id TEXT NOT NULL REFERENCES branches(id),
+      destination_branch_id TEXT NOT NULL REFERENCES branches(id),
+      status TEXT NOT NULL CHECK (status IN ('Draft', 'InTransit', 'Received', 'ReceivedWithDiscrepancy')),
+      created_by TEXT NOT NULL REFERENCES users(id),
+      dispatched_by TEXT REFERENCES users(id),
+      received_by TEXT REFERENCES users(id),
+      note TEXT NOT NULL DEFAULT '',
+      variance_reason TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      dispatched_at TEXT,
+      received_at TEXT,
+      CHECK (source_branch_id != destination_branch_id),
+      CHECK (received_by IS NULL OR received_by != dispatched_by)
+    );
+    CREATE INDEX IF NOT EXISTS idx_transfers_source ON stock_transfers(source_branch_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_transfers_destination ON stock_transfers(destination_branch_id, created_at);
+    CREATE TABLE IF NOT EXISTS stock_transfer_items (
+      id INTEGER PRIMARY KEY,
+      transfer_id TEXT NOT NULL REFERENCES stock_transfers(id) ON DELETE CASCADE,
+      product_id TEXT NOT NULL REFERENCES products(id),
+      quantity INTEGER NOT NULL CHECK (quantity > 0),
+      unit_cost INTEGER CHECK (unit_cost >= 0),
+      received_quantity INTEGER CHECK (received_quantity >= 0),
+      variance_quantity INTEGER,
+      UNIQUE (transfer_id, product_id),
+      CHECK (received_quantity IS NULL OR variance_quantity = received_quantity - quantity)
+    );
+    CREATE TABLE IF NOT EXISTS stock_transfer_batches (
+      id INTEGER PRIMARY KEY,
+      transfer_item_id INTEGER NOT NULL REFERENCES stock_transfer_items(id) ON DELETE CASCADE,
+      source_batch_id TEXT NOT NULL REFERENCES product_batches(id),
+      batch_code TEXT NOT NULL,
+      expiry_date TEXT NOT NULL,
+      mfg_date TEXT NOT NULL,
+      quantity INTEGER NOT NULL CHECK (quantity > 0),
+      unit_cost INTEGER NOT NULL CHECK (unit_cost >= 0),
+      received_quantity INTEGER CHECK (received_quantity BETWEEN 0 AND quantity)
+    );
+  `);
   db.exec('CREATE INDEX IF NOT EXISTS idx_returns_refund_shift ON returns(refund_shift_id)');
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency_key ON orders(idempotency_key) WHERE idempotency_key IS NOT NULL',
@@ -1210,36 +1286,35 @@ function backfillProductUnits(db) {
      WHERE NOT EXISTS (SELECT 1 FROM product_units pu WHERE pu.product_id = p.id AND pu.is_base = 1)`);
 }
 
+function normalizeBranchCatalog(db) {
+  db.exec(`INSERT OR IGNORE INTO branches (id, name, address, area, status, created_at)
+      SELECT 'CN01', name, address, area, status, created_at FROM branches WHERE id = 'CN001';
+    INSERT OR IGNORE INTO branches (id, name, address, area, status, created_at)
+      VALUES ('CN01', 'Chi nhánh chính', '123 Nguyễn Thị Minh Khai, Quận 3, TP. HCM', 'TP. HCM', 'HoatDong', datetime('now'));
+    INSERT OR IGNORE INTO branch_suppliers (branch_id, supplier_id)
+      SELECT 'CN01', supplier_id FROM branch_suppliers WHERE branch_id = 'CN001';
+    DELETE FROM branch_suppliers WHERE branch_id = 'CN001';
+    DELETE FROM branches WHERE id = 'CN001';
+    UPDATE branches SET code = id WHERE code IS NULL;
+    INSERT OR IGNORE INTO registers (id, branch_id, code, name)
+      SELECT CASE WHEN id = 'CN01' THEN 'POS-01' ELSE id || '-POS-01' END,
+        id, 'POS-01', 'Quầy POS-01' FROM branches WHERE status = 'HoatDong';`);
+}
+
 function openDatabase(dbPath) {
   const targetPath = dbPath || process.env.DB_PATH || path.resolve(__dirname, '../../../data/retailflow.db');
   if (targetPath !== ':memory:') {
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   }
-  const db = new DatabaseSync(targetPath);
-  db.exec('PRAGMA busy_timeout = 5000;');
+  const db = openStorage(targetPath);
   db.exec(SCHEMA_SQL);
   runSafeMigrations(db);
+  withTransaction(db, () => normalizeBranchCatalog(db));
   seedCoreData(db);
   backfillProductTaxRates(db);
   backfillOrderPayments(db);
   backfillProductUnits(db);
   return db;
-}
-
-function withTransaction(db, fn) {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    try {
-      db.exec('ROLLBACK');
-    } catch {
-      // ignore rollback error when no transaction active
-    }
-    throw err;
-  }
 }
 
 function seedCoreData(db) {
@@ -1320,7 +1395,7 @@ function seedCoreData(db) {
 
     const insertBranch = db.prepare(`
       INSERT OR IGNORE INTO branches (id, name, address, area, status, created_at)
-      VALUES ('CN001', 'Chi nhánh chính', '123 Nguyễn Thị Minh Khai, Quận 3, TP. HCM', 'TP. HCM', 'HoatDong', ?)
+      VALUES ('CN01', 'Chi nhánh chính', '123 Nguyễn Thị Minh Khai, Quận 3, TP. HCM', 'TP. HCM', 'HoatDong', ?)
     `);
     insertBranch.run(nowIso);
 
@@ -1339,7 +1414,7 @@ function seedCoreData(db) {
         `);
         const insertBranchSupplier = db.prepare(`
           INSERT OR IGNORE INTO branch_suppliers (branch_id, supplier_id)
-          VALUES ('CN001', ?)
+          VALUES ('CN01', ?)
         `);
         for (const sup of seeded.suppliers || []) {
           insertSupplier.run(
@@ -1359,8 +1434,8 @@ function seedCoreData(db) {
     const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users').get().cnt;
     if (userCount === 0) {
       const insertUser = db.prepare(`
-        INSERT INTO users (id, username, password_hash, full_name, email, phone, role_code, supplier_id, status, must_change_password, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 0, ?, ?)
+        INSERT INTO users (id, username, password_hash, full_name, email, phone, role_code, supplier_id, status, must_change_password, is_hq, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 0, ?, ?, ?)
       `);
       const seedUsers = [
         ['NV001', 'admin', 'Lê Hoàng Nam', 'admin@retailflow.vn', '0901000001', 'ADMIN', null],
@@ -1370,7 +1445,8 @@ function seedCoreData(db) {
         ['NV005', 'ncc01', 'Đại diện NCC Trung Nguyên', 'ncc01@trungnguyen.vn', '02838231111', 'SUPPLIER', 'NCC003'],
       ];
       for (const [uid, username, fullName, email, phone, roleCode, supplierId] of seedUsers) {
-        insertUser.run(uid, username, hashPassword('123456'), fullName, email, phone, roleCode, supplierId, nowIso, nowIso);
+        insertUser.run(uid, username, hashPassword('123456'), fullName, email, phone, roleCode, supplierId,
+          Number(['ADMIN', 'MANAGER'].includes(roleCode)), nowIso, nowIso);
       }
     } else {
       // Đảm bảo tài khoản cổng NCC (ncc01) tồn tại trên CSDL đã nâng cấp
@@ -1858,6 +1934,7 @@ function seedCoreData(db) {
 }
 
 module.exports = {
+  normalizeBranchCatalog,
   backfillOrderPayments,
   backfillProductUnits,
   backfillProductTaxRates,

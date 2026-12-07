@@ -1,4 +1,7 @@
 'use strict';
+const { vnSqlDate } = require('./dbAdapter.js');
+const { currentBranch, DEFAULT_BRANCH, globalStatement } = require('./branchScope.js');
+const { saveInventoryField } = require('./branchInventory.js');
 const crypto = require('node:crypto');
 
 function genId(prefix) {
@@ -245,8 +248,8 @@ class SupplierRepository {
       )
       .run(finalId, name, phone, category_group, areas, payment_terms_days, status, nowIso);
     this.db
-      .prepare(`INSERT OR IGNORE INTO branch_suppliers (branch_id, supplier_id) VALUES ('CN001', ?)`)
-      .run(finalId);
+      .prepare('INSERT OR IGNORE INTO branch_suppliers (branch_id, supplier_id) VALUES (?, ?)')
+      .run(currentBranch(), finalId);
     return this.findById(finalId);
   }
 
@@ -461,8 +464,8 @@ class ProductRepository {
         data.supplier_id,
         data.sale_price,
         data.tax_rate ?? null,
-        data.cost_price,
-        data.stock_qty ?? 0,
+        currentBranch() === DEFAULT_BRANCH ? data.cost_price : 0,
+        currentBranch() === DEFAULT_BRANCH ? data.stock_qty ?? 0 : 0,
         data.min_stock ?? 15,
         data.image_url,
         thumbUrl,
@@ -475,6 +478,10 @@ class ProductRepository {
         nowIso,
         nowIso,
       );
+    if (currentBranch() !== DEFAULT_BRANCH) {
+      saveInventoryField(this.db, id, 'stock_qty', data.stock_qty ?? 0);
+      saveInventoryField(this.db, id, 'cost_price', data.cost_price);
+    }
     return this.findById(id);
   }
 
@@ -505,6 +512,10 @@ class ProductRepository {
       'status',
     ];
     for (const key of allowed) {
+      if (key === 'cost_price' && currentBranch() !== DEFAULT_BRANCH && fields[key] !== undefined) {
+        saveInventoryField(this.db, id, key, fields[key]);
+        continue;
+      }
       if (fields[key] !== undefined) {
         sets.push(`${key} = ?`);
         params.push(fields[key]);
@@ -517,34 +528,31 @@ class ProductRepository {
   }
 
   updateStock(id, newStockQty) {
-    const nowIso = new Date().toISOString();
-    this.db
-      .prepare('UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?')
-      .run(newStockQty, nowIso, id);
+    saveInventoryField(this.db, id, 'stock_qty', newStockQty);
     return this.findById(id);
   }
 
   addDamagedStock(id, qty) {
-    const nowIso = new Date().toISOString();
-    this.db
-      .prepare('UPDATE products SET damaged_stock_qty = damaged_stock_qty + ?, updated_at = ? WHERE id = ?')
-      .run(Math.max(0, Number(qty) || 0), nowIso, id);
+    saveInventoryField(this.db, id, 'damaged_stock_qty', Math.max(0, Number(qty) || 0), { increment: true });
     return this.findById(id);
   }
 
   countTransactionRefs(id) {
-    const orderItems = this.db.prepare('SELECT COUNT(*) AS cnt FROM order_items WHERE product_id = ?').get(id).cnt;
-    const purchaseItems = this.db.prepare('SELECT COUNT(*) AS cnt FROM purchase_items WHERE product_id = ?').get(id).cnt;
-    const returnItems = this.db.prepare('SELECT COUNT(*) AS cnt FROM return_items WHERE product_id = ?').get(id).cnt;
-    const auditItems = this.db.prepare('SELECT COUNT(*) AS cnt FROM stock_audit_items WHERE product_id = ?').get(id).cnt;
-    const stockMovements = this.db.prepare('SELECT COUNT(*) AS cnt FROM stock_movements WHERE product_id = ?').get(id).cnt;
+    const count = (table) => globalStatement(this.db, `SELECT COUNT(*) AS cnt FROM ${table} WHERE product_id = ?`).get(id).cnt;
+    const orderItems = count('order_items');
+    const purchaseItems = count('purchase_items');
+    const returnItems = count('return_items');
+    const auditItems = count('stock_audit_items');
+    const stockMovements = count('stock_movements');
+    const transfers = count('stock_transfer_items');
     return {
       orderItems,
       purchaseItems,
       returnItems,
       auditItems,
       stockMovements,
-      total: orderItems + purchaseItems + returnItems + auditItems + stockMovements,
+      transfers,
+      total: orderItems + purchaseItems + returnItems + auditItems + stockMovements + transfers,
     };
   }
 }
@@ -627,13 +635,13 @@ class StockMovementRepository {
     }
     if (fromDate && fromDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(sm.created_at) <= 10 THEN substr(sm.created_at, 1, 10) ELSE date(sm.created_at, '+7 hours') END) >= ?",
+        `${vnSqlDate('sm.created_at')} >= ?`,
       );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(sm.created_at) <= 10 THEN substr(sm.created_at, 1, 10) ELSE date(sm.created_at, '+7 hours') END) <= ?",
+        `${vnSqlDate('sm.created_at')} <= ?`,
       );
       params.push(toDate.trim());
     }

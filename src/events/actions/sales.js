@@ -70,7 +70,7 @@ function handleSalesAction(a) {
 
     case 'remove-cart':
     case 'cart-remove':
-      api.recordPosException({ type: 'LINE_VOID', productId: a.id }).then(() => {
+      logPosCartException({ type: 'LINE_VOID', productId: a.id }).then(() => {
         posCart.items = posCart.items.filter((i) => i.productId !== a.id);
         if (!posCart.items.length) {
           posCart.appliedPromotion = null;
@@ -90,7 +90,7 @@ function handleSalesAction(a) {
         'Xóa toàn bộ giỏ hàng?',
         `Giỏ hàng hiện tại (${posCart.items.length} dòng hàng) sẽ được làm trống.`,
         () => {
-          api.recordPosException({ type: 'CART_CLEAR' }).then(() => {
+          logPosCartException({ type: 'CART_CLEAR' }).then(() => {
             resetPosCart();
             render();
             notify('Đã làm trống giỏ hàng POS.');
@@ -173,6 +173,31 @@ function handleSalesAction(a) {
     case 'pos-exceptions':
       posExceptionsModal();
       break;
+
+    case 'offline-orders':
+      offlineOrdersModal().catch((err) => notify(err.message, true));
+      break;
+
+    case 'offline-sync':
+      syncOfflineOrders().then((result) => {
+        if (result?.synced) notify(`Đã đồng bộ ${result.synced} phiếu tạm.`);
+      }).catch((err) => notify(err.message, true));
+      break;
+
+    case 'offline-receipt': {
+      const receipt = offlineOrders.find((row) => row.key === a.id);
+      if (receipt) showOfflineReceipt(receipt);
+      break;
+    }
+
+    case 'offline-receipt-print': {
+      const receipt = $('#offline-provisional-receipt');
+      if (receipt) {
+        $('#print-area').innerHTML = receipt.innerHTML;
+        window.print();
+      }
+      break;
+    }
 
     case 'hold':
       holdCurrentPosOrder();

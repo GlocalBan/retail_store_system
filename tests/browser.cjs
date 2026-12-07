@@ -710,7 +710,10 @@ async function main() {
     await check(`store.data.draft.items[0].qty===2`, 'cart quantity increase');
     await click('[data-action="cart-qty"][data-delta="-1"]');
     await check(`store.data.draft.items[0].qty===1`, 'cart quantity decrease');
+    await check(`apiState.customersLoaded && !apiState.loading.pos && matchingPhoneCustomers('0903').some(c=>c.id==='KH001')`,
+      'POS customers loaded before phone selection');
     await fill('#customer-phone-search', '0903');
+    await evaluate('render()');
     await click('[data-action="customer-select"]');
     await check(`!!document.querySelector('#pos-loyalty-box') && document.querySelector('#pos-loyalty-box').textContent.includes('50 điểm')`, 'POS loyalty box shows customer points');
     await fill('#pos-redeem-points', '10');
@@ -928,6 +931,33 @@ async function main() {
     await check(`modalContext.order?.paymentMethod==='SPLIT' && modalContext.order?.payments[0].amount===1000 &&
       !document.querySelector('#checkout-form')`, 'Stage B receipt persists both split payments');
     await click('[data-action="close-modal"]');
+    await evaluate(`cacheOfflinePos()`);
+    await check(`!!navigator.serviceWorker.controller`, 'Stage C service worker controls the shell');
+    await command('Network.enable');
+    const onlineTimeOrigin = await evaluate('performance.timeOrigin');
+    await command('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    await command('Page.reload');
+    await check(`performance.timeOrigin!==${onlineTimeOrigin} && page==='pos' && posIsOffline() && apiState.productsLoaded &&
+      apiState.products.some(p=>p.id==='SP001' && p.status==='DangKinhDoanh') &&
+      document.querySelector('#content').textContent.includes('Chế độ Offline')`, 'Stage C reload restores the offline catalog');
+    await evaluate(`addCart('SP001')`);
+    await click('[data-action="checkout"]');
+    await click('[data-method="SPLIT"]');
+    const offlineTotal = await evaluate(`computePosCartPricing().totalAmount`);
+    await fill('[name="CASH-amount"]', 1000);
+    await fill('[name="VIETQR-amount"]', offlineTotal - 1000);
+    await fill('[name="VIETQR-ref"]', 'STAGE-C-OFFLINE');
+    await click('[name="receivedConfirm"]');
+    await submit('checkout-form');
+    await check(`modalContext.type==='offline-receipt' && document.querySelector('#offline-provisional-receipt')?.textContent.includes('CN01-POS-01-000001')`,
+      'Stage C offline split sale creates a provisional receipt');
+    assert.equal(server.db.prepare("SELECT COUNT(*) AS qty FROM orders WHERE offline_receipt_id IS NOT NULL").get().qty, 0);
+    await click('[data-action="close-modal"]');
+    await command('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await check(`offlineOrders.some(row=>row.result?.status==='SYNCED' && row.body.offlineReceiptId==='CN01-POS-01-000001')`,
+      'Stage C connectivity resumes and replays the queued sale');
+    await evaluate(`syncOfflineOrders()`);
+    assert.equal(server.db.prepare("SELECT COUNT(*) AS qty FROM orders WHERE offline_receipt_id = 'CN01-POS-01-000001'").get().qty, 1);
     await command('Emulation.setDeviceMetricsOverride', {
       width: 390,
       height: 844,

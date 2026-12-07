@@ -1,5 +1,6 @@
 /* Application entry. Restores backend JWT session and initializes Route Guard. */
 (async function bootstrap() {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   try {
     const token = getAuthToken();
     if (!token) {
@@ -13,6 +14,7 @@
       return;
     }
     const res = await api.me();
+    activeBranchContext = res.branchContext;
     store.setAuthenticatedUser(res.user);
     syncStoreSettingsFromServer(res.storeConfig);
     if (typeof restoreHeldOrdersFromStorage === 'function') restoreHeldOrdersFromStorage();
@@ -35,6 +37,21 @@
       changePasswordModal(true);
     }
   } catch (error) {
+    if (error.offline) {
+      const session = await readOfflineSession().catch(() => null);
+      if (session) {
+        store.setAuthenticatedUser(session.user);
+        activeBranchContext = session.scope;
+        syncStoreSettingsFromServer(session.settings);
+        if (await restoreOfflineCatalog().catch(() => false)) {
+          page = 'pos';
+          window.history.replaceState(null, '', '#/pos');
+          restoreHeldOrdersFromStorage();
+          shell();
+          return;
+        }
+      }
+    }
     clearLocalSession();
     loginScreen(error?.status === 401 ? '' : error.message);
   }

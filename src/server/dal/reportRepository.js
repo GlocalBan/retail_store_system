@@ -5,9 +5,7 @@ const ORDER_TENDER_SQL = `(CASE WHEN (SELECT COUNT(*) FROM order_payments op WHE
 
 const PAID_ORDER_STATUSES_SQL = "('DaThanhToan', 'TraMotPhan', 'DaHoanTra')";
 
-function vnDateExpr(colExpr) {
-  return `CASE WHEN length(${colExpr}) <= 10 THEN substr(${colExpr}, 1, 10) ELSE date(${colExpr}, '+7 hours') END`;
-}
+const { vnSqlDate: vnDateExpr } = require('./dbAdapter.js');
 
 class ReportRepository {
   constructor(db) {

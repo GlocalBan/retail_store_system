@@ -4,6 +4,7 @@ const { createHash, randomBytes } = require('node:crypto');
 const { withTransaction } = require('../dal/database.js');
 const { assertRule } = require('./errors.js');
 const { hashPasswordAsync, verifyPasswordAsync } = require('./security.js');
+const { currentBranch } = require('../dal/branchScope.js');
 
 const OVERRIDE_ACTIONS = new Set(['LINE_DISCOUNT', 'CASH_DROP', 'PAID_OUT']);
 const POS_EXCEPTION_TYPES = new Set(['LINE_VOID', 'CART_CLEAR', 'RECEIPT_REPRINT', 'OVERRIDE_DENIED']);
@@ -66,7 +67,8 @@ class PosControlService {
     }
     const pin = input?.pin;
     const valid = supervisor?.id !== actor.id && supervisor?.role_code === 'MANAGER' && supervisor.status === 'ACTIVE' &&
-      !supervisor.must_change_password && typeof pin === 'string' && /^\d{4,6}$/.test(pin) &&
+      !supervisor.must_change_password && (supervisor.is_hq || supervisor.branch_id === currentBranch()) &&
+      typeof pin === 'string' && /^\d{4,6}$/.test(pin) &&
       await verifyPasswordAsync(`RetailFlow POS ${pin}`, supervisor.supervisor_pin_hash);
     if (!valid) {
       withTransaction(this.db, () => {

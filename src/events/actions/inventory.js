@@ -3,6 +3,24 @@
 
 function handleInventoryAction(a) {
   switch (a.action) {
+    case 'stock-transfer-new':
+      stockTransferCreateModal();
+      break;
+    case 'stock-transfer-refresh':
+      loadStockTransfers();
+      break;
+    case 'stock-transfer-detail':
+      stockTransferDetail(a.id).catch((err) => notify(err.message, true));
+      break;
+    case 'stock-transfer-dispatch':
+      confirmation('Xác nhận xuất kho?', 'Số lượng đã giao sẽ chuyển sang hàng đang vận chuyển.', () => {
+        api.dispatchStockTransfer(a.id).then(() => {
+          loadStockTransfers();
+          loadProductsData(true);
+          return stockTransferDetail(a.id);
+        }).catch((err) => notify(err.message, true));
+      });
+      break;
     case 'inventory-tab':
       inventoryTab = a.tab;
       filters = {};

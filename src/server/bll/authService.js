@@ -38,6 +38,8 @@ function sanitizeUser(userRow, permissions = []) {
     roleDisplayName: userRow.role_display_name || userRow.role_code,
     roleShortName: userRow.role_short_name || userRow.role_code,
     supplierId: userRow.supplier_id || null,
+    branchId: userRow.branch_id || 'CN01',
+    isHq: Boolean(userRow.is_hq) && ['ADMIN', 'MANAGER'].includes(userRow.role_code),
     status: userRow.status,
     active: userRow.status === 'ACTIVE',
     mustChangePassword: Boolean(userRow.must_change_password),

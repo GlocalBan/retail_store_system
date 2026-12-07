@@ -1,0 +1,147 @@
+'use strict';
+
+(function initOfflinePos(root) {
+  const DB_NAME = 'retailflow-offline-pos';
+  const MAX_CACHE_AGE_MS = 24 * 3600000;
+
+  function scopeKey(userId, scope) {
+    return JSON.stringify([userId, scope.branchId, scope.registerId]);
+  }
+
+  function deviceRegisterKey(scope) {
+    return JSON.stringify([scope.branchId, scope.registerId]);
+  }
+
+  function requestResult(request) {
+    return new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  }
+
+  function transactionResult(transaction) {
+    return new Promise((resolve, reject) => {
+      transaction.oncomplete = resolve;
+      transaction.onabort = () => reject(transaction.error || new Error('Không thể lưu dữ liệu POS offline.'));
+      transaction.onerror = () => reject(transaction.error);
+    });
+  }
+
+  function createStore(indexedDB) {
+    let connection;
+    function open() {
+      if (!connection) {
+        const request = indexedDB.open(DB_NAME, 2);
+        request.onupgradeneeded = (event) => {
+          const db = request.result;
+          if (event.oldVersion === 0) {
+            db.createObjectStore('catalog');
+            db.createObjectStore('sessions');
+            db.createObjectStore('sequences');
+            db.createObjectStore('pending_orders', { keyPath: 'key' }).createIndex('scope', 'scopeKey');
+            db.createObjectStore('receipts', { keyPath: 'key' });
+          }
+          db.createObjectStore('exceptions', { keyPath: 'key' }).createIndex('scope', 'scopeKey');
+        };
+        connection = requestResult(request).catch((error) => { connection = null; throw error; });
+      }
+      return connection;
+    }
+
+    async function read(store, key) {
+      const db = await open();
+      return requestResult(db.transaction(store).objectStore(store).get(key));
+    }
+
+    async function put(store, value, key) {
+      const db = await open();
+      const tx = db.transaction(store, 'readwrite');
+      const finished = transactionResult(tx);
+      const target = tx.objectStore(store);
+      if (key === undefined) target.put(value);
+      else target.put(value, key);
+      await finished;
+    }
+
+    return {
+      saveSession: (user, settings, scope) => put('sessions', { user, settings, scope }, scopeKey(user.id, scope)),
+      async loadSession(userId, scope) { return read('sessions', scopeKey(userId, scope)); },
+      saveCatalog: (userId, scope, catalog) => put('catalog', { ...catalog, savedAt: Date.now() }, scopeKey(userId, scope)),
+      async loadCatalog(userId, scope) {
+        const catalog = await read('catalog', scopeKey(userId, scope));
+        return catalog && Date.now() - catalog.savedAt <= MAX_CACHE_AGE_MS ? catalog : null;
+      },
+      async enqueue({ userId, scope, key, body, receipt }) {
+        const db = await open();
+        const tx = db.transaction(['sequences', 'pending_orders'], 'readwrite');
+        const finished = transactionResult(tx);
+        const sequences = tx.objectStore('sequences');
+        const outbox = tx.objectStore('pending_orders');
+        const registerKey = deviceRegisterKey(scope);
+        let row;
+        const existing = outbox.get(key);
+        existing.onsuccess = () => {
+          if (existing.result) {
+            row = existing.result;
+            if (row.scopeKey !== scopeKey(userId, scope)) tx.abort();
+            return;
+          }
+          const sequence = sequences.get(registerKey);
+          sequence.onsuccess = () => {
+            const seq = (sequence.result || 0) + 1;
+            const receiptId = `${scope.branchCode}-${scope.registerCode}-${String(seq).padStart(6, '0')}`;
+            row = { userId, scope, key, scopeKey: scopeKey(userId, scope), seq, createdAt: new Date().toISOString(),
+              body: { ...body, offlineReceiptId: receiptId }, receipt };
+            sequences.put(seq, registerKey);
+            outbox.add(row);
+          };
+        };
+        await finished;
+        return row;
+      },
+      async list(userId, scope) {
+        const db = await open();
+        const tx = db.transaction(['pending_orders', 'receipts']);
+        const rows = await requestResult(tx.objectStore('pending_orders').index('scope').getAll(scopeKey(userId, scope)));
+        const receipts = tx.objectStore('receipts');
+        return Promise.all(rows.sort((a, b) => a.seq - b.seq).map(async (row) =>
+          ({ ...row, result: await requestResult(receipts.get(row.key)) })));
+      },
+      saveResult: (result) => put('receipts', result),
+      saveException: (userId, scope, body) => put('exceptions', { key: body.eventKey, scopeKey: scopeKey(userId, scope), body }),
+      async listExceptions(userId, scope) {
+        const db = await open();
+        return requestResult(db.transaction('exceptions').objectStore('exceptions').index('scope').getAll(scopeKey(userId, scope)));
+      },
+      async removeException(key) {
+        const db = await open();
+        const tx = db.transaction('exceptions', 'readwrite');
+        const finished = transactionResult(tx);
+        tx.objectStore('exceptions').delete(key);
+        await finished;
+      },
+    };
+  }
+
+  async function replayOrders(rows, submit, saveResult) {
+    let synced = 0;
+    for (const row of rows) {
+      if (row.result?.status === 'SYNCED') continue;
+      try {
+        const order = await submit(row);
+        await saveResult({ key: row.key, status: 'SYNCED', orderId: order.id, updatedAt: new Date().toISOString() });
+        synced += 1;
+      } catch (error) {
+        if (error.offline || error.status === 401) throw error;
+        await saveResult({ key: row.key, status: 'CONFLICT', code: error.code || 'REPLAY_REJECTED',
+          message: error.message, updatedAt: new Date().toISOString() });
+        return { synced, conflict: row.key };
+      }
+    }
+    return { synced, conflict: null };
+  }
+
+  const exports = { createStore, replayOrders, scopeKey };
+  if (typeof module !== 'undefined' && module.exports) module.exports = exports;
+  else root.RetailOfflinePos = exports;
+})(globalThis);

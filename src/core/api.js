@@ -163,11 +163,16 @@ function clearLocalSession() {
   if (typeof clearHeldOrdersStorage === 'function') clearHeldOrdersStorage(getAuthToken());
   if (typeof resetPosCart === 'function') resetPosCart();
   setAuthToken('');
+  clearBranchSelection();
+  offlineOrders = [];
+  posConnectionLost = false;
   store.setAuthenticatedUser(null);
   resetApiCaches();
 }
 
 function resetApiCaches() {
+  stockTransfers = null;
+  stockTransferError = '';
   apiState.staff = [];
   apiState.staffLoaded = false;
   apiState.roles = [];
@@ -355,16 +360,34 @@ function genIdempotencyKey(prefix = 'rf') {
 async function apiRequest(method, url, body = null, options = {}) {
   const headers = { Accept: 'application/json' };
   const token = getAuthToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+    const scope = options.scope ?? readBranchSelection();
+    if (scope.branchId) headers['X-Branch-Id'] = scope.branchId;
+    if (scope.registerId) headers['X-Register-Id'] = scope.registerId;
+  }
   if (body !== null) headers['Content-Type'] = 'application/json';
   if (options.idempotencyKey) headers['Idempotency-Key'] = String(options.idempotencyKey);
 
-  const res = await fetch(url, {
-    method,
-    headers,
-    body: body !== null ? JSON.stringify(body) : undefined,
-    cache: 'no-store',
-  });
+  let res;
+  try {
+    res = await fetch(url, {
+      method,
+      headers,
+      body: body !== null ? JSON.stringify(body) : undefined,
+      cache: 'no-store',
+    });
+  } catch (error) {
+    if (error instanceof TypeError) {
+      markPosOffline();
+      throw Object.assign(new Error('Không thể kết nối máy chủ RetailFlow.'), { offline: true, cause: error });
+    }
+    throw error;
+  }
+  if ([502, 503, 504].includes(res.status)) {
+    markPosOffline();
+    throw Object.assign(new Error('Máy chủ RetailFlow tạm thời chưa sẵn sàng.'), { offline: true, status: res.status });
+  }
 
   let payload = {};
   try {
@@ -484,8 +507,8 @@ const api = {
   adjustCustomerPoints: (id, data, idempotencyKey = genIdempotencyKey('lpt')) =>
     apiRequest('POST', `/api/customers/${encodeURIComponent(id)}/points/adjust`, data, { idempotencyKey }),
 
-  checkoutPos: (data, idempotencyKey = genIdempotencyKey('pos')) =>
-    apiRequest('POST', '/api/pos/checkout', data, { idempotencyKey }),
+  checkoutPos: (data, idempotencyKey = genIdempotencyKey('pos'), scope) =>
+    apiRequest('POST', '/api/pos/checkout', data, { idempotencyKey, scope }),
   listOrders: (params = {}) => apiRequest('GET', `/api/orders${buildQuery(params)}`),
   getOrder: (id) => apiRequest('GET', `/api/orders/${encodeURIComponent(id)}`),
 
@@ -528,10 +551,19 @@ const api = {
   getCurrentShift: () => apiRequest('GET', '/api/shifts/current'),
   listShifts: (params = {}) => apiRequest('GET', `/api/shifts${buildQuery(params)}`),
   openShift: (data) => apiRequest('POST', '/api/shifts/open', data),
+  branchContext: (scope) => apiRequest('GET', '/api/branch-context', null, { scope }),
+  createBranch: (data) => apiRequest('POST', '/api/branches', data),
+  createRegister: (branchId, data) => apiRequest('POST', `/api/branches/${encodeURIComponent(branchId)}/registers`, data),
+  assignStaffBranch: (id, data) => apiRequest('PATCH', `/api/staff/${encodeURIComponent(id)}/branch`, data),
+  listStockTransfers: (params = {}) => apiRequest('GET', `/api/stock-transfers${buildQuery(params)}`),
+  getStockTransfer: (id) => apiRequest('GET', `/api/stock-transfers/${encodeURIComponent(id)}`),
+  createStockTransfer: (data) => apiRequest('POST', '/api/stock-transfers', data),
+  dispatchStockTransfer: (id) => apiRequest('POST', `/api/stock-transfers/${encodeURIComponent(id)}/dispatch`, {}),
+  receiveStockTransfer: (id, data) => apiRequest('POST', `/api/stock-transfers/${encodeURIComponent(id)}/receive`, data),
   shiftCashMovement: (id, data) => apiRequest('POST', `/api/shifts/${encodeURIComponent(id)}/movements`, data),
   setSupervisorPin: (data) => apiRequest('PUT', '/api/auth/supervisor-pin', data),
   supervisorOverride: (data) => apiRequest('POST', '/api/auth/supervisor-override', data),
-  recordPosException: (data) => apiRequest('POST', '/api/pos/exceptions', data),
+  recordPosException: (data, scope) => apiRequest('POST', '/api/pos/exceptions', data, { scope }),
   listPosExceptions: (params = {}) => apiRequest('GET', `/api/pos/exceptions${buildQuery(params)}`),
   closeShift: (id, data) => apiRequest('POST', `/api/shifts/${encodeURIComponent(id)}/close`, data),
 
@@ -843,6 +875,13 @@ async function loadPosData(force = false) {
   if (apiState.loading.pos && !force) return;
   apiState.loading.pos = true;
   try {
+    if (posIsOffline()) {
+      if (!await restoreOfflineCatalog()) {
+        apiState.productsLoaded = true;
+        notify('Danh mục offline chưa có. Vui lòng kết nối máy chủ để tải danh mục.', true);
+      }
+      return;
+    }
     const jobs = [
       api.listProducts({ status: 'DangKinhDoanh' }).then((res) => {
         apiState.products = res.items || [];
@@ -878,8 +917,14 @@ async function loadPosData(force = false) {
       );
     }
     await Promise.all(jobs);
+    await cacheOfflinePos().catch(() => {});
+    const firstPending = offlineOrders.find((order) => order.result?.status !== 'SYNCED');
+    if (!offlineSyncPromise && firstPending && !firstPending.result) syncOfflineOrders().catch(() => {});
   } catch (err) {
-    notify(err.message, true);
+    if (!err.offline || !await restoreOfflineCatalog().catch(() => false)) {
+      if (err.offline) apiState.productsLoaded = true;
+      notify(err.message, true);
+    }
   } finally {
     apiState.loading.pos = false;
     if (page === 'pos' && $('#content')) render();

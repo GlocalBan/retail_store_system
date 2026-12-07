@@ -74,6 +74,7 @@ function staffView() {
       'Tạo, sửa, gán vai trò và khóa/mở khóa tài khoản nhân viên (Soft-Delete bảo toàn lịch sử chứng từ).',
       action('staff-refresh', 'Làm mới', 'clock', '') +
         action('staff-export-csv', 'Xuất CSV', 'download', '') +
+        (store.user?.isHq ? action('branch-admin', 'Chi nhánh và quầy', 'warehouse') : '') +
         action('staff-new', 'Thêm nhân viên', 'plus', 'primary'),
     ) +
     stats([

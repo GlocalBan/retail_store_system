@@ -1,4 +1,6 @@
 'use strict';
+const { vnSqlDate } = require('./dbAdapter.js');
+const { globalStatement } = require('./branchScope.js');
 
 class PurchaseRepository {
   constructor(db) {
@@ -6,7 +8,7 @@ class PurchaseRepository {
   }
 
   nextId() {
-    const rows = this.db.prepare(`SELECT id FROM purchases WHERE id LIKE 'PN%'`).all();
+    const rows = globalStatement(this.db, `SELECT id FROM purchases WHERE id LIKE 'PN%'`).all();
     let maxNum = 0;
     for (const r of rows) {
       const m = /^PN(\d+)$/.exec(r.id);
@@ -35,13 +37,13 @@ class PurchaseRepository {
     }
     if (fromDate && fromDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(p.created_at) <= 10 THEN substr(p.created_at, 1, 10) ELSE date(p.created_at, '+7 hours') END) >= ?",
+        `${vnSqlDate('p.created_at')} >= ?`,
       );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(p.created_at) <= 10 THEN substr(p.created_at, 1, 10) ELSE date(p.created_at, '+7 hours') END) <= ?",
+        `${vnSqlDate('p.created_at')} <= ?`,
       );
       params.push(toDate.trim());
     }
@@ -273,7 +275,7 @@ class StockAuditRepository {
   }
 
   nextId() {
-    const rows = this.db.prepare(`SELECT id FROM stock_audits WHERE id LIKE 'KK%'`).all();
+    const rows = globalStatement(this.db, `SELECT id FROM stock_audits WHERE id LIKE 'KK%'`).all();
     let maxNum = 0;
     for (const r of rows) {
       const m = /^KK(\d+)$/.exec(r.id);
@@ -304,13 +306,13 @@ class StockAuditRepository {
     }
     if (fromDate && fromDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(a.created_at) <= 10 THEN substr(a.created_at, 1, 10) ELSE date(a.created_at, '+7 hours') END) >= ?",
+        `${vnSqlDate('a.created_at')} >= ?`,
       );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(a.created_at) <= 10 THEN substr(a.created_at, 1, 10) ELSE date(a.created_at, '+7 hours') END) <= ?",
+        `${vnSqlDate('a.created_at')} <= ?`,
       );
       params.push(toDate.trim());
     }

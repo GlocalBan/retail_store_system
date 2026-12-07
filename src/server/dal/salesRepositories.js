@@ -1,4 +1,6 @@
 'use strict';
+const { vnSqlDate } = require('./dbAdapter.js');
+const { globalStatement, currentBranch } = require('./branchScope.js');
 
 class PromotionRepository {
   constructor(db) {
@@ -349,7 +351,7 @@ class OrderRepository {
   }
 
   nextId() {
-    const rows = this.db.prepare(`SELECT id FROM orders WHERE id LIKE 'HD%'`).all();
+    const rows = globalStatement(this.db, `SELECT id FROM orders WHERE id LIKE 'HD%'`).all();
     let maxNum = 0;
     for (const r of rows) {
       const m = /^HD(\d+)$/.exec(r.id);
@@ -395,13 +397,13 @@ class OrderRepository {
     }
     if (fromDate && fromDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(o.created_at) <= 10 THEN substr(o.created_at, 1, 10) ELSE date(o.created_at, '+7 hours') END) >= ?",
+        `${vnSqlDate('o.created_at')} >= ?`,
       );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(o.created_at) <= 10 THEN substr(o.created_at, 1, 10) ELSE date(o.created_at, '+7 hours') END) <= ?",
+        `${vnSqlDate('o.created_at')} <= ?`,
       );
       params.push(toDate.trim());
     }
@@ -515,25 +517,32 @@ class OrderRepository {
   findByIdempotencyKey(key) {
     const clean = String(key || '').trim();
     if (!clean) return null;
-    const row = this.db.prepare('SELECT id FROM orders WHERE idempotency_key = ? LIMIT 1').get(clean);
-    return row ? this.findById(row.id) : null;
+    const row = globalStatement(this.db, 'SELECT id, branch_id FROM orders WHERE idempotency_key = ?').get(clean);
+    if (!row) return null;
+    return row.branch_id !== currentBranch() ? { inaccessible: true } : this.findById(row.id);
   }
 
   findByPaymentRef(paymentRef) {
     const clean = String(paymentRef || '').trim();
     if (!clean) return null;
     return (
-      this.db
-        .prepare(
-          `SELECT o.id FROM orders o
+      globalStatement(this.db,
+          `SELECT o.id, o.branch_id FROM orders o
            WHERE o.status != 'DaHuy' AND (
              (o.payment_ref != '' AND lower(trim(o.payment_ref)) = lower(?)) OR EXISTS (
                SELECT 1 FROM order_payments p WHERE p.order_id = o.id AND p.payment_ref != '' AND lower(p.payment_ref) = lower(?)
              ))
            LIMIT 1`,
-        )
-        .get(clean, clean) || null
+        ).get(clean, clean) || null
     );
+  }
+
+  attachOfflineReceipt(orderId, receiptId) {
+    const existing = globalStatement(this.db, 'SELECT id FROM orders WHERE offline_receipt_id = ?').get(receiptId);
+    if (existing && existing.id !== orderId) return false;
+    this.db.prepare('UPDATE orders SET offline_receipt_id = ? WHERE id = ? AND (offline_receipt_id IS NULL OR offline_receipt_id = ?)')
+      .run(receiptId, orderId, receiptId);
+    return this.findById(orderId)?.offline_receipt_id === receiptId;
   }
 
   create(header, items, payments = []) {
@@ -690,7 +699,7 @@ class ReturnRepository {
   }
 
   nextId() {
-    const rows = this.db.prepare(`SELECT id FROM returns WHERE id LIKE 'TH%'`).all();
+    const rows = globalStatement(this.db, `SELECT id FROM returns WHERE id LIKE 'TH%'`).all();
     let maxNum = 0;
     for (const r of rows) {
       const m = /^TH(\d+)$/.exec(r.id);
@@ -719,13 +728,13 @@ class ReturnRepository {
     }
     if (fromDate && fromDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(r.created_at) <= 10 THEN substr(r.created_at, 1, 10) ELSE date(r.created_at, '+7 hours') END) >= ?",
+        `${vnSqlDate('r.created_at')} >= ?`,
       );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(r.created_at) <= 10 THEN substr(r.created_at, 1, 10) ELSE date(r.created_at, '+7 hours') END) <= ?",
+        `${vnSqlDate('r.created_at')} <= ?`,
       );
       params.push(toDate.trim());
     }

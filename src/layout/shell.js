@@ -82,6 +82,7 @@ function shell() {
         <div id="global-results" hidden></div>
       </div>
       <div class="topbar-right">
+        ${branchScopeControl()}
         <span class="badge green"><i class="dot"></i>${e(roleShort)}</span>
         ${ib('notifications', 'bell', 'Thông báo cửa hàng')}
         ${ib('open-profile', 'user', 'Hồ sơ cá nhân')}

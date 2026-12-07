@@ -15,11 +15,58 @@ document.addEventListener('submit', async (event) => {
   const submitBtn = form.querySelector('button[type="submit"]');
   try {
     switch (form.id) {
+      case 'branch-select-form':
+        await selectBranchScope(v.branchId, v.registerId);
+        break;
+      case 'branch-admin-form': {
+        setSubmitLoading(submitBtn, true);
+        try {
+          if (modalContext.mode === 'branch') await api.createBranch({ code: v.code, name: v.name, address: v.address });
+          else if (modalContext.mode === 'register') await api.createRegister(v.branchId, { code: v.code, name: v.name });
+          else await api.assignStaffBranch(v.userId, { branchId: v.branchId, isHq: form.elements.namedItem('isHq').checked });
+          activeBranchContext = (await api.branchContext()).item;
+          closeModal();
+          notify('Đã lưu cấu hình chi nhánh.');
+        } finally {
+          setSubmitLoading(submitBtn, false);
+        }
+        break;
+      }
+      case 'stock-transfer-create-form':
+      case 'stock-transfer-receive-form': {
+        setSubmitLoading(submitBtn, true);
+        try {
+          if (form.id === 'stock-transfer-create-form') {
+            const items = $$('[data-transfer-line]', form).map((line) => ({
+              productId: line.querySelector('[name="productId"]').value,
+              quantity: Number(line.querySelector('[name="quantity"]').value),
+            }));
+            await api.createStockTransfer({ destinationBranchId: v.destinationBranchId, note: v.note, items });
+            closeModal();
+          } else {
+            const id = modalContext.id;
+            const items = $$('[data-transfer-receive-line]', form).map((line) => ({
+              productId: line.dataset.transferReceiveLine,
+              quantity: Number(line.querySelector('[name="received"]').value),
+              surplusExpiryDate: line.querySelector('[name="surplusExpiryDate"]').value,
+            }));
+            await api.receiveStockTransfer(id, { varianceReason: v.varianceReason, items });
+            await stockTransferDetail(id);
+            loadProductsData(true);
+          }
+          loadStockTransfers();
+        } finally {
+          setSubmitLoading(submitBtn, false);
+        }
+        break;
+      }
       case 'login-form': {
         setSubmitLoading(submitBtn, true);
         try {
           const res = await api.login(v.username.trim(), v.password);
           setAuthToken(res.token);
+          clearBranchSelection();
+          activeBranchContext = res.branchContext;
           resetApiCaches();
           productsTab = 'products';
           inventoryTab = 'stock';
@@ -300,6 +347,7 @@ document.addEventListener('submit', async (event) => {
             redeemPoints: payload.redeemPoints,
             paymentMethod: payload.paymentMethod,
             paymentRef: payload.paymentRef,
+            cashReceived: payload.cashReceived,
             payments: payload.payments,
             items: payload.items,
           });
@@ -309,7 +357,19 @@ document.addEventListener('submit', async (event) => {
               key: genIdempotencyKey('pos'),
             };
           }
-          const res = await api.checkoutPos(payload, posCart.checkoutAttempt.key);
+          let res;
+          const attemptKey = posCart.checkoutAttempt.key;
+          try {
+            if (posIsOffline()) {
+              await queueOfflineCheckout(payload, attemptKey);
+              break;
+            }
+            res = await api.checkoutPos(payload, attemptKey);
+          } catch (error) {
+            if (!error.offline) throw error;
+            await queueOfflineCheckout(payload, attemptKey);
+            break;
+          }
           const createdOrder = res.item;
           resetPosCart();
           apiState.dashboardLoaded = false;

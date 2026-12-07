@@ -1,5 +1,11 @@
 function handleNavigationAction(a) {
   switch (a.action) {
+    case 'branch-select':
+      branchSelectionModal();
+      break;
+    case 'branch-admin':
+      branchAdminModal(a.mode);
+      break;
     case 'navigate':
       navigate(a.page);
       $('#global-results')?.remove();

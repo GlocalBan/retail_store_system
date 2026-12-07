@@ -1,5 +1,8 @@
 'use strict';
 const { createRepositories } = require('../dal/repositories.js');
+const { branchDatabase, withBranchScope } = require('../dal/branchScope.js');
+const { BranchService } = require('../bll/branchService.js');
+const { StockTransferService } = require('../bll/stockTransferService.js');
 const { AuthService } = require('../bll/authService.js');
 const { PosControlService } = require('../bll/posControlService.js');
 const { StaffService } = require('../bll/staffService.js');
@@ -21,8 +24,11 @@ const {
 
 const MAX_RESTORE_BODY_BYTES = 10 * 1024 * 1024; // 10 MB
 
-function createApiRouter(db, options = {}) {
+function createApiRouter(storage, options = {}) {
+  const db = branchDatabase(storage);
   const repos = createRepositories(db);
+  const branchService = new BranchService(db, repos);
+  const transferService = new StockTransferService(db, repos);
   const authService = new AuthService(db, repos);
   const posControlService = new PosControlService(db, repos);
   const staffService = new StaffService(db, repos);
@@ -34,7 +40,7 @@ function createApiRouter(db, options = {}) {
   const { authenticate, authorize } = createAuthGuards(repos);
   const loginRateLimiter = createLoginRateLimiter(options.rateLimit);
 
-  return async function handleApiRequest(req, res, urlObj) {
+  async function dispatch(req, res, urlObj, scope) {
     const pathname = urlObj.pathname;
     const method = req.method.toUpperCase();
 
@@ -82,6 +88,7 @@ function createApiRouter(db, options = {}) {
         }
         try {
           const result = await authService.login(body.username, body.password);
+          result.branchContext = branchService.context(repos.users.findById(result.user.id));
           loginRateLimiter.reset(clientIp, body.username);
           return sendJson(res, 200, result);
         } catch (loginErr) {
@@ -97,8 +104,31 @@ function createApiRouter(db, options = {}) {
         const user = authService.getProfile(auth.user.id);
         return sendJson(res, 200, {
           user,
+          branchContext: scope,
           storeConfig: systemService.getPublicStoreConfig(),
         });
+      }
+
+      if (method === 'GET' && pathname === '/api/branch-context') {
+        authenticate(req);
+        return sendJson(res, 200, { item: scope });
+      }
+
+      if (method === 'POST' && pathname === '/api/branches') {
+        const auth = authorize(req, 'STAFF_MANAGE');
+        return sendJson(res, 201, { item: branchService.createBranch(auth.user, await readJsonBody(req)) });
+      }
+
+      const registerPath = /^\/api\/branches\/([^/]+)\/registers$/.exec(pathname);
+      if (method === 'POST' && registerPath) {
+        const auth = authorize(req, 'STAFF_MANAGE');
+        return sendJson(res, 201, { item: branchService.createRegister(auth.user, registerPath[1], await readJsonBody(req)) });
+      }
+
+      const staffBranchPath = /^\/api\/staff\/([^/]+)\/branch$/.exec(pathname);
+      if (method === 'PATCH' && staffBranchPath) {
+        const auth = authorize(req, 'STAFF_MANAGE');
+        return sendJson(res, 200, { item: branchService.assignStaff(auth.user, staffBranchPath[1], await readJsonBody(req)) });
       }
 
       if (method === 'PATCH' && pathname === '/api/auth/me') {
@@ -262,13 +292,13 @@ function createApiRouter(db, options = {}) {
 
       if (method === 'GET' && pathname === '/api/system/backup') {
         const auth = authorize(req, 'BACKUP_MANAGE');
-        return sendJson(res, 200, systemService.exportBackupSnapshot(auth.user));
+        return sendJson(res, 200, withBranchScope(null, () => systemService.exportBackupSnapshot(auth.user)));
       }
 
       if (method === 'POST' && pathname === '/api/system/restore') {
         const auth = authorize(req, 'BACKUP_MANAGE');
         const body = await readJsonBody(req, MAX_RESTORE_BODY_BYTES);
-        const result = systemService.restoreBackupSnapshot(auth.user, body);
+        const result = withBranchScope(null, () => systemService.restoreBackupSnapshot(auth.user, body));
         return sendJson(res, 200, result);
       }
 
@@ -517,6 +547,22 @@ function createApiRouter(db, options = {}) {
       }
 
       // ─── M2: IMMUTABLE STOCK MOVEMENTS (Thẻ kho — LichSuTonKho) ───────────
+      if (pathname === '/api/stock-transfers') {
+        const auth = authorize(req, 'INVENTORY_VIEW');
+        if (method === 'GET') return sendJson(res, 200, transferService.list(auth.user, urlObj.searchParams.get('status') || ''));
+        if (method === 'POST') return sendJson(res, 201, { item: transferService.create(auth.user, await readJsonBody(req)) });
+      }
+      const transferPath = /^\/api\/stock-transfers\/([^/]+)(?:\/(dispatch|receive))?$/.exec(pathname);
+      if (transferPath) {
+        const auth = authorize(req, 'INVENTORY_VIEW');
+        const [, id, action] = transferPath;
+        if (method === 'GET' && !action) return sendJson(res, 200, { item: transferService.get(auth.user, id) });
+        if (method === 'POST' && action === 'dispatch') return sendJson(res, 200, { item: transferService.dispatch(auth.user, id) });
+        if (method === 'POST' && action === 'receive') {
+          return sendJson(res, 200, { item: transferService.receive(auth.user, id, await readJsonBody(req)) });
+        }
+      }
+
       if (pathname === '/api/stock-movements' || pathname.startsWith('/api/stock-movements/')) {
         if (method === 'GET' && pathname === '/api/stock-movements') {
           const auth = authorize(req, 'INVENTORY_VIEW');
@@ -1411,6 +1457,19 @@ function createApiRouter(db, options = {}) {
       throw new NotFoundException(`Đường dẫn API không tồn tại: ${method} ${pathname}`);
     } catch (err) {
       return sendError(res, err);
+    }
+  }
+
+  return async function handleApiRequest(req, res, urlObj) {
+    try {
+      if (!req.headers.authorization || ['/api/auth/login', '/api/health', '/api/store-config'].includes(urlObj.pathname)) {
+        return await dispatch(req, res, urlObj, null);
+      }
+      const auth = authenticate(req, { allowMustChangePassword: true });
+      const scope = branchService.context(auth.user, req.headers['x-branch-id'], req.headers['x-register-id']);
+      return await withBranchScope(scope, () => dispatch(req, res, urlObj, scope));
+    } catch (error) {
+      return sendError(res, error);
     }
   };
 }

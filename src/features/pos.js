@@ -266,6 +266,7 @@ function posView() {
       action('held-orders', `Đơn tạm <span class="badge">${posHeldOrders.length}/5</span>`, 'clock'),
     ) +
     shiftBar +
+    offlinePosControls() +
     `<div class="pos-layout">
       <section class="panel">
         <div class="panel-head">
@@ -680,6 +681,7 @@ function schedulePosDiscountRevalidation() {
   const hasActivePromo = posCart.discountMode === 'PROMO' && posCart.appliedPromotion?.code;
   const hasActiveVoucher = posCart.discountMode === 'VOUCHER' && posCart.appliedVoucher?.code;
   if (!hasActivePromo && !hasActiveVoucher) return;
+  if (posIsOffline()) return;
   __posRevalTimer = setTimeout(async () => {
     const t = computePosCartPricing();
     if (posCart.discountMode === 'PROMO' && posCart.appliedPromotion?.code) {
@@ -754,6 +756,16 @@ async function applyPosPromoCode(code) {
     throw new Error('Vui lòng thêm sản phẩm vào giỏ trước khi áp dụng khuyến mãi.');
   }
   try {
+    if (posIsOffline()) {
+      const promo = findOfflineDiscount(apiState.activePromotions, cleanCode);
+      if (promo.scope === 'NEAR_EXPIRY') throw new Error('Khuyến mãi theo hạn lô cần kiểm tra trực tuyến.');
+      posCart.promotionCode = promo.code;
+      posCart.appliedPromotion = promo;
+      posCart.promoPreview = null;
+      posCart.promoError = '';
+      render();
+      return;
+    }
     const cartItems = (posCart.items || []).map((i) => ({
       productId: i.productId,
       qty: Number(i.qty),
@@ -801,6 +813,14 @@ async function applyPosVoucherCode(code) {
     throw new Error('Vui lòng thêm sản phẩm vào giỏ trước khi áp dụng mã Voucher.');
   }
   try {
+    if (posIsOffline()) {
+      const voucher = findOfflineDiscount(apiState.activeVouchers, cleanCode);
+      posCart.voucherCode = voucher.code;
+      posCart.appliedVoucher = voucher;
+      posCart.voucherError = '';
+      render();
+      return;
+    }
     const res = await api.validateVoucher(cleanCode, t.subtotal, posCart.customerId || null);
     posCart.voucherCode = res.voucher.code;
     posCart.appliedVoucher = res.voucher;
@@ -1019,10 +1039,14 @@ function resetPosCart() {
   };
   customerSearchState.query = '';
   customerSearchState.customerId = '';
+  customerSearchState.searching = false;
 }
 
 function getHeldOrdersStorageKey(uid = store?.user?.id) {
-  return uid ? `rf_pos_held_orders_${uid}` : '';
+  if (!uid) return '';
+  const scope = activeBranchContext;
+  return `rf_pos_held_orders_${uid}${scope && (scope.branchId !== 'CN01' || scope.registerId !== 'POS-01')
+    ? `:${scope.branchId}:${scope.registerId}` : ''}`;
 }
 
 function clearHeldOrdersStorage(token = '') {
@@ -1036,8 +1060,12 @@ function clearHeldOrdersStorage(token = '') {
       const payload = atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'));
       uid = JSON.parse(new TextDecoder().decode(Uint8Array.from(payload, (char) => char.charCodeAt(0)))).sub;
     }
-    const key = getHeldOrdersStorageKey(uid);
-    if (key) sessionStorage.removeItem(key);
+    if (uid) {
+      const key = `rf_pos_held_orders_${uid}`;
+      for (const name of Object.keys(sessionStorage)) {
+        if (name === key || name.startsWith(key + ':')) sessionStorage.removeItem(name);
+      }
+    }
   } catch {
     // ignore storage errors
   }

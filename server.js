@@ -30,7 +30,7 @@ const SECURITY_HEADERS = {
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
 };
 
-const ALLOWED_ROOT_FILES = new Set(['index.html', 'app.js', 'styles.css', 'favicon.ico']);
+const ALLOWED_ROOT_FILES = new Set(['index.html', 'app.js', 'sw.js', 'styles.css', 'favicon.ico']);
 const ALLOWED_STATIC_DIRS = ['assets', 'public', 'src'];
 
 function isAllowedStaticRelativePath(relativeTarget) {

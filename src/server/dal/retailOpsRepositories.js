@@ -1,4 +1,7 @@
 'use strict';
+const { vnSqlDate } = require('./dbAdapter.js');
+const { globalStatement, currentRegister } = require('./branchScope.js');
+const { saveInventoryField } = require('./branchInventory.js');
 const crypto = require('node:crypto');
 
 function genId(prefix) {
@@ -177,10 +180,7 @@ class BatchRepository {
 
   syncProductSalableStock(productId, refDate = todayYmd()) {
     const salable = this.sumSalableQty(productId, refDate);
-    const nowIso = new Date().toISOString();
-    this.db
-      .prepare('UPDATE products SET stock_qty = ?, updated_at = ? WHERE id = ?')
-      .run(salable, nowIso, productId);
+    saveInventoryField(this.db, productId, 'stock_qty', salable);
     return salable;
   }
 
@@ -323,7 +323,7 @@ class WriteOffRepository {
   }
 
   nextId() {
-    const rows = this.db.prepare(`SELECT id FROM batch_writeoffs WHERE id LIKE 'HH%'`).all();
+    const rows = globalStatement(this.db, `SELECT id FROM batch_writeoffs WHERE id LIKE 'HH%'`).all();
     let maxNum = 0;
     for (const r of rows) {
       const m = /^HH(\d+)$/.exec(r.id);
@@ -346,13 +346,13 @@ class WriteOffRepository {
     }
     if (fromDate && fromDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(w.created_at) <= 10 THEN substr(w.created_at, 1, 10) ELSE date(w.created_at, '+7 hours') END) >= ?",
+        `${vnSqlDate('w.created_at')} >= ?`,
       );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(w.created_at) <= 10 THEN substr(w.created_at, 1, 10) ELSE date(w.created_at, '+7 hours') END) <= ?",
+        `${vnSqlDate('w.created_at')} <= ?`,
       );
       params.push(toDate.trim());
     }
@@ -441,8 +441,7 @@ class WriteOffRepository {
     const cleanCat = String(categoryCode || '').trim();
     const clauses = ["w.status = 'DaDuyet'"];
     const params = [];
-    const dateExpr =
-      "CASE WHEN length(COALESCE(w.approved_at, w.created_at)) <= 10 THEN substr(COALESCE(w.approved_at, w.created_at), 1, 10) ELSE date(COALESCE(w.approved_at, w.created_at), '+7 hours') END";
+    const dateExpr = vnSqlDate('COALESCE(w.approved_at, w.created_at)');
     if (fromDate) {
       clauses.push(`${dateExpr} >= ?`);
       params.push(fromDate);
@@ -637,7 +636,7 @@ class CashierShiftRepository {
   }
 
   nextId() {
-    const rows = this.db.prepare(`SELECT id FROM cashier_shifts WHERE id LIKE 'CA%'`).all();
+    const rows = globalStatement(this.db, `SELECT id FROM cashier_shifts WHERE id LIKE 'CA%'`).all();
     let maxNum = 0;
     for (const r of rows) {
       const m = /^CA(\d+)$/.exec(r.id);
@@ -653,11 +652,16 @@ class CashierShiftRepository {
           `SELECT cs.*, u.full_name AS cashier_name, u.username AS cashier_username
            FROM cashier_shifts cs
            JOIN users u ON u.id = cs.cashier_id
-           WHERE cs.cashier_id = ? AND cs.status = 'DangMo'
+           WHERE cs.cashier_id = ? AND cs.status = 'DangMo' AND cs.register_id = ?
            ORDER BY cs.opened_at DESC LIMIT 1`,
         )
-        .get(cashierId) || null
+        .get(cashierId, currentRegister()) || null
     );
+  }
+
+  findOpenAnywhere(cashierId) {
+    return globalStatement(this.db, "SELECT id, branch_id, register_id FROM cashier_shifts WHERE cashier_id = ? AND status = 'DangMo' LIMIT 1")
+      .get(cashierId) || null;
   }
 
   findById(id) {
@@ -822,7 +826,7 @@ class SupplierOpsRepository {
   }
 
   nextGrnId() {
-    const rows = this.db.prepare(`SELECT id FROM purchase_receipts WHERE id LIKE 'GRN%'`).all();
+    const rows = globalStatement(this.db, `SELECT id FROM purchase_receipts WHERE id LIKE 'GRN%'`).all();
     let maxNum = 0;
     for (const r of rows) {
       const m = /^GRN(\d+)$/.exec(r.id);
@@ -938,7 +942,7 @@ class SupplierOpsRepository {
   }
 
   nextPayableId() {
-    const rows = this.db.prepare(`SELECT id FROM supplier_payables WHERE id LIKE 'CNCC%'`).all();
+    const rows = globalStatement(this.db, `SELECT id FROM supplier_payables WHERE id LIKE 'CNCC%'`).all();
     let maxNum = 0;
     for (const r of rows) {
       const m = /^CNCC(\d+)$/.exec(r.id);
@@ -1156,7 +1160,7 @@ class SupplierOpsRepository {
   }
 
   nextSupplierReturnId() {
-    const rows = this.db.prepare(`SELECT id FROM supplier_returns WHERE id LIKE 'TNCC%'`).all();
+    const rows = globalStatement(this.db, `SELECT id FROM supplier_returns WHERE id LIKE 'TNCC%'`).all();
     let maxNum = 0;
     for (const r of rows) {
       const m = /^TNCC(\d+)$/.exec(r.id);

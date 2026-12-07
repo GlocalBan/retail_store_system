@@ -1,5 +1,7 @@
 'use strict';
-const { backfillOrderPayments, backfillProductTaxRates, backfillProductUnits, withTransaction } = require('../dal/database.js');
+const { backfillOrderPayments, backfillProductTaxRates, backfillProductUnits, normalizeBranchCatalog, withTransaction } = require('../dal/database.js');
+const { BRANCH_TABLES, REGISTER_TABLES, withBranchScope } = require('../dal/branchScope.js');
+const { withBulkRestore, tableColumns: getTableColumns } = require('../dal/dbAdapter.js');
 const { NghiepVuException, NotFoundException, assertRule } = require('./errors.js');
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -21,12 +23,17 @@ const BACKUP_TABLES = [
   { key: 'categories', table: 'categories', orderBy: 'code' },
   { key: 'units', table: 'units', orderBy: 'code' },
   { key: 'branches', table: 'branches', orderBy: 'id' },
+  { key: 'registers', table: 'registers', orderBy: 'id' },
   { key: 'suppliers', table: 'suppliers', orderBy: 'id' },
   { key: 'branchSuppliers', table: 'branch_suppliers', orderBy: 'branch_id, supplier_id' },
   { key: 'customers', table: 'customers', orderBy: 'id' },
   { key: 'products', table: 'products', orderBy: 'id' },
+  { key: 'branchInventory', table: 'branch_inventory', orderBy: 'branch_id, product_id' },
   { key: 'productUnits', table: 'product_units', orderBy: 'id' },
   { key: 'productBatches', table: 'product_batches', orderBy: 'id' },
+  { key: 'stockTransfers', table: 'stock_transfers', orderBy: 'id' },
+  { key: 'stockTransferItems', table: 'stock_transfer_items', orderBy: 'id' },
+  { key: 'stockTransferBatches', table: 'stock_transfer_batches', orderBy: 'id' },
   { key: 'batchWriteoffs', table: 'batch_writeoffs', orderBy: 'id' },
   { key: 'batchWriteoffItems', table: 'batch_writeoff_items', orderBy: 'id' },
   { key: 'promotions', table: 'promotions', orderBy: 'id' },
@@ -268,7 +275,7 @@ class SystemService {
     }
     const userStubs = this.db
       .prepare(
-        `SELECT id, username, full_name, email, phone, role_code, supplier_id, created_at, updated_at
+        `SELECT id, username, full_name, email, phone, role_code, supplier_id, branch_id, created_at, updated_at
          FROM users
          ORDER BY id ASC`,
       )
@@ -340,7 +347,7 @@ class SystemService {
     // Build column allowlist from live SQLite schema and validate all rows upfront
     const tableColumns = new Map();
     for (const def of BACKUP_TABLES) {
-      const cols = this.db.prepare(`PRAGMA table_info("${def.table}")`).all().map((c) => c.name);
+      const cols = getTableColumns(this.db, def.table);
       tableColumns.set(def.key, new Set(cols));
       const rows = data[def.key];
       if (!rows) continue;
@@ -369,11 +376,7 @@ class SystemService {
     const restoredCounts = {};
     let totalRows = 0;
 
-    // SQLite requires foreign_keys PRAGMA to be toggled outside a transaction;
-    // PRAGMA foreign_key_check inside the transaction enforces 100% integrity before COMMIT.
-    this.db.exec('PRAGMA foreign_keys = OFF');
-    try {
-      withTransaction(this.db, () => {
+    withBulkRestore(this.db, (checkForeignKeys) => {
         this.db.exec('DROP TRIGGER IF EXISTS trg_stock_movements_no_update');
         this.db.exec('DROP TRIGGER IF EXISTS trg_stock_movements_no_delete');
         this.db.exec('DROP TRIGGER IF EXISTS trg_customer_point_transactions_no_update');
@@ -424,6 +427,7 @@ class SystemService {
         if (!Array.isArray(snapshot.data.orderPayments)) backfillOrderPayments(this.db);
         if (!Array.isArray(snapshot.data.productUnits)) backfillProductUnits(this.db);
         this.db.exec('DELETE FROM supervisor_overrides');
+        normalizeBranchCatalog(this.db);
         this.db.exec(RECREATE_STOCK_MOVEMENT_TRIGGERS_SQL);
 
         // F-01B: Restore missing historical user stubs as LOCKED accounts so operational FKs never break on fresh DBs
@@ -441,12 +445,13 @@ class SystemService {
               .map((s) => s.id),
           );
           const findByIdStmt = this.db.prepare('SELECT id FROM users WHERE id = ?');
+          const findBranchStmt = this.db.prepare('SELECT id FROM branches WHERE id = ?');
           const findByUsernameStmt = this.db.prepare('SELECT id FROM users WHERE lower(username) = lower(?)');
           const insertStubStmt = this.db.prepare(
             `INSERT INTO users (
                id, username, password_hash, full_name, email, phone,
-               role_code, supplier_id, status, must_change_password, token_version, created_at, updated_at
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'LOCKED', 1, 1, ?, ?)`,
+               role_code, supplier_id, status, must_change_password, token_version, branch_id, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'LOCKED', 1, 1, ?, ?, ?)`,
           );
           // Historical accounts have no password until an administrator issues a reset.
           const lockedStubHash = 'disabled';
@@ -471,6 +476,7 @@ class SystemService {
               String(stub.phone || '').slice(0, 30),
               roleCode,
               supId,
+              findBranchStmt.get(String(stub.branch_id || ''))?.id || 'CN01',
               String(stub.created_at || nowStubIso),
               String(stub.updated_at || nowStubIso),
             );
@@ -478,7 +484,7 @@ class SystemService {
         }
 
         // Verify 100% foreign-key referential integrity before committing
-        const fkViolations = this.db.prepare('PRAGMA foreign_key_check').all();
+        const fkViolations = checkForeignKeys();
         if (fkViolations.length > 0) {
           throw new NghiepVuException(
             `Bản sao lưu vi phạm ${fkViolations.length} ràng buộc toàn vẹn khóa ngoại (ví dụ bảng "${fkViolations[0].table}"). Đã hủy phục hồi và giữ nguyên dữ liệu cũ.`,
@@ -489,6 +495,24 @@ class SystemService {
         }
 
         // Verify financial & stock invariants before committing (prevent tampered backups)
+        for (const table of [...BRANCH_TABLES, 'users']) {
+          const invalidBranch = this.db.prepare(`SELECT 1 FROM ${table} record LEFT JOIN branches branch
+            ON branch.id = record.branch_id WHERE branch.id IS NULL LIMIT 1`).get();
+          assertRule(!invalidBranch, `Chi nhánh của bản ghi ${table} không tồn tại.`, 400, 'INVALID_BACKUP_INVARIANT');
+        }
+        for (const table of REGISTER_TABLES) {
+          const invalidRegister = this.db.prepare(`SELECT 1 FROM ${table} record LEFT JOIN registers register
+            ON register.id = record.register_id AND register.branch_id = record.branch_id
+            WHERE register.id IS NULL LIMIT 1`).get();
+          assertRule(!invalidRegister, `Quầy của bản ghi ${table} không thuộc chi nhánh.`, 400, 'INVALID_BACKUP_INVARIANT');
+        }
+        const invalidTransfer = this.db.prepare(`SELECT t.id FROM stock_transfers t JOIN stock_transfer_items i ON i.transfer_id = t.id
+          WHERE (t.status != 'Draft' AND i.quantity != COALESCE((SELECT SUM(a.quantity) FROM stock_transfer_batches a
+            WHERE a.transfer_item_id = i.id), 0)) OR (t.status = 'Received' AND i.variance_quantity IS NOT 0)
+          OR (t.status IN ('Received', 'ReceivedWithDiscrepancy') AND (t.received_by IS NULL OR i.received_quantity IS NULL))
+          OR EXISTS (SELECT 1 FROM stock_transfer_batches a JOIN product_batches b ON b.id = a.source_batch_id
+            WHERE a.transfer_item_id = i.id AND (b.branch_id != t.source_branch_id OR b.product_id != i.product_id)) LIMIT 1`).get();
+        assertRule(!invalidTransfer, `Phiếu điều chuyển ${invalidTransfer?.id} có dữ liệu không khớp.`, 400, 'INVALID_BACKUP_INVARIANT');
         const paymentDrift = this.db.prepare(`SELECT o.id FROM orders o
           LEFT JOIN order_payments p ON p.order_id = o.id WHERE o.status != 'DaHuy'
           GROUP BY o.id HAVING COUNT(p.id) = 0 OR SUM(p.amount) != o.total_amount LIMIT 1`).get();
@@ -530,16 +554,16 @@ class SystemService {
                 `SELECT p.id, p.sku, p.stock_qty,
                         COALESCE((
                           SELECT SUM(b.qty_remaining) FROM product_batches b
-                          WHERE b.product_id = p.id
+                          WHERE b.product_id = p.id AND b.branch_id = 'CN01'
                             AND b.qty_remaining > 0
                             AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
                             AND (b.expiry_date = '' OR b.expiry_date > ?)
                         ), 0) AS salable_sum
                  FROM products p
-                 WHERE EXISTS (SELECT 1 FROM product_batches b2 WHERE b2.product_id = p.id)
+                 WHERE EXISTS (SELECT 1 FROM product_batches b2 WHERE b2.product_id = p.id AND b2.branch_id = 'CN01')
                    AND p.stock_qty != COALESCE((
                      SELECT SUM(b.qty_remaining) FROM product_batches b
-                     WHERE b.product_id = p.id
+                     WHERE b.product_id = p.id AND b.branch_id = 'CN01'
                        AND b.qty_remaining > 0
                        AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
                        AND (b.expiry_date = '' OR b.expiry_date > ?)
@@ -552,15 +576,15 @@ class SystemService {
                 `SELECT p.id, p.sku, p.stock_qty,
                         COALESCE((
                           SELECT SUM(b.qty_remaining) FROM product_batches b
-                          WHERE b.product_id = p.id
+                          WHERE b.product_id = p.id AND b.branch_id = 'CN01'
                             AND b.qty_remaining > 0
                             AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
                         ), 0) AS salable_sum
                  FROM products p
-                 WHERE EXISTS (SELECT 1 FROM product_batches b2 WHERE b2.product_id = p.id)
+                 WHERE EXISTS (SELECT 1 FROM product_batches b2 WHERE b2.product_id = p.id AND b2.branch_id = 'CN01')
                    AND p.stock_qty != COALESCE((
                      SELECT SUM(b.qty_remaining) FROM product_batches b
-                     WHERE b.product_id = p.id
+                     WHERE b.product_id = p.id AND b.branch_id = 'CN01'
                        AND b.qty_remaining > 0
                        AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
                    ), 0)
@@ -575,7 +599,17 @@ class SystemService {
           );
         }
         if (this.repos.batches && typeof this.repos.batches.sweepExpiredBatches === 'function') {
-          this.repos.batches.sweepExpiredBatches(todayVn);
+          const branchDrift = this.db.prepare(`WITH batched AS (SELECT branch_id, product_id, SUM(qty_remaining) AS qty
+            FROM product_batches WHERE branch_id != 'CN01' AND status NOT IN ('HetHan', 'DaHuy', 'DaHet')
+              AND (? = '' OR expiry_date = '' OR expiry_date > ?) GROUP BY branch_id, product_id)
+            SELECT 1 FROM batched b LEFT JOIN branch_inventory i ON i.branch_id = b.branch_id AND i.product_id = b.product_id
+              WHERE b.qty != COALESCE(i.stock_qty, 0)
+            UNION ALL SELECT 1 FROM branch_inventory i LEFT JOIN batched b ON i.branch_id = b.branch_id AND i.product_id = b.product_id
+              WHERE i.branch_id != 'CN01' AND i.stock_qty != COALESCE(b.qty, 0) LIMIT 1`).get(snapshotDateVn, snapshotDateVn);
+          assertRule(!branchDrift, 'Tồn khả dụng theo chi nhánh không khớp với các lô hàng.', 400, 'INVALID_BACKUP_INVARIANT');
+          for (const branch of this.db.prepare('SELECT id FROM branches').all()) {
+            withBranchScope({ branchId: branch.id }, () => this.repos.batches.sweepExpiredBatches(todayVn));
+          }
         }
         const negCustomers = this.db
           .prepare('SELECT id, name, loyalty_points FROM customers WHERE loyalty_points < 0 LIMIT 1')
@@ -616,10 +650,7 @@ class SystemService {
             counts: restoredCounts,
           },
         });
-      });
-    } finally {
-      this.db.exec('PRAGMA foreign_keys = ON');
-    }
+    });
 
     return {
       restoredAt: new Date().toISOString(),

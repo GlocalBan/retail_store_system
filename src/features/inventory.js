@@ -43,13 +43,14 @@ function inventoryView() {
       `Hàng cận date & Hủy hàng${nearSummary.expiredCount || nearSummary.nearExpiryCount ? ` (${(nearSummary.expiredCount || 0) + (nearSummary.nearExpiryCount || 0)})` : ''}`,
     ],
     ['movements', 'Thẻ kho (LichSuTonKho)'],
+    ['transfers', 'Điều chuyển kho'],
     [
       'audits',
       `Phiếu kiểm kê${auditSummary.pendingCount || auditSummary.countingCount || auditSummary.recountCount ? ` (${(auditSummary.pendingCount || 0) + (auditSummary.countingCount || 0) + (auditSummary.recountCount || 0)})` : ''}`,
     ],
   ];
 
-  let content = '';
+  let content = inventoryTab === 'transfers' ? stockTransfersView() : '';
   if (inventoryTab === 'stock') {
     const list = apiState.products.filter(
       (p) =>

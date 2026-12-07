@@ -1,7 +1,7 @@
 /* M4: Tra cứu nhanh khách hàng theo SĐT tại POS (kết nối apiState.customers từ SQLite). */
 'use strict';
 
-const customerSearchState = { query: '', customerId: null, activeIndex: -1 };
+const customerSearchState = { query: '', customerId: null, activeIndex: -1, searching: false };
 const phoneDigits = (value) => String(value || '').replace(/\D/g, '');
 
 function customerLookupHTML() {
@@ -12,7 +12,9 @@ function customerLookupHTML() {
     customerSearchState.customerId = customerId;
     customerSearchState.query = customer?.phone || '';
     customerSearchState.activeIndex = -1;
+    customerSearchState.searching = false;
   }
+  const matches = customerSearchState.searching ? matchingPhoneCustomers(customerSearchState.query) : [];
   return `<div class="customer-lookup">
     <label class="field" for="customer-phone-search"><span>Khách hàng (tìm theo SĐT)</span></label>
     <div class="cart-customer">
@@ -21,8 +23,8 @@ function customerLookupHTML() {
         <input id="customer-phone-search" type="tel" inputmode="tel"
           value="${e(customerSearchState.query)}" placeholder="Nhập SĐT khách hàng…"
           autocomplete="off" role="combobox" aria-autocomplete="list"
-          aria-expanded="false" aria-controls="customer-phone-results" aria-describedby="customer-phone-status">
-        <div id="customer-phone-results" class="customer-phone-results" role="listbox" aria-label="Khách hàng trùng số điện thoại" hidden></div>
+          aria-expanded="${Boolean(matches.length)}" aria-controls="customer-phone-results" aria-describedby="customer-phone-status">
+        <div id="customer-phone-results" class="customer-phone-results" role="listbox" aria-label="Khách hàng trùng số điện thoại" ${matches.length ? '' : 'hidden'}>${customerSuggestionsRows(matches)}</div>
       </div>
       ${ib('customer-new', 'plus', 'Thêm khách hàng mới')}
     </div>
@@ -45,7 +47,8 @@ function matchingPhoneCustomers(query) {
   return (apiState.customers || []).filter((c) => c.active && phoneDigits(c.phone).startsWith(digits));
 }
 
-function hideCustomerSuggestions() {
+function hideCustomerSuggestions(keepSearch = false) {
+  if (!keepSearch) customerSearchState.searching = false;
   const list = $('#customer-phone-results'),
     input = $('#customer-phone-search');
   if (list) {
@@ -59,24 +62,8 @@ function hideCustomerSuggestions() {
   customerSearchState.activeIndex = -1;
 }
 
-function renderCustomerSuggestions() {
-  const list = $('#customer-phone-results'),
-    input = $('#customer-phone-search');
-  if (!list || !input) return;
-  const matches = matchingPhoneCustomers(input.value);
-  if (!matches.length) {
-    hideCustomerSuggestions();
-    if (!posCart.customerId) {
-      $('#customer-phone-status').innerHTML = input.value.trim()
-        ? '<span class="muted">Không có khách trùng SĐT · Nhấn + để thêm mới</span>'
-        : '<span class="muted">Khách lẻ · Chưa gắn hồ sơ thành viên</span>';
-    }
-    return;
-  }
-  customerSearchState.activeIndex = -1;
-  input.removeAttribute('aria-activedescendant');
-  list.innerHTML =
-    matches
+function customerSuggestionsRows(matches) {
+  return matches
       .slice(0, 8)
       .map(
         (c, index) => `<button type="button"
@@ -89,6 +76,26 @@ function renderCustomerSuggestions() {
     (matches.length > 8
       ? `<p class="sub">Còn ${matches.length - 8} khách trùng số · Nhập tiếp để thu hẹp</p>`
       : '');
+}
+
+function renderCustomerSuggestions() {
+  const list = $('#customer-phone-results'),
+    input = $('#customer-phone-search');
+  if (!list || !input) return;
+  customerSearchState.searching = true;
+  const matches = matchingPhoneCustomers(input.value);
+  if (!matches.length) {
+    hideCustomerSuggestions(true);
+    if (!posCart.customerId) {
+      $('#customer-phone-status').innerHTML = input.value.trim()
+        ? '<span class="muted">Không có khách trùng SĐT · Nhấn + để thêm mới</span>'
+        : '<span class="muted">Khách lẻ · Chưa gắn hồ sơ thành viên</span>';
+    }
+    return;
+  }
+  customerSearchState.activeIndex = -1;
+  input.removeAttribute('aria-activedescendant');
+  list.innerHTML = customerSuggestionsRows(matches);
   list.hidden = false;
   input.setAttribute('aria-expanded', 'true');
   if (!posCart.customerId) {

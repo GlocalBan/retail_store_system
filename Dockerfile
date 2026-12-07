@@ -7,7 +7,7 @@ ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     DB_PATH=/app/data/retailflow.db
 
-COPY --chown=node:node package.json server.js index.html app.js styles.css ./
+COPY --chown=node:node package.json server.js index.html app.js sw.js styles.css ./
 COPY --chown=node:node assets ./assets
 COPY --chown=node:node public ./public
 COPY --chown=node:node src ./src

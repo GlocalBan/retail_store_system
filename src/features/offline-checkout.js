@@ -1,0 +1,225 @@
+'use strict';
+
+const offlinePosStore = globalThis.indexedDB ? RetailOfflinePos.createStore(indexedDB) : null;
+let posConnectionLost = false;
+let offlineOrders = [];
+let offlineSyncPromise = null;
+
+function posIsOffline() {
+  return posConnectionLost || navigator.onLine === false;
+}
+
+function posSessionIdentity() {
+  try {
+    const payload = getAuthToken().split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    const decoded = JSON.parse(atob(payload));
+    return decoded.sub && Date.now() < Number(decoded.exp) * 1000 ? decoded.sub : '';
+  } catch {
+    return '';
+  }
+}
+
+function markPosOffline() {
+  if (posConnectionLost) return;
+  posConnectionLost = true;
+  if (page === 'pos' && $('#content')) render();
+}
+
+async function cacheOfflinePos() {
+  if (!offlinePosStore || !activeBranchContext || !store.hasPermission('POS_SELL') || !posSessionIdentity()) return;
+  const { user, data } = store;
+  const scope = activeBranchContext;
+  sessionStorage.setItem(BRANCH_SELECTION_KEY, JSON.stringify({ branchId: scope.branchId, registerId: scope.registerId }));
+  await offlinePosStore.saveSession(user, data.settings, scope);
+  await offlinePosStore.saveCatalog(user.id, scope, {
+    products: apiState.products.map(({ costPrice, inventoryValue, ...saleProduct }) => saleProduct),
+    activePromotions: apiState.activePromotions,
+    activeVouchers: apiState.activeVouchers,
+    customers: apiState.customers.filter((customer) => customer.status === 'HoatDong'),
+    shift: apiState.currentShift,
+  });
+  await loadOfflineOrders();
+}
+
+async function readOfflineSession() {
+  const userId = posSessionIdentity();
+  if (!userId || !offlinePosStore) return null;
+  const selection = readBranchSelection();
+  if (!selection.branchId || !selection.registerId) return null;
+  const session = await offlinePosStore.loadSession(userId, selection);
+  return session && !session.user.mustChangePassword ? session : null;
+}
+
+async function loadOfflineOrders() {
+  if (!offlinePosStore || !store.user || !activeBranchContext) return;
+  const userId = store.user.id;
+  const scope = activeBranchContext;
+  const orders = await offlinePosStore.list(userId, scope);
+  if (userId === store.user?.id && scope === activeBranchContext) offlineOrders = orders;
+}
+
+async function restoreOfflineCatalog() {
+  if (!offlinePosStore || !store.user || !activeBranchContext) return false;
+  const userId = posSessionIdentity();
+  const scope = activeBranchContext;
+  if (userId !== store.user.id) return false;
+  const catalog = await offlinePosStore.loadCatalog(userId, scope);
+  if (!catalog || userId !== store.user?.id || scope !== activeBranchContext) return false;
+  await loadOfflineOrders();
+  if (userId !== store.user?.id || scope !== activeBranchContext) return false;
+  const reservedQty = new Map();
+  const reservedPoints = new Map();
+  for (const order of offlineOrders) {
+    if (order.result?.status === 'SYNCED') continue;
+    for (const line of order.body.items) {
+      const quoted = order.body.offlineQuote.lines.find((entry) => entry.productId === line.productId);
+      reservedQty.set(line.productId, (reservedQty.get(line.productId) || 0) + line.qty * quoted.conversionFactor);
+    }
+    if (order.body.customerId) {
+      const id = order.body.customerId;
+      reservedPoints.set(id, (reservedPoints.get(id) || 0) + order.body.redeemPoints);
+    }
+  }
+  apiState.products = catalog.products.map((product) => ({ ...product,
+    stockQty: Math.max(0, product.stockQty - (reservedQty.get(product.id) || 0)),
+  }));
+  apiState.customers = catalog.customers.map((customer) => ({ ...customer,
+    loyaltyPoints: Math.max(0, Number(customer.loyaltyPoints || 0) - (reservedPoints.get(customer.id) || 0)),
+  }));
+  apiState.activePromotions = catalog.activePromotions;
+  apiState.activeVouchers = catalog.activeVouchers;
+  apiState.currentShift = catalog.shift;
+  apiState.productsLoaded = apiState.activePromotionsLoaded = apiState.activeVouchersLoaded =
+    apiState.customersLoaded = apiState.currentShiftLoaded = true;
+  return true;
+}
+
+function offlineQuote(pricing) {
+  return { totalAmount: pricing.totalAmount, shiftId: apiState.currentShift?.id || null, lines: posCart.items.map((item) => {
+    const product = apiState.products.find((row) => row.id === item.productId);
+    const exempt = product?.taxRate === 'KCT';
+    return { productId: item.productId, unitPrice: item.salePrice, conversionFactor: item.conversionFactor || 1,
+      taxRate: exempt ? null : Number(product?.taxRate ?? store.data.settings.taxRate ?? 8), taxCategory: exempt ? 'KCT' : 'TAXABLE' };
+  }) };
+}
+
+function findOfflineDiscount(items, code) {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(new Date());
+  const part = (name) => today.find((item) => item.type === name)?.value.padStart(2, '0');
+  const day = `${part('year')}-${part('month')}-${part('day')}`;
+  const discount = items.find((item) => item.code === code && item.startDate <= day && item.endDate >= day && item.remainingUses > 0);
+  if (!discount) throw new Error('Không tìm thấy mã ưu đãi khả dụng trong danh mục offline.');
+  return discount;
+}
+
+async function queueOfflineCheckout(body, key) {
+  if (!offlinePosStore || !activeBranchContext || posSessionIdentity() !== store.user?.id) {
+    throw new Error('Phiên POS offline chưa sẵn sàng. Vui lòng kết nối lại và đăng nhập.');
+  }
+  const userId = store.user.id;
+  const scope = activeBranchContext;
+  if (!await offlinePosStore.loadCatalog(userId, scope)) throw new Error('Danh mục offline chưa được tải hoặc đã hết hạn.');
+  const pricing = computePosCartPricing();
+  if (pricing.hasLineDiscountViolation) throw new Error('Phê duyệt giảm giá bằng PIN cần kết nối máy chủ. Hãy giữ giỏ và thử lại khi có mạng.');
+  if ((body.promotionCode && !pricing.promoValid) || (body.voucherCode && !pricing.voucherValid)) {
+    throw new Error('Ưu đãi chưa đủ điều kiện cho phiếu này. Kiểm tra giỏ hàng hoặc bỏ mã ưu đãi.');
+  }
+  if (body.paymentMethod === 'CASH' || body.payments?.some((leg) => leg.method === 'CASH')) {
+    if (!apiState.currentShift) throw new Error('Cần ca tiền mặt đã mở trước khi bán offline.');
+  }
+  const { overrideToken, ...tender } = body;
+  const order = await offlinePosStore.enqueue({ userId, scope, key,
+    body: { ...tender, offlineQuote: offlineQuote(pricing) }, receipt: {
+      lines: posCart.items.map((row) => ({ name: row.name, qty: row.qty, unitName: row.unitName, unitPrice: row.salePrice })),
+      subtotal: pricing.subtotal, taxBreakdown: pricing.taxBreakdown, total: pricing.totalAmount,
+    } });
+  resetPosCart();
+  await restoreOfflineCatalog();
+  if (page === 'pos') render();
+  showOfflineReceipt(order);
+  return order;
+}
+
+async function logPosCartException(data) {
+  const eventKey = genIdempotencyKey('pos-event');
+  try {
+    if (!posIsOffline()) return await api.recordPosException({ ...data, eventKey });
+  } catch (error) {
+    if (!error.offline) throw error;
+  }
+  if (!offlinePosStore || !activeBranchContext || posSessionIdentity() !== store.user?.id) {
+    throw new Error('Không thể ghi ngoại lệ POS khi chưa có phiên offline hợp lệ.');
+  }
+  await offlinePosStore.saveException(store.user.id, activeBranchContext, { ...data, eventKey });
+}
+
+function showOfflineReceipt(order) {
+  const receipt = order.receipt;
+  modalContext = { type: 'offline-receipt', order };
+  showModal('Phiếu thanh toán tạm', `<article class="modal-content stack" id="offline-provisional-receipt">
+    <strong>${e(order.body.offlineReceiptId)}</strong><p>${date(order.createdAt)} · ${e(order.scope.branchCode)} · ${e(order.scope.registerCode)}</p>
+    <p class="note yellow">Phiếu tạm chờ đồng bộ. Hóa đơn được cấp sau khi máy chủ xác nhận giao dịch.</p>
+    ${table(['Sản phẩm', 'Số lượng', 'Đơn giá'], receipt.lines.map((line) => `<tr><td>${e(line.name)}</td>
+      <td>${number(line.qty)} ${e(line.unitName || '')}</td><td>${money(line.unitPrice)}</td></tr>`))}
+    <div class="between"><span>Tạm tính</span><strong>${money(receipt.subtotal)}</strong></div>
+    ${taxBreakdownRows(receipt.taxBreakdown)}
+    ${order.body.payments ? order.body.payments.map((leg) => `<div class="between"><span>${e(leg.method)}</span><strong>${money(leg.amount)}</strong></div>`).join('') : ''}
+    <div class="between"><strong>Tổng thanh toán</strong><strong>${money(receipt.total)}</strong></div>
+  </article><div class="modal-footer">${action('offline-receipt-print', 'In phiếu tạm', 'print')}${action('close-modal', 'Đóng')}</div>`, true);
+}
+
+function offlinePosControls() {
+  const pending = offlineOrders.filter((row) => row.result?.status !== 'SYNCED').length;
+  return `<div class="row gap8" aria-live="polite">${posIsOffline() ? '<strong class="badge yellow">Chế độ Offline</strong>' : ''}
+    ${posIsOffline() || pending ? action('offline-orders', `Hàng chờ đồng bộ${pending ? ` (${pending})` : ''}`, 'clock', 'small') : ''}</div>`;
+}
+
+async function offlineOrdersModal() {
+  await loadOfflineOrders();
+  modalContext = { type: 'offline-orders' };
+  showModal('Hàng chờ POS offline', `<div class="modal-content stack" id="offline-order-list">
+    ${table(['Phiếu tạm', 'Tổng thanh toán', 'Trạng thái'], offlineOrders.map((row) => `<tr>
+      <td><button type="button" class="text-link" data-action="offline-receipt" data-id="${e(row.key)}">${e(row.body.offlineReceiptId)}</button></td>
+      <td>${money(row.receipt.total)}</td><td>${row.result?.status === 'SYNCED'
+        ? badge(`Đã đồng bộ · ${row.result.orderId}`, 'green') : row.result?.status === 'CONFLICT'
+          ? `<strong class="negative">Cần đối chiếu</strong><p>${e(row.result.message)}</p>` : badge('Chờ đồng bộ', 'yellow')}</td></tr>`))}
+  </div><div class="modal-footer">${action('offline-sync', 'Đồng bộ ngay', 'refresh', 'primary')}${action('close-modal', 'Đóng')}</div>`, true);
+}
+
+function syncOfflineOrders() {
+  if (offlineSyncPromise) return offlineSyncPromise;
+  if (!offlinePosStore || !store.hasPermission('POS_SELL') || !activeBranchContext || !posSessionIdentity()) return Promise.resolve();
+  const userId = store.user.id;
+  const scope = activeBranchContext;
+  async function run() {
+    if (!navigator.onLine) throw Object.assign(new Error('Thiết bị chưa có kết nối mạng.'), { offline: true });
+    await apiRequest('GET', '/api/health');
+    const resumed = posConnectionLost;
+    posConnectionLost = false;
+    await loadOfflineOrders();
+    if (store.user?.id !== userId || activeBranchContext !== scope) return;
+    const result = await RetailOfflinePos.replayOrders(offlineOrders, async (row) => {
+      if (store.user?.id !== userId || activeBranchContext !== scope) throw Object.assign(new Error('Phiên POS đã thay đổi.'), { status: 401 });
+      return (await api.checkoutPos(row.body, row.key, scope)).item;
+    }, (row) => offlinePosStore.saveResult(row));
+    const exceptions = await offlinePosStore.listExceptions(userId, scope);
+    for (const row of exceptions) {
+      if (store.user?.id !== userId || activeBranchContext !== scope) return;
+      await api.recordPosException(row.body, scope);
+      await offlinePosStore.removeException(row.key);
+    }
+    await loadOfflineOrders();
+    if (result.synced || resumed) await loadPosData(true);
+    if (modalContext?.type === 'offline-orders') await offlineOrdersModal();
+    return result;
+  }
+  offlineSyncPromise = run().finally(() => { offlineSyncPromise = null; });
+  return offlineSyncPromise;
+}
+
+window.addEventListener('offline', markPosOffline);
+window.addEventListener('online', () => syncOfflineOrders().catch(() => {}));
+setInterval(() => {
+  if (posConnectionLost && navigator.onLine && store.user?.id) syncOfflineOrders().catch(() => {});
+}, 10000);

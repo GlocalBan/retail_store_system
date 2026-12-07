@@ -227,6 +227,7 @@ function calculateOrderPricing({ items = [], promotion = null, pointsDiscount = 
 
 const { resolveProductQuantity } = require('./productQuantities.js');
 const { consumeSupervisorOverride } = require('./posControlService.js');
+const { currentBranch, currentRegister } = require('../dal/branchScope.js');
 
 function getPromotionWeights(resolvedLines, appliedPromo, promoProductIds, today) {
   const lineBases = resolvedLines.map((l) =>
@@ -388,6 +389,8 @@ function toShiftDto(row, liveMetrics = null, { blind = false } = {}) {
   return {
     id: row.id,
     cashierId: row.cashier_id,
+    branchId: row.branch_id,
+    registerId: row.register_id,
     cashierName: row.cashier_name || '',
     cashierUsername: row.cashier_username || '',
     openedAt: row.opened_at,
@@ -455,6 +458,8 @@ function toOrderSummaryDto(row) {
     cashierId: row.cashier_id,
     cashierName: row.cashier_name,
     shiftId: row.shift_id || null,
+    branchId: row.branch_id,
+    registerId: row.register_id,
     discountMode: row.discount_mode || (row.voucher_id ? 'VOUCHER' : row.promotion_id ? 'PROMOTION' : 'NONE'),
     promotionId: row.promotion_id || null,
     promotionCode: row.promotion_code || '',
@@ -477,6 +482,7 @@ function toOrderSummaryDto(row) {
       status: row.einvoice_status,
       issuedAt: row.einvoice_issued_at,
     } : null,
+    offlineReceiptId: row.offline_receipt_id || null,
     totalAmount: Number(row.total_amount) || 0,
     refundedAmount: Number(row.refunded_amount) || 0,
     pointShortfallDeduction: Number(row.point_shortfall_total) || 0,
@@ -1408,7 +1414,7 @@ class SalesService {
   }
 
   openShift(actor, input = {}) {
-    const existing = this.repos.shifts.findOpenByCashier(actor.id);
+    const existing = this.repos.shifts.findOpenAnywhere(actor.id);
     if (existing) {
       throw new ConflictException(`Thu ngân "${actor.full_name}" đang có ca mở (${existing.id}). Vui lòng chốt ca hiện tại trước khi mở ca mới.`);
     }
@@ -1416,6 +1422,7 @@ class SalesService {
     const note = String(input?.note || '').trim().slice(0, 300);
 
     const created = withTransaction(this.db, () => {
+      assertRule(!this.repos.shifts.findOpenAnywhere(actor.id), 'Nhân viên đã có ca mở.', 409);
       const s = this.repos.shifts.open({ cashierId: actor.id, openingCash, note });
       this.repos.auditLogs.append({
         actor,
@@ -1441,7 +1448,7 @@ class SalesService {
       if (existing.status !== 'DangMo') {
         throw new ConflictException(`Ca thu ngân "${shiftId}" đã được chốt trước đó.`);
       }
-      if (actor.role_code === 'CASHIER' && existing.cashier_id !== actor.id) {
+      if (actor.role_code === 'CASHIER' && (existing.cashier_id !== actor.id || existing.register_id !== currentRegister())) {
         throw new ForbiddenException('Thu ngân chỉ được chốt ca do chính mình mở.');
       }
 
@@ -1516,6 +1523,8 @@ class SalesService {
     const type = String(input?.type || '');
     const productId = String(input?.productId || '').trim();
     const orderId = String(input?.orderId || '').trim();
+    const eventKey = String(input?.eventKey || '').trim() || null;
+    assertRule(!eventKey || /^[a-z0-9-]{10,128}$/i.test(eventKey), 'Khóa ngoại lệ POS không hợp lệ.', 400);
     assertRule(['LINE_VOID', 'CART_CLEAR', 'RECEIPT_REPRINT'].includes(type), 'Loại ngoại lệ POS không hợp lệ.', 400);
     return withTransaction(this.db, () => {
       if (type === 'LINE_VOID') {
@@ -1525,10 +1534,12 @@ class SalesService {
         const order = this.repos.orders.findById(orderId);
         assertRule(order && (actor.role_code === 'MANAGER' || order.cashier_id === actor.id), 'Bạn không có quyền in lại hóa đơn này.', 403);
       }
-      return this.repos.posControl.addException({ type, actorId: actor.id,
+      const event = this.repos.posControl.addException({ type, actorId: actor.id,
         shiftId: this.repos.shifts.findOpenByCashier(actor.id)?.id,
         productId: type === 'LINE_VOID' ? productId : null,
-        orderId: type === 'RECEIPT_REPRINT' ? orderId : null, createdAt: new Date().toISOString() });
+        orderId: type === 'RECEIPT_REPRINT' ? orderId : null, createdAt: new Date().toISOString(), eventKey });
+      assertRule(event, 'Khóa ngoại lệ đã được dùng cho giao dịch khác.', 409);
+      return event;
     });
   }
 
@@ -1890,6 +1901,17 @@ class SalesService {
     const note = String(input?.note || '').trim();
     const paymentRef = paymentLegs ? paymentLegs[0].paymentRef : String(input?.paymentRef || '').trim();
     const idempotencyKey = String(input?.idempotencyKey ?? options?.idempotencyKey ?? '').trim().slice(0, 128) || null;
+    const offlineReceiptId = String(input?.offlineReceiptId || '').trim();
+    if (offlineReceiptId) {
+      const register = this.repos.branches.listRegisters(currentBranch()).find((item) => item.id === currentRegister());
+      const prefix = `${currentBranch()}-${register?.code}-`;
+      assertRule(idempotencyKey && register && offlineReceiptId.startsWith(prefix) &&
+        /^\d{6,15}$/.test(offlineReceiptId.slice(prefix.length)) && Number(offlineReceiptId.slice(prefix.length)) > 0,
+      'Mã phiếu offline không khớp quầy hoặc thiếu khóa giao dịch.', 400, 'INVALID_OFFLINE_RECEIPT');
+      assertRule(input.offlineQuote && Number.isSafeInteger(input.offlineQuote.totalAmount) &&
+        Array.isArray(input.offlineQuote.lines) && input.offlineQuote.lines.length === rawItems.length,
+      'Phiếu offline thiếu giá và thuế đã chốt.', 400, 'INVALID_OFFLINE_QUOTE');
+    }
 
     // Anti-Point Skimming (chặn ngoài TX để AUDIT_LOG SECURITY_BLOCKED không bị rollback)
     if (customerId) {
@@ -1921,6 +1943,8 @@ class SalesService {
       if (idempotencyKey && typeof this.repos.orders.findByIdempotencyKey === 'function') {
         const existingOrder = this.repos.orders.findByIdempotencyKey(idempotencyKey);
         if (existingOrder) {
+          assertRule(!existingOrder.inaccessible && existingOrder.register_id === currentRegister(),
+            'Khóa giao dịch đã được sử dụng ở quầy khác.', 409, 'IDEMPOTENCY_KEY_CONFLICT');
           const reqItemsSig = rawItems
             .map((r) => {
               const pid = String(r?.productId || r?.product_id || r?.id || '').trim();
@@ -1964,6 +1988,11 @@ class SalesService {
             409,
             'IDEMPOTENCY_KEY_CONFLICT',
           );
+          if (offlineReceiptId) {
+            assertRule(this.repos.orders.attachOfflineReceipt(existingOrder.id, offlineReceiptId),
+              'Mã phiếu offline đã được liên kết với giao dịch khác.', 409, 'OFFLINE_RECEIPT_CONFLICT');
+            existingOrder.offline_receipt_id = offlineReceiptId;
+          }
           const replayCust = existingOrder.customer_id
             ? this.repos.customers.findById(existingOrder.customer_id)
             : null;
@@ -2192,6 +2221,20 @@ class SalesService {
         totalAmount,
       };
 
+      if (offlineReceiptId) {
+        const quote = input.offlineQuote;
+        const quotedLines = new Map(quote.lines.map((line) => [line?.productId, line]));
+        const sameLines = resolvedLines.every((line, index) => {
+          const quoted = quotedLines.get(line.product.id);
+          const tax = lineFinancials[index];
+          const unitPrice = line.saleUnit?.price ?? line.product.sale_price;
+          return quoted && quoted.unitPrice === unitPrice && quoted.conversionFactor === (line.saleUnit?.factor ?? 1) &&
+            quoted.taxRate === tax.taxRate && quoted.taxCategory === tax.taxCategory;
+        });
+        assertRule(sameLines && quote.totalAmount === pricing.totalAmount,
+          'Giá, thuế hoặc ưu đãi của phiếu offline đã thay đổi. Cần đối chiếu giao dịch.', 409, 'OFFLINE_PRICE_CONFLICT');
+      }
+
       // Bước 3: Kiểm tra thanh toán đủ 100% một lần (BR-05 & BƯỚC 3)
       if (input?.paidAmount !== undefined && input?.paidAmount !== null && input?.paidAmount !== '') {
         const paidAmt = parseNonNegativeInt(input.paidAmount, 'Số tiền thanh toán');
@@ -2234,12 +2277,16 @@ class SalesService {
       ];
       for (const leg of payments) {
         const dupRef = leg.paymentRef && this.repos.orders.findByPaymentRef(leg.paymentRef);
-        assertRule(!dupRef, `Mã giao dịch "${leg.paymentRef}" đã được sử dụng cho hóa đơn "${dupRef?.id}".`,
+        assertRule(!dupRef, `Mã giao dịch "${leg.paymentRef}" đã được sử dụng${dupRef?.branch_id === currentBranch() ? ` cho hóa đơn "${dupRef.id}"` : ''}.`,
           409, 'DUPLICATE_PAYMENT_REF');
       }
 
       // F-05C: Bắt buộc có ca thu ngân đang mở khi thanh toán Tiền mặt (CASH); VIETQR/CARD tự gắn vào ca nếu đang mở
       const openShift = this.repos.shifts ? this.repos.shifts.findOpenByCashier(actor.id) : null;
+      if (offlineReceiptId && paymentMethod === 'CASH') {
+        assertRule(openShift && input.offlineQuote.shiftId === openShift.id,
+          'Ca đang mở khác ca đã thu tiền trên phiếu offline.', 409, 'OFFLINE_SHIFT_CONFLICT');
+      }
       if (paymentMethod === 'CASH') {
         assertRule(
           Boolean(openShift),
@@ -2294,6 +2341,11 @@ class SalesService {
         })),
         payments,
       );
+      if (offlineReceiptId) {
+        assertRule(this.repos.orders.attachOfflineReceipt(order.id, offlineReceiptId),
+          'Mã phiếu offline đã được liên kết với giao dịch khác.', 409, 'OFFLINE_RECEIPT_CONFLICT');
+        order.offline_receipt_id = offlineReceiptId;
+      }
 
       // Bước 5 & 6: Trừ tồn kho theo FEFO (mỗi lô 1 dòng Thẻ kho BAN_HANG kèm mã lô) + lưu truy xuất lô order_item_batches (F-04)
       const orderItemIdByProduct = new Map((order.items || []).map((oi) => [oi.product_id, oi.id]));

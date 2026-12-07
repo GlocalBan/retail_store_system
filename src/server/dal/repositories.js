@@ -1,4 +1,5 @@
 'use strict';
+const { vnSqlDate } = require('./dbAdapter.js');
 const crypto = require('node:crypto');
 
 function genId(prefix) {
@@ -261,13 +262,13 @@ class AuditLogRepository {
     }
     if (fromDate && fromDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(created_at) <= 10 THEN substr(created_at, 1, 10) ELSE date(created_at, '+7 hours') END) >= ?",
+        `${vnSqlDate('created_at')} >= ?`,
       );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
       clauses.push(
-        "(CASE WHEN length(created_at) <= 10 THEN substr(created_at, 1, 10) ELSE date(created_at, '+7 hours') END) <= ?",
+        `${vnSqlDate('created_at')} <= ?`,
       );
       params.push(toDate.trim());
     }
@@ -351,6 +352,8 @@ const {
 } = require('./retailOpsRepositories.js');
 
 const { PosControlRepository } = require('./posControlRepository.js');
+const { BranchRepository } = require('./branchRepository.js');
+const { StockTransferRepository } = require('./stockTransferRepository.js');
 
 function createRepositories(db) {
   return {
@@ -377,6 +380,8 @@ function createRepositories(db) {
     vouchers: new VoucherRepository(db),
     shifts: new CashierShiftRepository(db),
     posControl: new PosControlRepository(db),
+    branches: new BranchRepository(db),
+    transfers: new StockTransferRepository(db),
     supplierOps: new SupplierOpsRepository(db),
   };
 }
