@@ -814,12 +814,14 @@ class WarehouseService {
     return toPurchaseDetailDto(cancelled);
   }
 
-  getRestockSuggestions() {
+  getRestockSuggestions({ actor = null } = {}) {
     const lowRows = this.repos.products.list({ status: 'DangKinhDoanh', stockLevel: 'low' });
     const pendingMap = this.repos.purchases.getPendingQtyByProduct();
     const suppliersById = new Map(this.repos.suppliers.list({}).map((s) => [s.id, s]));
+    const blindLocked = this._getBlindLockedProductIds(actor);
 
     const items = lowRows
+      .filter((p) => !blindLocked.has(p.id))
       .map((p) => {
         const sup = suppliersById.get(p.supplier_id);
         const pendingDraftQty = pendingMap.get(p.id) || 0;
@@ -858,6 +860,23 @@ class WarehouseService {
       recountValueThreshold: Math.max(0, Number(valRow?.gia_tri) || 500000),
       adminApprovalThreshold: Math.max(0, Number(adminRow?.gia_tri) || 2000000),
     };
+  }
+
+  _getBlindLockedProductIds(actor) {
+    if (!actor || actor.role_code !== 'WAREHOUSE') return new Set();
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT DISTINCT sai.product_id
+           FROM stock_audit_items sai
+           JOIN stock_audits sa ON sa.id = sai.audit_id
+           WHERE sa.status = 'DangDem'`,
+        )
+        .all();
+      return new Set(rows.map((r) => r.product_id));
+    } catch {
+      return new Set();
+    }
   }
 
   _shouldBlindMask(auditRow, actor) {
@@ -966,7 +985,7 @@ class WarehouseService {
         const filter = { status: 'DangKinhDoanh' };
         if (scopeType === 'DANH_MUC' && scopeValue) filter.categoryCode = scopeValue;
         if (scopeType === 'NCC' && scopeValue) filter.supplierId = scopeValue;
-        targetProducts = this.repos.products.list(filter).slice(0, 50);
+        targetProducts = this.repos.products.list(filter);
       }
       assertRule(targetProducts.length >= 1, 'Không có sản phẩm nào trong phạm vi kiểm kê.', 400);
 
@@ -1374,12 +1393,9 @@ class WarehouseService {
           appliedDelta,
         } = line;
 
-        this.repos.stockAudits.updateItem(item.id, {
-          movements_since_snapshot: movementsSinceSnapshot,
-          effective_system_qty: effectiveSystemQty,
-          applied_delta: appliedDelta,
-          unit_cost_snapshot: Number(product.cost_price) || 0,
-        });
+        let effectiveTargetStock = targetLiveStock;
+        let effectiveAppliedDelta = appliedDelta;
+        let quarantinedAuditSurplus = false;
 
         if (appliedDelta !== 0) {
           if (this.repos.batches) {
@@ -1397,43 +1413,79 @@ class WarehouseService {
               }
             } else {
               const salable = this.repos.batches.findSalableFefo(product.id, today);
-              if (salable.length > 0) {
-                const targetBatch = salable[salable.length - 1];
+              const explicitExpiry = String(item.expiry_date || '').trim();
+              if (Number(product.has_expiry) === 0) {
+                const noExpTarget = salable.find((b) => !b.expiry_date) || salable[0];
+                if (noExpTarget) {
+                  this.repos.batches.updateQtyAndStatus(
+                    noExpTarget.id,
+                    (Number(noExpTarget.qty_remaining) || 0) + appliedDelta,
+                    noExpTarget.status === 'DaHet' ? 'ConHan' : noExpTarget.status,
+                  );
+                } else {
+                  this.repos.batches.create({
+                    batchCode: item.batch_code || `LO-KK-${id}-${product.sku}`,
+                    productId: product.id,
+                    mfgDate: today,
+                    expiryDate: '',
+                    initialQty: appliedDelta,
+                    qtyRemaining: appliedDelta,
+                    unitCost: Number(product.cost_price) || 0,
+                    status: 'ConHan',
+                  });
+                }
+              } else if (explicitExpiry && isValidIsoYmd(explicitExpiry) && explicitExpiry > today) {
+                const warnDays = this._getNearExpiryWarnDays();
+                const dl = diffDaysYmd(today, explicitExpiry);
+                this.repos.batches.create({
+                  batchCode: item.batch_code || `LO-KK-${id}-${product.sku}`,
+                  productId: product.id,
+                  mfgDate: today,
+                  expiryDate: explicitExpiry,
+                  initialQty: appliedDelta,
+                  qtyRemaining: appliedDelta,
+                  unitCost: Number(product.cost_price) || 0,
+                  status: dl !== null && dl <= warnDays ? 'CanDate' : 'ConHan',
+                });
+              } else if (salable.length > 0) {
+                // F-04: Conservative FEFO — attach surplus to earliest-expiry salable lot (never extend shelf life)
+                const targetBatch = salable[0];
                 this.repos.batches.updateQtyAndStatus(
                   targetBatch.id,
                   (Number(targetBatch.qty_remaining) || 0) + appliedDelta,
                   targetBatch.status === 'DaHet' ? 'ConHan' : targetBatch.status,
                 );
               } else {
-                this.repos.batches.create({
-                  batchCode: `LO-KK-${id}-${product.sku}`,
-                  productId: product.id,
-                  mfgDate: today,
-                  expiryDate: Number(product.has_expiry) === 1 ? addDaysYmd(today, 180) : '',
-                  initialQty: appliedDelta,
-                  qtyRemaining: appliedDelta,
-                  unitCost: Number(product.cost_price) || 0,
-                  status: 'ConHan',
-                });
+                // F-04: Never fabricate a 180-day expiry for perishable goods with no active salable lot -> quarantine
+                quarantinedAuditSurplus = true;
+                if (typeof this.repos.products.addDamagedStock === 'function') {
+                  this.repos.products.addDamagedStock(product.id, appliedDelta);
+                }
+                effectiveTargetStock = currentLiveStock;
+                effectiveAppliedDelta = 0;
               }
             }
           }
 
-          this.repos.products.updateStock(product.id, targetLiveStock);
+          if (!quarantinedAuditSurplus) {
+            this.repos.products.updateStock(product.id, effectiveTargetStock);
+          }
           const reconcileNote =
             movementsSinceSnapshot !== 0
-              ? ` (đối chiếu biến động phát sinh sau chốt sổ ${movementsSinceSnapshot > 0 ? `+${movementsSinceSnapshot}` : movementsSinceSnapshot}: sổ gốc ${snapshotQty} → tồn lúc duyệt ${currentLiveStock} → sau điều chỉnh ${targetLiveStock})`
+              ? ` (đối chiếu biến động phát sinh sau chốt sổ ${movementsSinceSnapshot > 0 ? `+${movementsSinceSnapshot}` : movementsSinceSnapshot}: sổ gốc ${snapshotQty} → tồn lúc duyệt ${currentLiveStock} → sau điều chỉnh ${effectiveTargetStock})`
               : '';
           this.repos.stockMovements.append({
             productId: product.id,
             stockBefore: currentLiveStock,
-            delta: appliedDelta,
-            stockAfter: targetLiveStock,
-            docType: 'KIEM_KE',
+            delta: effectiveAppliedDelta,
+            stockAfter: effectiveTargetStock,
+            docType: quarantinedAuditSurplus ? 'KIEM_KE_KHONG_RO_HSD' : 'KIEM_KE',
             docId: id,
             actorId: actor.id,
             actorName: actor.full_name,
-            note: `Duyệt kiểm kê ${id}: ${item.reason || existing.note || 'Điều chỉnh theo tồn thực tế'}${reconcileNote}`,
+            note: quarantinedAuditSurplus
+              ? `Cách ly ${appliedDelta} đv kiểm kê thừa không rõ HSD tại phiếu ${id}: ${item.reason || existing.note || 'Chờ xác minh lô/HSD'}`
+              : `Duyệt kiểm kê ${id}: ${item.reason || existing.note || 'Điều chỉnh theo tồn thực tế'}${reconcileNote}`,
           });
           adjustments.push({
             productId: product.id,
@@ -1441,12 +1493,20 @@ class WarehouseService {
             snapshotQty,
             movementsSinceSnapshot,
             stockBefore: currentLiveStock,
-            delta: appliedDelta,
-            stockAfter: targetLiveStock,
+            delta: effectiveAppliedDelta,
+            stockAfter: effectiveTargetStock,
+            quarantinedQty: quarantinedAuditSurplus ? appliedDelta : 0,
             reasonCode: item.reason_code || '',
             reason: item.reason,
           });
         }
+
+        this.repos.stockAudits.updateItem(item.id, {
+          movements_since_snapshot: movementsSinceSnapshot,
+          effective_system_qty: effectiveSystemQty,
+          applied_delta: effectiveAppliedDelta,
+          unit_cost_snapshot: Number(product.cost_price) || 0,
+        });
       }
 
       if (typeof options._beforeCommitHook === 'function') {
@@ -2744,9 +2804,10 @@ class WarehouseService {
     };
   }
 
-  listBatches(filters = {}) {
+  listBatches(filters = {}, { actor = null } = {}) {
     const warnDays = this._getNearExpiryWarnDays();
     const today = todayYmdVn();
+    const blindLocked = this._getBlindLockedProductIds(actor);
     const rows = this.repos.batches.list({
       productId: filters.productId || '',
       categoryCode: filters.categoryCode || '',
@@ -2754,7 +2815,13 @@ class WarehouseService {
       status: filters.status || '',
       includeEmpty: filters.includeEmpty === true || filters.includeEmpty === 'true',
     });
-    const items = rows.map((r) => this._toBatchDto(r, warnDays, today));
+    const items = rows.map((r) => {
+      const dto = this._toBatchDto(r, warnDays, today);
+      if (blindLocked.has(dto.productId)) {
+        return { ...dto, initialQty: null, qtyRemaining: null, atRiskCostValue: null, isBlindAuditLocked: true };
+      }
+      return dto;
+    });
     return {
       items,
       total: items.length,
@@ -2762,7 +2829,7 @@ class WarehouseService {
     };
   }
 
-  listNearExpiryBatches({ days = '', categoryCode = '', includeExpired = true } = {}) {
+  listNearExpiryBatches({ days = '', categoryCode = '', includeExpired = true } = {}, { actor = null } = {}) {
     const defaultWarn = this._getNearExpiryWarnDays();
     const maxDays =
       days !== '' && days !== undefined && days !== null
@@ -2773,15 +2840,22 @@ class WarehouseService {
     if (typeof this.repos.batches.sweepExpiredBatches === 'function') {
       this.repos.batches.sweepExpiredBatches(today);
     }
+    const blindLocked = this._getBlindLockedProductIds(actor);
     const rows = this.repos.batches.findNearExpiryAndExpired({
       maxDays,
       categoryCode: String(categoryCode || '').trim(),
       includeExpired: includeExp,
       refDate: today,
     });
-    const items = rows.map((r) => this._toBatchDto(r, maxDays, today));
-    const expiredItems = items.filter((b) => b.isExpired);
-    const nearItems = items.filter((b) => !b.isExpired);
+    const rawItems = rows.map((r) => this._toBatchDto(r, maxDays, today));
+    const items = rawItems.map((dto) =>
+      blindLocked.has(dto.productId)
+        ? { ...dto, initialQty: null, qtyRemaining: null, atRiskCostValue: null, isBlindAuditLocked: true }
+        : dto,
+    );
+    const visibleItems = items.filter((b) => !b.isBlindAuditLocked);
+    const expiredItems = visibleItems.filter((b) => b.isExpired);
+    const nearItems = visibleItems.filter((b) => !b.isExpired);
     return {
       items,
       summary: {
@@ -2793,8 +2867,8 @@ class WarehouseService {
         nearExpiryCount: nearItems.length,
         nearExpiryQty: nearItems.reduce((s, b) => s + b.qtyRemaining, 0),
         nearExpiryCostValue: nearItems.reduce((s, b) => s + b.atRiskCostValue, 0),
-        totalQty: items.reduce((s, b) => s + b.qtyRemaining, 0),
-        atRiskCostValue: items.reduce((s, b) => s + b.atRiskCostValue, 0),
+        totalQty: visibleItems.reduce((s, b) => s + b.qtyRemaining, 0),
+        atRiskCostValue: visibleItems.reduce((s, b) => s + b.atRiskCostValue, 0),
       },
     };
   }

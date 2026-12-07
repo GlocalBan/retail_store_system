@@ -76,11 +76,14 @@ function inventoryView() {
     ${table(
       headers,
       p.items.map((item) => {
-        const alertBadge = item.isOutOfStock
-          ? badge('Hết hàng', 'red')
-          : item.isLowStock
-            ? badge('Cần nhập thêm', 'yellow')
-            : badge('Đủ hàng', 'green');
+        const isBlindLocked = item.isBlindAuditLocked || item.stockQty === null;
+        const alertBadge = isBlindLocked
+          ? badge('Đang kiểm mù', 'blue')
+          : item.isOutOfStock
+            ? badge('Hết hàng', 'red')
+            : item.isLowStock
+              ? badge('Cần nhập thêm', 'yellow')
+              : badge('Đủ hàng', 'green');
         return `<tr>
           <td class="name">
             <div class="product-cell">
@@ -92,11 +95,11 @@ function inventoryView() {
             </div>
           </td>
           <td><code>${e(item.sku)}</code></td>
-          <td class="${item.isLowStock || item.isOutOfStock ? 'negative' : 'name'}"><strong>${number(item.stockQty)}</strong> ${e(item.unitName)}</td>
+          <td class="${!isBlindLocked && (item.isLowStock || item.isOutOfStock) ? 'negative' : 'name'}">${isBlindLocked ? '<span class="badge blue">Đang kiểm mù</span>' : `<strong>${number(item.stockQty)}</strong> ${e(item.unitName)}`}</td>
           <td>${number(item.minStock)}</td>
           ${
             canViewCost
-              ? `<td class="money">${money(item.costPrice)}</td><td class="money">${money(item.inventoryValue || item.stockQty * item.costPrice)}</td>`
+              ? `<td class="money">${money(item.costPrice)}</td><td class="money">${isBlindLocked ? '<span class="sub">Đang kiểm mù</span>' : money(item.inventoryValue ?? item.stockQty * item.costPrice)}</td>`
               : ''
           }
           <td>${alertBadge}</td>
@@ -171,12 +174,12 @@ function inventoryView() {
                   <td><code>${e(b.batchCode)}</code></td>
                   <td>${dateOnly(b.expiryDate)}</td>
                   <td>${daysTxt}</td>
-                  <td><strong>${number(b.qtyRemaining)}</strong> ${e(b.unitName || '')}</td>
-                  ${canViewCost ? `<td class="money">${money(b.atRiskCostValue)}</td>` : ''}
+                  <td>${b.isBlindAuditLocked || b.qtyRemaining === null ? '<span class="badge blue">Đang kiểm mù</span>' : `<strong>${number(b.qtyRemaining)}</strong> ${e(b.unitName || '')}`}</td>
+                  ${canViewCost ? `<td class="money">${b.isBlindAuditLocked || b.atRiskCostValue === null ? '<span class="sub">Đang kiểm mù</span>' : money(b.atRiskCostValue)}</td>` : ''}
                   <td>${status(b.status)}</td>
                   <td>
                     ${
-                      canAuditCreate && b.qtyRemaining > 0
+                      canAuditCreate && !b.isBlindAuditLocked && b.qtyRemaining > 0
                         ? action('writeoff-new', 'Lập hủy', 'trash', 'xs danger', `data-batch-id="${e(b.id)}"`)
                         : '<span class="sub">—</span>'
                     }
@@ -271,9 +274,9 @@ function inventoryView() {
                     </div>
                   </td>
                   <td>${m.batchCode ? `<code>${e(m.batchCode)}</code>` : '<span class="sub">—</span>'}</td>
-                  <td>${number(m.stockBefore)}</td>
-                  <td class="${m.delta >= 0 ? 'positive' : 'negative'}"><strong>${m.delta > 0 ? '+' : ''}${number(m.delta)}</strong></td>
-                  <td><strong>${number(m.stockAfter)}</strong></td>
+                  <td>${m.isBlindAuditLocked || m.stockBefore === null ? '<span class="sub">Đang kiểm mù</span>' : number(m.stockBefore)}</td>
+                  <td class="${m.isBlindAuditLocked || m.delta === null ? '' : m.delta >= 0 ? 'positive' : 'negative'}">${m.isBlindAuditLocked || m.delta === null ? '<span class="badge blue">Ẩn</span>' : `<strong>${m.delta > 0 ? '+' : ''}${number(m.delta)}</strong>`}</td>
+                  <td>${m.isBlindAuditLocked || m.stockAfter === null ? '<span class="badge blue">Đang kiểm mù</span>' : `<strong>${number(m.stockAfter)}</strong>`}</td>
                   <td><span class="badge blue">${e(m.docTypeLabel)}</span></td>
                   <td><code>${e(m.docId)}</code></td>
                   <td>${e(m.actorName)}</td>
@@ -365,9 +368,19 @@ function inventoryView() {
   }
 
   const currentStats = stats([
-    ['Tổng số lượng tồn', number(summary.totalStockQty || 0), 'Đơn vị khả dụng đang lưu kho', 'warehouse'],
+    [
+      'Tổng số lượng tồn',
+      summary.totalStockQty === null ? 'Đang kiểm mù' : number(summary.totalStockQty || 0),
+      summary.totalStockQty === null ? 'Ẩn khi có phiếu kiểm mù' : 'Đơn vị khả dụng đang lưu kho',
+      'warehouse',
+    ],
     canViewCost
-      ? ['Giá trị tồn kho', money(summary.totalInventoryValue || 0), 'Tính theo giá vốn bình quân', 'receipt']
+      ? [
+          'Giá trị tồn kho',
+          summary.totalStockQty === null ? 'Đang kiểm mù' : money(summary.totalInventoryValue || 0),
+          summary.totalStockQty === null ? 'Ẩn khi có phiếu kiểm mù' : 'Tính theo giá vốn bình quân',
+          'receipt',
+        ]
       : ['Mặt hàng quản lý', number(summary.total || 0), 'Đồng bộ từ CSDL', 'box'],
     [
       'Cảnh báo tồn thấp (BR-01)',

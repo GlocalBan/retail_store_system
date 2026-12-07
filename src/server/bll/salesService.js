@@ -460,7 +460,16 @@ function toOrderSummaryDto(row) {
     taxAmount: Number(row.tax_amount) || 0,
     totalAmount: Number(row.total_amount) || 0,
     refundedAmount: Number(row.refunded_amount) || 0,
-    netAmount: Math.max(0, (Number(row.total_amount) || 0) - (Number(row.refunded_amount) || 0)),
+    pointShortfallDeduction: Number(row.point_shortfall_total) || 0,
+    netAmount:
+      row.status === 'DaHoanTra'
+        ? 0
+        : Math.max(
+            0,
+            (Number(row.total_amount) || 0) -
+              (Number(row.refunded_amount) || 0) -
+              (Number(row.point_shortfall_total) || 0),
+          ),
     paymentMethod: row.payment_method,
     paymentMethodLabel: PAYMENT_METHOD_LABELS[row.payment_method] || row.payment_method,
     cashReceived: Number(row.cash_received) || 0,
@@ -1707,10 +1716,57 @@ class SalesService {
 
   // ─── POS CHECKOUT & ORDERS (BR-03, BR-04, BR-05, BR-06) ────────────────────
 
-  listOrders(filters = {}) {
+  listOrders(filters = {}, { actor = null } = {}) {
     const fromDate = String(filters.fromDate || '').trim();
     const toDate = String(filters.toDate || '').trim();
     validateDateRange(fromDate, toDate);
+
+    // F-05: Thu ngân chỉ xem hóa đơn & doanh thu trong ca đang mở của chính mình (ẩn hóa đơn & doanh thu toàn cửa hàng)
+    if (actor && actor.role_code === 'CASHIER') {
+      const openShift = this.repos.shifts ? this.repos.shifts.findOpenByCashier(actor.id) : null;
+      if (!openShift) {
+        return {
+          items: [],
+          summary: {
+            total: 0,
+            paidCount: 0,
+            returnedCount: 0,
+            grossRevenue: 0,
+            refundedTotal: 0,
+            netRevenue: 0,
+            shiftScoped: true,
+            currentShiftId: null,
+          },
+        };
+      }
+      const shiftRows = this.repos.orders.list({
+        search: filters.search || '',
+        status: filters.status || '',
+        paymentMethod: filters.paymentMethod || '',
+        customerId: filters.customerId || '',
+        shiftId: openShift.id,
+        fromDate,
+        toDate,
+      });
+      const allShiftRows = this.repos.orders.list({ shiftId: openShift.id });
+      const activeShiftOrders = allShiftRows.filter((o) => o.status !== 'DaHuy');
+      const shiftGross = activeShiftOrders.reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
+      const shiftRefunded = activeShiftOrders.reduce((s, o) => s + (Number(o.refunded_amount) || 0), 0);
+      const shiftShortfall = activeShiftOrders.reduce((s, o) => s + (Number(o.point_shortfall_total) || 0), 0);
+      return {
+        items: shiftRows.map(toOrderSummaryDto),
+        summary: {
+          total: allShiftRows.length,
+          paidCount: allShiftRows.filter((o) => o.status === 'DaThanhToan').length,
+          returnedCount: allShiftRows.filter((o) => ['TraMotPhan', 'DaHoanTra'].includes(o.status)).length,
+          grossRevenue: shiftGross,
+          refundedTotal: shiftRefunded,
+          netRevenue: Math.max(0, shiftGross - shiftRefunded - shiftShortfall),
+          shiftScoped: true,
+          currentShiftId: openShift.id,
+        },
+      };
+    }
 
     const rows = this.repos.orders.list({
       search: filters.search || '',
@@ -1724,6 +1780,7 @@ class SalesService {
     const activeOrders = allRows.filter((o) => o.status !== 'DaHuy');
     const grossTotal = activeOrders.reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
     const refundedTotal = activeOrders.reduce((s, o) => s + (Number(o.refunded_amount) || 0), 0);
+    const shortfallTotal = activeOrders.reduce((s, o) => s + (Number(o.point_shortfall_total) || 0), 0);
 
     return {
       items: rows.map(toOrderSummaryDto),
@@ -1733,7 +1790,7 @@ class SalesService {
         returnedCount: allRows.filter((o) => ['TraMotPhan', 'DaHoanTra'].includes(o.status)).length,
         grossRevenue: grossTotal,
         refundedTotal,
-        netRevenue: Math.max(0, grossTotal - refundedTotal),
+        netRevenue: Math.max(0, grossTotal - refundedTotal - shortfallTotal),
       },
     };
   }
@@ -2862,15 +2919,46 @@ class SalesService {
         }
       }
 
-      // F-05A: Stamp refund_shift_id to ONE single open shift paying out physical cash (never double-count across shifts)
+      // F-05A & F-07: Stamp refund_shift_id to ONE active open shift paying out physical cash; block 409 if no shift is open
       let refundShiftId = null;
       if (order.payment_method === 'CASH' && this.repos.shifts) {
-        const actorOpenShift = this.repos.shifts.findOpenByCashier(actor.id);
-        const creatorOpenShift =
-          !actorOpenShift && existing.created_by && existing.created_by !== actor.id
-            ? this.repos.shifts.findOpenByCashier(existing.created_by)
-            : null;
-        refundShiftId = actorOpenShift ? actorOpenShift.id : creatorOpenShift ? creatorOpenShift.id : null;
+        const requestedShiftId = String(options?.refundShiftId || '').trim();
+        if (requestedShiftId) {
+          const explicitShift = this.repos.shifts.findById(requestedShiftId);
+          if (!explicitShift || explicitShift.status !== 'DangMo') {
+            throw new ConflictException(
+              `Ca thu ngân "${requestedShiftId}" không tồn tại hoặc đã đóng, không thể nhận chi hoàn tiền mặt.`,
+            );
+          }
+          refundShiftId = explicitShift.id;
+        } else {
+          const actorOpenShift = this.repos.shifts.findOpenByCashier(actor.id);
+          const creatorOpenShift =
+            !actorOpenShift && existing.created_by && existing.created_by !== actor.id
+              ? this.repos.shifts.findOpenByCashier(existing.created_by)
+              : null;
+          if (actorOpenShift) {
+            refundShiftId = actorOpenShift.id;
+          } else if (creatorOpenShift) {
+            refundShiftId = creatorOpenShift.id;
+          } else {
+            const openShifts = this.repos.shifts.list({ status: 'DangMo', limit: 5 });
+            if (openShifts.length === 1) {
+              refundShiftId = openShifts[0].id;
+            } else if (openShifts.length > 1) {
+              throw new ConflictException(
+                'Hiện có nhiều ca thu ngân đang mở tại cửa hàng. Vui lòng chọn rõ mã ca chi hoàn tiền mặt (refundShiftId).',
+              );
+            }
+          }
+        }
+        if (!refundShiftId) {
+          throw new NghiepVuException(
+            'Không thể duyệt hoàn trả đơn hàng Tiền mặt khi chưa có ca thu ngân nào đang mở để hạch toán két tiền. Vui lòng mở ca trước khi chi hoàn tiền mặt.',
+            409,
+            'NO_OPEN_SHIFT_FOR_CASH_REFUND',
+          );
+        }
       }
 
       const finalRet = this.repos.returns.updateStatus(id, 'DaXacNhan', {

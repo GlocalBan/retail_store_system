@@ -301,7 +301,7 @@ function createApiRouter(db, options = {}) {
               minPrice: urlObj.searchParams.get('minPrice') || '',
               maxPrice: urlObj.searchParams.get('maxPrice') || '',
             },
-            { canViewCost },
+            { canViewCost, actor: auth.user },
           );
           return sendJson(res, 200, result);
         }
@@ -345,6 +345,7 @@ function createApiRouter(db, options = {}) {
           const result = catalogService.getProduct(targetId, {
             canViewCost: auth.permissions.includes('PRODUCT_COST_VIEW'),
             canViewLedger: auth.permissions.includes('INVENTORY_VIEW'),
+            actor: auth.user,
           });
           return sendJson(res, 200, result);
         }
@@ -505,16 +506,19 @@ function createApiRouter(db, options = {}) {
       // ─── M2: IMMUTABLE STOCK MOVEMENTS (Thẻ kho — LichSuTonKho) ───────────
       if (pathname === '/api/stock-movements' || pathname.startsWith('/api/stock-movements/')) {
         if (method === 'GET' && pathname === '/api/stock-movements') {
-          authorize(req, 'INVENTORY_VIEW');
-          const result = catalogService.queryStockMovements({
-            search: urlObj.searchParams.get('search') || '',
-            productId: urlObj.searchParams.get('productId') || '',
-            docType: urlObj.searchParams.get('docType') || '',
-            fromDate: urlObj.searchParams.get('fromDate') || '',
-            toDate: urlObj.searchParams.get('toDate') || '',
-            page: urlObj.searchParams.get('page') || 1,
-            limit: urlObj.searchParams.get('limit') || 15,
-          });
+          const auth = authorize(req, 'INVENTORY_VIEW');
+          const result = catalogService.queryStockMovements(
+            {
+              search: urlObj.searchParams.get('search') || '',
+              productId: urlObj.searchParams.get('productId') || '',
+              docType: urlObj.searchParams.get('docType') || '',
+              fromDate: urlObj.searchParams.get('fromDate') || '',
+              toDate: urlObj.searchParams.get('toDate') || '',
+              page: urlObj.searchParams.get('page') || 1,
+              limit: urlObj.searchParams.get('limit') || 15,
+            },
+            { actor: auth.user },
+          );
           return sendJson(res, 200, result);
         }
         if (['DELETE', 'PUT', 'PATCH'].includes(method)) {
@@ -525,8 +529,8 @@ function createApiRouter(db, options = {}) {
 
       // ─── M3: RESTOCK SUGGESTIONS (Gợi ý nhập hàng sắp hết từ SQLite) ───────
       if (method === 'GET' && pathname === '/api/restock-suggestions') {
-        authorize(req, 'PURCHASE_CREATE');
-        return sendJson(res, 200, warehouseService.getRestockSuggestions());
+        const auth = authorize(req, 'PURCHASE_CREATE');
+        return sendJson(res, 200, warehouseService.getRestockSuggestions({ actor: auth.user }));
       }
 
       // ─── M3: PURCHASES (Phiếu nhập hàng — BR-02 & BR-06) ───────────────────
@@ -811,24 +815,30 @@ function createApiRouter(db, options = {}) {
 
       // ─── PHASE 2 (CHẶNG 2): BATCHES, NEAR-EXPIRY & WRITE-OFFS ──────────────
       if (method === 'GET' && pathname === '/api/batches/near-expiry') {
-        authorize(req, 'INVENTORY_VIEW');
-        const result = warehouseService.listNearExpiryBatches({
-          days: urlObj.searchParams.get('days') || '',
-          categoryCode: urlObj.searchParams.get('categoryCode') || '',
-          includeExpired: urlObj.searchParams.get('includeExpired') !== 'false',
-        });
+        const auth = authorize(req, 'INVENTORY_VIEW');
+        const result = warehouseService.listNearExpiryBatches(
+          {
+            days: urlObj.searchParams.get('days') || '',
+            categoryCode: urlObj.searchParams.get('categoryCode') || '',
+            includeExpired: urlObj.searchParams.get('includeExpired') !== 'false',
+          },
+          { actor: auth.user },
+        );
         return sendJson(res, 200, result);
       }
 
       if (method === 'GET' && pathname === '/api/batches') {
-        authorize(req, 'INVENTORY_VIEW');
-        const result = warehouseService.listBatches({
-          productId: urlObj.searchParams.get('productId') || '',
-          categoryCode: urlObj.searchParams.get('categoryCode') || '',
-          search: urlObj.searchParams.get('search') || '',
-          status: urlObj.searchParams.get('status') || '',
-          includeEmpty: urlObj.searchParams.get('includeEmpty') || '',
-        });
+        const auth = authorize(req, 'INVENTORY_VIEW');
+        const result = warehouseService.listBatches(
+          {
+            productId: urlObj.searchParams.get('productId') || '',
+            categoryCode: urlObj.searchParams.get('categoryCode') || '',
+            search: urlObj.searchParams.get('search') || '',
+            status: urlObj.searchParams.get('status') || '',
+            includeEmpty: urlObj.searchParams.get('includeEmpty') || '',
+          },
+          { actor: auth.user },
+        );
         return sendJson(res, 200, result);
       }
 
@@ -1230,15 +1240,18 @@ function createApiRouter(db, options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/orders') {
-        authorize(req, 'ORDER_VIEW');
-        const result = salesService.listOrders({
-          search: urlObj.searchParams.get('search') || '',
-          status: urlObj.searchParams.get('status') || '',
-          paymentMethod: urlObj.searchParams.get('paymentMethod') || '',
-          customerId: urlObj.searchParams.get('customerId') || '',
-          fromDate: urlObj.searchParams.get('fromDate') || '',
-          toDate: urlObj.searchParams.get('toDate') || '',
-        });
+        const auth = authorize(req, 'ORDER_VIEW');
+        const result = salesService.listOrders(
+          {
+            search: urlObj.searchParams.get('search') || '',
+            status: urlObj.searchParams.get('status') || '',
+            paymentMethod: urlObj.searchParams.get('paymentMethod') || '',
+            customerId: urlObj.searchParams.get('customerId') || '',
+            fromDate: urlObj.searchParams.get('fromDate') || '',
+            toDate: urlObj.searchParams.get('toDate') || '',
+          },
+          { actor: auth.user },
+        );
         return sendJson(res, 200, result);
       }
 
@@ -1288,7 +1301,10 @@ function createApiRouter(db, options = {}) {
       const returnApproveMatch = /^\/api\/returns\/([^/]+)\/approve$/.exec(pathname);
       if (method === 'POST' && returnApproveMatch) {
         const auth = authorize(req, 'RETURN_APPROVE');
-        const item = salesService.approveReturn(auth.user, decodeURIComponent(returnApproveMatch[1]));
+        const body = await readJsonBody(req);
+        const item = salesService.approveReturn(auth.user, decodeURIComponent(returnApproveMatch[1]), {
+          refundShiftId: body?.refundShiftId || '',
+        });
         return sendJson(res, 200, { item });
       }
 
@@ -1353,7 +1369,7 @@ function createApiRouter(db, options = {}) {
           auth.permissions.includes('PRODUCT_COST_VIEW');
         const result = reportService.getInventoryReport(
           { categoryCode: urlObj.searchParams.get('categoryCode') || '' },
-          { canViewValuation },
+          { canViewValuation, actor: auth.user },
         );
         return sendJson(res, 200, result);
       }

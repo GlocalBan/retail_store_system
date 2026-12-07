@@ -45,26 +45,43 @@ function ordersView() {
   const summary = apiState.ordersSummary || {};
   const list = apiState.orders || [];
   const p = paginate(list, 'orders');
+  const isShiftScoped = Boolean(summary.shiftScoped) || store.user?.role === 'CASHIER';
 
   return (
     heading(
-      'BÁN HÀNG / ĐƠN HÀNG',
-      'Lịch sử hóa đơn bán hàng',
-      'Tra cứu hóa đơn đã đóng băng giá (Price Snapshot), xem chi tiết, in/tải PDF và theo dõi tình trạng hoàn trả.',
+      isShiftScoped ? 'BÁN HÀNG / ĐƠN HÀNG TRONG CA' : 'BÁN HÀNG / ĐƠN HÀNG',
+      isShiftScoped ? 'Hóa đơn trong ca làm việc' : 'Lịch sử hóa đơn bán hàng',
+      isShiftScoped
+        ? 'Thu ngân chỉ xem hóa đơn và doanh thu phát sinh trong ca làm việc đang mở của chính mình (doanh thu toàn cửa hàng được ẩn).'
+        : 'Tra cứu hóa đơn đã đóng băng giá (Price Snapshot), xem chi tiết, in/tải PDF và theo dõi tình trạng hoàn trả.',
       action('export-orders', 'Xuất CSV', 'download'),
     ) +
     stats([
-      ['Tổng hóa đơn', number(summary.total || 0), 'Đồng bộ từ CSDL SQLite', 'receipt'],
+      [
+        isShiftScoped ? 'Hóa đơn trong ca' : 'Tổng hóa đơn',
+        number(summary.total || 0),
+        isShiftScoped
+          ? summary.currentShiftId
+            ? `Ca ${e(summary.currentShiftId)}`
+            : 'Chưa mở ca bán hàng'
+          : 'Đồng bộ từ CSDL SQLite',
+        'receipt',
+      ],
       ['Đã thanh toán', number(summary.paidCount || 0), 'Hoàn tất, chưa phát sinh trả hàng', 'check'],
       ['Có hoàn trả', number(summary.returnedCount || 0), 'Có hàng hoàn trả hoặc hoàn trả toàn bộ', 'return'],
       [
-        'Doanh thu ròng (BR-08)',
+        isShiftScoped ? 'Doanh thu ca hiện tại' : 'Doanh thu ròng (BR-08)',
         money(summary.netRevenue || 0),
         `Gộp ${money(summary.grossRevenue || 0)} − Hoàn ${money(summary.refundedTotal || 0)}`,
         'cash',
       ],
     ]) +
     `<section class="panel">
+      ${
+        isShiftScoped && !summary.currentShiftId
+          ? '<div class="panel-body" style="padding-bottom:0"><div class="note yellow">Bạn chưa mở ca làm việc. Hãy mở ca tại màn hình POS để ghi nhận và theo dõi hóa đơn trong ca của mình.</div></div>'
+          : ''
+      }
       <div class="panel-head">
         <div>
           <h2>Danh sách hóa đơn (${number(list.length)})</h2>

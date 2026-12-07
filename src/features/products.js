@@ -52,14 +52,16 @@ function productsView() {
     canViewCost
       ? [
           'Giá trị tồn kho',
-          money(summary.totalInventoryValue || 0),
-          `Tổng ${number(summary.totalStockQty || 0)} đơn vị tồn`,
+          summary.totalStockQty === null ? 'Đang kiểm mù' : money(summary.totalInventoryValue || 0),
+          summary.totalStockQty === null
+            ? 'Ẩn tồn tổng khi có phiếu kiểm mù'
+            : `Tổng ${number(summary.totalStockQty || 0)} đơn vị tồn`,
           'receipt',
         ]
       : [
           'Tổng tồn khả dụng',
-          number(summary.totalStockQty || 0),
-          'Ẩn giá vốn theo phân quyền RBAC',
+          summary.totalStockQty === null ? 'Đang kiểm mù' : number(summary.totalStockQty || 0),
+          summary.totalStockQty === null ? 'Ẩn tồn tổng khi có phiếu kiểm mù' : 'Ẩn giá vốn theo phân quyền RBAC',
           'warehouse',
         ],
   ]);
@@ -102,11 +104,14 @@ function productsView() {
     ];
 
     const rows = p.items.map((item) => {
-      const stockBadge = item.isOutOfStock
-        ? '<span class="badge red">Hết hàng</span>'
-        : item.isLowStock
-          ? '<span class="badge yellow">Sắp hết</span>'
-          : '<span class="badge green">Đủ hàng</span>';
+      const isBlindLocked = item.isBlindAuditLocked || item.stockQty === null;
+      const stockBadge = isBlindLocked
+        ? '<span class="badge blue">Đang kiểm mù</span>'
+        : item.isOutOfStock
+          ? '<span class="badge red">Hết hàng</span>'
+          : item.isLowStock
+            ? '<span class="badge yellow">Sắp hết</span>'
+            : '<span class="badge green">Đủ hàng</span>';
 
       const statusBadge = item.active
         ? badge('Đang kinh doanh', 'green')
@@ -178,8 +183,8 @@ function productsView() {
           <div class="sub">ĐVT: <strong>${e(item.unitName)}</strong></div>
         </td>
         <td class="money name">${priceCell}</td>
-        <td class="${item.isLowStock || item.isOutOfStock ? 'negative' : ''}">
-          <div><strong>${number(item.stockQty)}</strong> / ${number(item.minStock)} ${e(item.unitName)}</div>
+        <td class="${!isBlindLocked && (item.isLowStock || item.isOutOfStock) ? 'negative' : ''}">
+          <div>${isBlindLocked ? '<strong>Đang kiểm mù</strong>' : `<strong>${number(item.stockQty)}</strong> / ${number(item.minStock)} ${e(item.unitName)}`}</div>
           <div style="margin-top:4px">${stockBadge}</div>
         </td>
         <td>${statusBadge}</td>

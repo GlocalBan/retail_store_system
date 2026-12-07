@@ -239,7 +239,24 @@ class CatalogService {
 
   // ─── PRODUCTS (BR-01, BR-06) ──────────────────────────────────────────────
 
-  listProducts(filters = {}, { canViewCost = false } = {}) {
+  _getBlindLockedProductIds(actor) {
+    if (!actor || actor.role_code !== 'WAREHOUSE') return new Set();
+    try {
+      const rows = this.db
+        .prepare(
+          `SELECT DISTINCT sai.product_id
+           FROM stock_audit_items sai
+           JOIN stock_audits sa ON sa.id = sai.audit_id
+           WHERE sa.status = 'DangDem'`,
+        )
+        .all();
+      return new Set(rows.map((r) => r.product_id));
+    } catch {
+      return new Set();
+    }
+  }
+
+  listProducts(filters = {}, { canViewCost = false, actor = null } = {}) {
     if (
       filters.minPrice !== undefined &&
       filters.minPrice !== '' &&
@@ -282,8 +299,27 @@ class CatalogService {
       summary.totalInventoryValue = Number(rawSummary.total_inventory_value || 0);
     }
 
+    const blindLocked = this._getBlindLockedProductIds(actor);
+    if (blindLocked.size > 0) {
+      summary.totalStockQty = null;
+      delete summary.totalInventoryValue;
+    }
+
     return {
-      items: rows.map((r) => this._enrichProductDto(toProductDto(r, { canViewCost }), enrichment, today)),
+      items: rows.map((r) => {
+        const enriched = this._enrichProductDto(toProductDto(r, { canViewCost }), enrichment, today);
+        if (blindLocked.has(enriched.id)) {
+          return {
+            ...enriched,
+            stockQty: null,
+            inventoryValue: canViewCost ? null : undefined,
+            nearExpiryQty: null,
+            expiredBatchQty: null,
+            isBlindAuditLocked: true,
+          };
+        }
+        return enriched;
+      }),
       summary,
       filteredCount: rows.length,
     };
@@ -421,18 +457,31 @@ class CatalogService {
     };
   }
 
-  getProduct(id, { canViewCost = false, canViewLedger = false } = {}) {
+  getProduct(id, { canViewCost = false, canViewLedger = false, actor = null } = {}) {
     if (this.repos.batches && typeof this.repos.batches.sweepExpiredBatches === 'function') {
       this.repos.batches.sweepExpiredBatches(todayYmdVn(), id);
     }
     const row = this.repos.products.findById(id);
     if (!row) throw new NotFoundException(`Không tìm thấy sản phẩm mã "${id}".`);
+    const blindLocked = this._getBlindLockedProductIds(actor);
+    const isLocked = blindLocked.has(row.id);
+    const dto = toProductDto(row, { canViewCost });
+    const itemDto = isLocked
+      ? {
+          ...dto,
+          stockQty: null,
+          ...(canViewCost ? { inventoryValue: null } : {}),
+          isBlindAuditLocked: true,
+        }
+      : dto;
     const result = {
-      item: toProductDto(row, { canViewCost }),
+      item: itemDto,
     };
-    if (canViewLedger) {
+    if (canViewLedger && !isLocked) {
       const ledger = this.repos.stockMovements.query({ productId: id, page: 1, limit: 20 });
       result.recentMovements = ledger.items.map(toMovementDto);
+    } else if (canViewLedger && isLocked) {
+      result.recentMovements = [];
     }
     return result;
   }
@@ -1234,7 +1283,7 @@ class CatalogService {
 
   // ─── STOCK MOVEMENTS / THẺ KHO (LichSuTonKho — Immutable) ─────────────────
 
-  queryStockMovements(params = {}) {
+  queryStockMovements(params = {}, { actor = null } = {}) {
     const fromDate = String(params.fromDate || '').trim();
     const toDate = String(params.toDate || '').trim();
     if (fromDate && toDate) {
@@ -1254,9 +1303,22 @@ class CatalogService {
       page: params.page || 1,
       limit: params.limit || 15,
     });
+    const blindLocked = this._getBlindLockedProductIds(actor);
     return {
       ...result,
-      items: result.items.map(toMovementDto),
+      items: result.items.map((row) => {
+        const dto = toMovementDto(row);
+        if (blindLocked.has(dto.productId)) {
+          return {
+            ...dto,
+            stockBefore: null,
+            delta: null,
+            stockAfter: null,
+            isBlindAuditLocked: true,
+          };
+        }
+        return dto;
+      }),
       docTypeLabels: DOC_TYPE_LABELS,
     };
   }

@@ -346,7 +346,15 @@ class OrderRepository {
     return `HD${String(maxNum + 1).padStart(4, '0')}`;
   }
 
-  list({ search = '', status = '', paymentMethod = '', customerId = '', fromDate = '', toDate = '' } = {}) {
+  list({
+    search = '',
+    status = '',
+    paymentMethod = '',
+    customerId = '',
+    shiftId = '',
+    fromDate = '',
+    toDate = '',
+  } = {}) {
     const clauses = [];
     const params = [];
     if (search && search.trim()) {
@@ -367,6 +375,10 @@ class OrderRepository {
     if (customerId && customerId.trim()) {
       clauses.push('o.customer_id = ?');
       params.push(customerId.trim());
+    }
+    if (shiftId && shiftId.trim()) {
+      clauses.push('o.shift_id = ?');
+      params.push(shiftId.trim());
     }
     if (fromDate && fromDate.trim()) {
       clauses.push(
@@ -394,7 +406,8 @@ class OrderRepository {
                 v.name AS voucher_name,
                 (SELECT COUNT(*) FROM order_items oi WHERE oi.order_id = o.id) AS item_count,
                 (SELECT COALESCE(SUM(oi.qty), 0) FROM order_items oi WHERE oi.order_id = o.id) AS total_qty,
-                (SELECT COALESCE(SUM(r.refund_amount), 0) FROM returns r WHERE r.order_id = o.id AND r.status = 'DaXacNhan') AS refunded_amount
+                (SELECT COALESCE(SUM(r.refund_amount), 0) FROM returns r WHERE r.order_id = o.id AND r.status = 'DaXacNhan') AS refunded_amount,
+                (SELECT COALESCE(SUM(r.point_shortfall_deduction), 0) FROM returns r WHERE r.order_id = o.id AND r.status = 'DaXacNhan') AS point_shortfall_total
          FROM orders o
          LEFT JOIN customers c ON c.id = o.customer_id
          JOIN users u ON u.id = o.cashier_id
@@ -419,7 +432,8 @@ class OrderRepository {
                   pr.name AS promotion_name,
                   v.code AS voucher_code,
                   v.name AS voucher_name,
-                  (SELECT COALESCE(SUM(r.refund_amount), 0) FROM returns r WHERE r.order_id = o.id AND r.status = 'DaXacNhan') AS refunded_amount
+                  (SELECT COALESCE(SUM(r.refund_amount), 0) FROM returns r WHERE r.order_id = o.id AND r.status = 'DaXacNhan') AS refunded_amount,
+                  (SELECT COALESCE(SUM(r.point_shortfall_deduction), 0) FROM returns r WHERE r.order_id = o.id AND r.status = 'DaXacNhan') AS point_shortfall_total
            FROM orders o
            LEFT JOIN customers c ON c.id = o.customer_id
            JOIN users u ON u.id = o.cashier_id

@@ -150,13 +150,21 @@ function allocateOrderItemFinancials(orderItems = [], orderById = new Map()) {
       )
     ) {
       for (const item of items) {
+        const lineNetBase = Math.max(
+          0,
+          (Number(item.qty) || 0) * (Number(item.unit_price_snapshot) || 0) - (Number(item.line_discount) || 0),
+        );
+        const promoDiscount = Math.max(0, Number(item.promo_discount) || 0);
         const preTax = Math.max(0, Number(item.pre_tax_line_total) || 0);
+        const pointsDiscount = Math.max(0, lineNetBase - promoDiscount - preTax);
         const collected = Math.max(0, Number(item.paid_line_total) || 0);
         const key = item.id ?? `${item.order_id}:${item.product_id}`;
         allocatedMap.set(key, {
           preTax,
           tax: collected - preTax,
           collected,
+          promoDiscount,
+          pointsDiscount,
         });
       }
       continue;
@@ -164,29 +172,43 @@ function allocateOrderItemFinancials(orderItems = [], orderById = new Map()) {
     const order = orderById.get(orderId) || null;
     const orderTotal = Math.max(0, Number(order?.total_amount ?? items[0].order_total_amount) || 0);
     const orderPreTax = order ? getOrderPreTax(order) : getOrderPreTax(items[0]);
+    const orderInvoiceDisc = Math.max(0, Number(order?.invoice_discount ?? items[0].order_invoice_discount) || 0);
+    const orderPointsDisc = Math.max(0, Number(order?.points_discount ?? items[0].order_points_discount) || 0);
     const bases = items.map((i) =>
       Math.max(0, (Number(i.qty) || 0) * (Number(i.unit_price_snapshot) || 0) - (Number(i.line_discount) || 0)),
     );
     const baseSum = bases.reduce((s, v) => s + v, 0);
     let usedTotal = 0;
     let usedPreTax = 0;
+    let usedInvDisc = 0;
+    let usedPtsDisc = 0;
     items.forEach((item, idx) => {
       let paidTotal = 0;
       let paidPreTax = 0;
+      let invDisc = 0;
+      let ptsDisc = 0;
       if (idx === items.length - 1) {
         paidTotal = Math.max(0, orderTotal - usedTotal);
         paidPreTax = Math.max(0, orderPreTax - usedPreTax);
+        invDisc = Math.max(0, orderInvoiceDisc - usedInvDisc);
+        ptsDisc = Math.max(0, orderPointsDisc - usedPtsDisc);
       } else if (baseSum > 0) {
         paidTotal = Math.floor((orderTotal * bases[idx]) / baseSum);
         paidPreTax = Math.floor((orderPreTax * bases[idx]) / baseSum);
+        invDisc = Math.floor((orderInvoiceDisc * bases[idx]) / baseSum);
+        ptsDisc = Math.floor((orderPointsDisc * bases[idx]) / baseSum);
       }
       usedTotal += paidTotal;
       usedPreTax += paidPreTax;
+      usedInvDisc += invDisc;
+      usedPtsDisc += ptsDisc;
       const key = item.id ?? `${item.order_id}:${item.product_id}`;
       allocatedMap.set(key, {
         preTax: paidPreTax,
         tax: paidTotal - paidPreTax,
         collected: paidTotal,
+        promoDiscount: invDisc,
+        pointsDiscount: ptsDisc,
       });
     });
   }
@@ -257,21 +279,28 @@ function allocateReturnFinancials(validReturns = [], validReturnItems = [], orde
       parentPreTax = splitRefundPreTaxAndTax(parentAmt, oPreTax, oTotal).refundPreTax;
     }
 
+    const parentShortfall = Math.max(0, Number(items[0]?.point_shortfall_deduction) || 0);
     let usedPre = 0;
+    let usedShortfall = 0;
     items.forEach((ri, idx) => {
       const lineAmt = Math.max(0, Number(ri.refund_line_amount) || 0);
       let linePre = 0;
+      let lineShortfall = 0;
       if (idx === items.length - 1) {
         linePre = Math.max(0, parentPreTax - usedPre);
+        lineShortfall = Math.max(0, parentShortfall - usedShortfall);
       } else if (parentAmt > 0) {
         linePre = Math.round((parentPreTax * lineAmt) / parentAmt);
+        lineShortfall = Math.floor((parentShortfall * lineAmt) / parentAmt);
       }
       usedPre += linePre;
+      usedShortfall += lineShortfall;
       const key = ri.id ?? `${ri.return_id}:${ri.product_id}`;
       returnItemSplitMap.set(key, {
         refundTotal: lineAmt,
         refundPreTax: linePre,
         refundTax: lineAmt - linePre,
+        pointShortfall: lineShortfall,
       });
     });
   }
@@ -372,7 +401,13 @@ function computeFinancialMetrics({
     returnCount = filteredReturnIds.size;
     for (const oi of filteredOrderItems) {
       const key = oi.id ?? `${oi.order_id}:${oi.product_id}`;
-      const fin = itemFinMap.get(key) || { preTax: 0, tax: 0, collected: 0 };
+      const fin = itemFinMap.get(key) || {
+        preTax: 0,
+        tax: 0,
+        collected: 0,
+        promoDiscount: 0,
+        pointsDiscount: 0,
+      };
       const lineDisc = Number(oi.line_discount) || 0;
       const lineNetBase = Math.max(0, (Number(oi.qty) || 0) * (Number(oi.unit_price_snapshot) || 0) - lineDisc);
       grossRevenuePreTax += fin.preTax;
@@ -380,13 +415,21 @@ function computeFinancialMetrics({
       grossCollected += fin.collected;
       totalSubtotal += lineNetBase;
       totalLineDiscount += lineDisc;
+      totalInvoiceDiscount += fin.promoDiscount || 0;
+      totalPointsDiscount += fin.pointsDiscount || 0;
     }
     for (const ri of filteredReturnItems) {
       const key = ri.id ?? `${ri.return_id}:${ri.product_id}`;
-      const sp = returnItemSplitMap.get(key) || { refundTotal: 0, refundPreTax: 0, refundTax: 0 };
+      const sp = returnItemSplitMap.get(key) || {
+        refundTotal: 0,
+        refundPreTax: 0,
+        refundTax: 0,
+        pointShortfall: 0,
+      };
       refundTotal += sp.refundTotal;
       refundPreTax += sp.refundPreTax;
       refundTax += sp.refundTax;
+      pointShortfallRecovery += sp.pointShortfall || 0;
     }
   }
 
@@ -1072,12 +1115,29 @@ class ReportService {
     };
   }
 
-  getInventoryReport({ categoryCode = '' } = {}, { canViewValuation = true } = {}) {
+  getInventoryReport({ categoryCode = '' } = {}, { canViewValuation = true, actor = null } = {}) {
     if (this.repos.batches && typeof this.repos.batches.sweepExpiredBatches === 'function') {
       this.repos.batches.sweepExpiredBatches(todayYmdVn());
     }
     const cleanCat = String(categoryCode || '').trim();
     const rows = this.repos.reports.getInventorySnapshot({ categoryCode: cleanCat });
+
+    const blindLocked = new Set();
+    if (actor?.role_code === 'WAREHOUSE') {
+      try {
+        const lockedRows = this.db
+          .prepare(
+            `SELECT DISTINCT sai.product_id
+             FROM stock_audit_items sai
+             JOIN stock_audits sa ON sa.id = sai.audit_id
+             WHERE sa.status = 'DangDem'`,
+          )
+          .all();
+        for (const lr of lockedRows) blindLocked.add(lr.product_id);
+      } catch {
+        // ignore if audit tables unavailable
+      }
+    }
 
     let totalStockQty = 0;
     let totalCostValue = 0;
@@ -1092,24 +1152,27 @@ class ReportService {
     const items = [];
 
     for (const r of rows) {
-      const stockQty = Number(r.stock_qty) || 0;
+      const isLocked = blindLocked.has(r.id);
+      const stockQty = isLocked ? null : Number(r.stock_qty) || 0;
       const minStock = Number(r.min_stock) || 0;
       const costPrice = Number(r.cost_price) || 0;
       const salePrice = Number(r.sale_price) || 0;
-      const costValue = stockQty * costPrice;
-      const retailValue = stockQty * salePrice;
+      const costValue = isLocked ? null : stockQty * costPrice;
+      const retailValue = isLocked ? null : stockQty * salePrice;
       const isActive = r.status === 'DangKinhDoanh';
-      const isOut = isActive && stockQty <= 0;
-      const isLow = isActive && stockQty <= minStock;
+      const isOut = !isLocked && isActive && stockQty <= 0;
+      const isLow = !isLocked && isActive && stockQty <= minStock;
 
       if (isActive) activeSku += 1;
       else inactiveSku += 1;
       if (isOut) outOfStockCount += 1;
       if (isLow) lowStockCount += 1;
 
-      totalStockQty += stockQty;
-      totalCostValue += costValue;
-      totalRetailValue += retailValue;
+      if (!isLocked) {
+        totalStockQty += stockQty;
+        totalCostValue += costValue;
+        totalRetailValue += retailValue;
+      }
 
       if (!catMap.has(r.category_code)) {
         catMap.set(r.category_code, {
@@ -1123,10 +1186,12 @@ class ReportService {
       }
       const c = catMap.get(r.category_code);
       c.skuCount += 1;
-      c.stockQty += stockQty;
-      if (canViewValuation) {
-        c.costValue += costValue;
-        c.retailValue += retailValue;
+      if (!isLocked) {
+        c.stockQty += stockQty;
+        if (canViewValuation) {
+          c.costValue += costValue;
+          c.retailValue += retailValue;
+        }
       }
       if (isLow) c.lowStockCount += 1;
 
@@ -1142,11 +1207,12 @@ class ReportService {
         status: r.status,
         stockQty,
         minStock,
-        deficit: Math.max(0, minStock - stockQty),
+        deficit: isLocked ? null : Math.max(0, minStock - stockQty),
         salePrice,
         ...(canViewValuation ? { costPrice, costValue, retailValue } : {}),
         isLowStock: isLow,
         isOutOfStock: isOut,
+        ...(isLocked ? { isBlindAuditLocked: true } : {}),
       };
       items.push(dto);
       if (isLow) lowStockItems.push(dto);
@@ -1156,6 +1222,7 @@ class ReportService {
       canViewValuation ? (b.costValue || 0) - (a.costValue || 0) : b.stockQty - a.stockQty,
     );
 
+    const hasLocked = blindLocked.size > 0;
     return {
       filters: { categoryCode: cleanCat },
       canViewValuation: Boolean(canViewValuation),
@@ -1163,12 +1230,13 @@ class ReportService {
         totalSku: rows.length,
         activeSku,
         inactiveSku,
-        totalStockQty,
+        totalStockQty: hasLocked ? null : totalStockQty,
+        ...(hasLocked ? { blindLockedCount: blindLocked.size } : {}),
         ...(canViewValuation
           ? {
-              totalCostValue,
-              totalRetailValue,
-              potentialMarginValue: totalRetailValue - totalCostValue,
+              totalCostValue: hasLocked ? null : totalCostValue,
+              totalRetailValue: hasLocked ? null : totalRetailValue,
+              potentialMarginValue: hasLocked ? null : totalRetailValue - totalCostValue,
             }
           : {}),
         lowStockCount,
