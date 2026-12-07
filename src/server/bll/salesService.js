@@ -212,20 +212,16 @@ function proRataByWeights(totalAmount, weights) {
         : Math.floor(total / safeWeights.length),
     );
   }
-  let lastPositiveIdx = -1;
-  safeWeights.forEach((w, idx) => {
-    if (w > 0) lastPositiveIdx = idx;
-  });
-  let allocated = 0;
-  return safeWeights.map((w, idx) => {
-    if (w <= 0) return 0;
-    if (idx === lastPositiveIdx) {
-      return Math.max(0, total - allocated);
-    }
-    const share = Math.floor((total * w) / weightSum);
-    allocated += share;
-    return share;
-  });
+  const shares = safeWeights.map((weight) => Math.floor((total * weight) / weightSum));
+  let remaining = total - shares.reduce((sum, share) => sum + share, 0);
+  for (let index = shares.length - 1; index >= 0 && remaining > 0; index -= 1) {
+    if (safeWeights[index] === 0) continue;
+    const capacity = total <= weightSum ? safeWeights[index] - shares[index] : remaining;
+    const extra = Math.min(remaining, capacity);
+    shares[index] += extra;
+    remaining -= extra;
+  }
+  return shares;
 }
 
 function allocateCheckoutLineFinancials({
@@ -272,9 +268,7 @@ function allocateCheckoutLineFinancials({
     }
   }
 
-  const promoDiscounts = proRataByWeights(invoiceDiscount, eligibleWeights).map((d, i) =>
-    Math.min(lineBases[i], d),
-  );
+  const promoDiscounts = proRataByWeights(invoiceDiscount, eligibleWeights);
   const afterPromos = lineBases.map((b, i) => Math.max(0, b - promoDiscounts[i]));
   const pointDiscounts = proRataByWeights(pointsDiscount, afterPromos);
   const preTaxTotals = afterPromos.map((ap, i) => Math.max(0, ap - pointDiscounts[i]));
@@ -640,17 +634,9 @@ class SalesService {
             Number(p.used_count) < Number(p.usage_limit),
         )
       : rows;
-    const allRows = this.repos.promotions.list({});
     return {
       items: filtered.map((r) => toPromotionDto(r, this.repos.promotions.getProductIds(r.id))),
-      summary: {
-        total: allRows.length,
-        activeCount: allRows.filter((r) => r.status === 'DangDienRa').length,
-        upcomingCount: allRows.filter((r) => r.status === 'SapDienRa').length,
-        pausedCount: allRows.filter((r) => r.status === 'TamDung').length,
-        endedCount: allRows.filter((r) => ['KetThuc', 'DaHuy'].includes(r.status)).length,
-        nearExpiryCount: allRows.filter((r) => r.scope === 'NEAR_EXPIRY').length,
-      },
+      summary: this.repos.promotions.getSummary(),
     };
   }
 
@@ -1130,16 +1116,9 @@ class SalesService {
             Number(v.used_count) < Number(v.usage_limit),
         )
       : rows;
-    const allRows = this.repos.vouchers.list({});
     return {
       items: filtered.map(toVoucherDto),
-      summary: {
-        total: allRows.length,
-        activeCount: allRows.filter((r) => r.status === 'DangDienRa').length,
-        pausedCount: allRows.filter((r) => r.status === 'TamDung').length,
-        endedCount: allRows.filter((r) => ['KetThuc', 'DaHuy'].includes(r.status)).length,
-        totalRedeemed: allRows.reduce((s, r) => s + (Number(r.used_count) || 0), 0),
-      },
+      summary: this.repos.vouchers.getSummary(),
     };
   }
 

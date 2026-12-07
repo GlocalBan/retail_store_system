@@ -159,6 +159,14 @@ function setAuthToken(token) {
   }
 }
 
+function clearLocalSession() {
+  if (typeof clearHeldOrdersStorage === 'function') clearHeldOrdersStorage(getAuthToken());
+  if (typeof resetPosCart === 'function') resetPosCart();
+  setAuthToken('');
+  store.setAuthenticatedUser(null);
+  resetApiCaches();
+}
+
 function resetApiCaches() {
   apiState.staff = [];
   apiState.staffLoaded = false;
@@ -370,10 +378,8 @@ async function apiRequest(method, url, body = null, options = {}) {
     const err = new Error(message);
     err.status = res.status;
     err.code = payload?.error?.code || 'HTTP_ERROR';
-    if (res.status === 401 && !options.skipAuthRedirect) {
-      setAuthToken('');
-      store.setAuthenticatedUser(null);
-      resetApiCaches();
+    if (res.status === 401 && !options.skipAuthRedirect && getAuthToken() === token) {
+      clearLocalSession();
       if (typeof loginScreen === 'function') {
         loginScreen(message);
       }

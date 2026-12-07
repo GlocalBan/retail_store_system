@@ -930,10 +930,24 @@ async function main() {
       `page==='pos' && !document.querySelector('.nav-item[data-page="settings"]')`,
       'cashier role restricts admin screens',
     );
+    const cashierHeldKey = await evaluate(`getHeldOrdersStorageKey()`);
+    await evaluate(`sessionStorage.setItem(${JSON.stringify(cashierHeldKey)}, '[]')`);
     await switchUser('kho');
+    await check(
+      `sessionStorage.getItem(${JSON.stringify(cashierHeldKey)}) === null`,
+      'logout removes held orders for the signed-out user',
+    );
     await check(
       `page==='products' && !document.querySelector('.nav-item[data-page="pos"]')`,
       'warehouse role restricts selling',
+    );
+    const warehouseHeldKey = await evaluate(`getHeldOrdersStorageKey()`);
+    await evaluate(`sessionStorage.setItem(${JSON.stringify(warehouseHeldKey)}, '[]'); apiState.customersSummary.totalOutstandingPoints = 73`);
+    await evaluate(`api.logout()`);
+    assert.equal(await evaluate(`api.listProducts().catch((error) => error.status)`), 401);
+    await check(
+      `!store.user && sessionStorage.getItem(${JSON.stringify(warehouseHeldKey)}) === null && apiState.customersSummary.totalOutstandingPoints === 0`,
+      'expired session clears scoped held orders and the customer summary',
     );
     const cspList = await evaluate(`window.__cspViolations || []`);
     assert.deepEqual(cspList, [], 'No CSP violations in browser');

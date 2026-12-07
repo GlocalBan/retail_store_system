@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { completeStaffOnboarding } = require('./complete-staff-onboarding.cjs');
 const { createServer } = require('../server.js');
 const { createRepositories } = require('../src/server/dal/repositories.js');
 const { WarehouseService, computeWeightedAverageCost } = require('../src/server/bll/warehouseService.js');
@@ -510,7 +511,8 @@ test('P0-F01-08: GRN self-approval is rejected (403 SoD); different approver suc
       body: { fullName: 'Quản lý 2', username: 'quanly2', password: 'password123', role: 'MANAGER', status: 'ACTIVE' },
     });
     assert.equal(createMgr2.status, 201);
-    const quanly2 = await srv.loginAs('quanly2', 'password123');
+    const initialManager2 = await srv.loginAs('quanly2', 'password123');
+    const { token: quanly2 } = await completeStaffOnboarding(srv.reqJson, initialManager2, 'password123');
     const mgr2Confirm = await srv.reqJson('POST', `/api/grns/${grnId}/confirm`, { token: quanly2 });
     assert.equal(mgr2Confirm.status, 200);
     assert.equal(mgr2Confirm.data.item.status, 'DaDuyet');

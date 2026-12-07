@@ -208,45 +208,10 @@ function createLoginRateLimiter(options = {}) {
   };
 }
 
-function isSameOriginStateChange(req) {
-  const secFetch = String(req?.headers?.['sec-fetch-site'] || '')
-    .trim()
-    .toLowerCase();
-  if (secFetch && secFetch !== 'same-origin') {
-    return false;
-  }
-  const reqHost = String(req?.headers?.host || '')
-    .trim()
-    .toLowerCase();
-  const rawOrigin = String(req?.headers?.origin || '').trim();
-  let originHost = '';
-  if (rawOrigin) {
-    try {
-      originHost = new URL(rawOrigin).host.toLowerCase();
-    } catch {
-      return false;
-    }
-    if (!reqHost || originHost !== reqHost) {
-      return false;
-    }
-  }
-  return secFetch === 'same-origin' || (Boolean(originHost) && originHost === reqHost);
-}
-
 function extractToken(req) {
   const authHeader = req.headers.authorization || req.headers.Authorization || '';
   if (typeof authHeader === 'string' && authHeader.startsWith('Bearer ')) {
     return authHeader.slice(7).trim();
-  }
-  const method = String(req?.method || 'GET').toUpperCase();
-  // F-08: Reject cookie fallback on state-changing requests without same-origin proof (CSRF protection)
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(method) && !isSameOriginStateChange(req)) {
-    return '';
-  }
-  const cookieHeader = req.headers.cookie || '';
-  for (const part of cookieHeader.split(';')) {
-    const [k, ...rest] = part.trim().split('=');
-    if (k === 'rf_token') return decodeURIComponent(rest.join('='));
   }
   return '';
 }

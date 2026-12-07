@@ -917,6 +917,7 @@ CREATE TABLE IF NOT EXISTS stock_audits (
   scope_type TEXT NOT NULL DEFAULT 'TOAN_KHO',
   scope_value TEXT NOT NULL DEFAULT '',
   snapshot_at TEXT NOT NULL DEFAULT '',
+  is_blind INTEGER CHECK (is_blind IN (0, 1)),
   requires_recount INTEGER NOT NULL DEFAULT 0,
   requires_admin_approval INTEGER NOT NULL DEFAULT 0,
   note TEXT NOT NULL DEFAULT '',
@@ -1066,6 +1067,7 @@ function runSafeMigrations(db) {
   ensureColumn('stock_audits', 'scope_type', "TEXT NOT NULL DEFAULT 'TOAN_KHO'");
   ensureColumn('stock_audits', 'scope_value', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('stock_audits', 'snapshot_at', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('stock_audits', 'is_blind', 'INTEGER CHECK (is_blind IN (0, 1))');
   ensureColumn('stock_audits', 'requires_recount', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('stock_audits', 'requires_admin_approval', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('stock_audit_items', 'batch_id', 'TEXT');

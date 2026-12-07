@@ -2,6 +2,7 @@
 const { withTransaction } = require('../dal/database.js');
 const { hashPasswordAsync } = require('./security.js');
 const { sanitizeUser } = require('./authService.js');
+const { assertSeparatedStaffContact } = require('./staffContacts.js');
 const { ConflictException, NotFoundException, assertRule } = require('./errors.js');
 
 const USERNAME_REGEX = /^[a-zA-Z0-9_.-]{3,40}$/;
@@ -62,7 +63,6 @@ class StaffService {
     const phone = String(input.phone || '').trim();
     const email = String(input.email || '').trim();
     const status = input.status === 'LOCKED' || input.active === false ? 'LOCKED' : 'ACTIVE';
-    const mustChangePassword = Boolean(input.mustChangePassword || input.must_change_password);
 
     assertRule(fullName.length >= 2 && fullName.length <= 150, 'Họ và tên nhân viên phải từ 2 đến 150 ký tự.', 400);
     assertRule(
@@ -77,29 +77,6 @@ class StaffService {
     const role = this.repos.roles.findByCode(roleCode);
     assertRule(Boolean(role), 'Vai trò được chọn không tồn tại trong hệ thống.', 400);
 
-    // F-06: Chặn Admin tạo tài khoản vận hành (Manager/Cashier/Warehouse) trùng SĐT hoặc Email cá nhân của Admin
-    if (actor && actor.role_code === 'ADMIN' && roleCode !== 'ADMIN') {
-      const normPhone = (v) => String(v || '').replace(/\D+/g, '');
-      const actorPhone = normPhone(actor.phone);
-      const targetPhone = normPhone(phone);
-      const actorEmail = String(actor.email || '').trim().toLowerCase();
-      const targetEmail = email.toLowerCase();
-      if ((actorPhone.length >= 6 && actorPhone === targetPhone) || (actorEmail && actorEmail === targetEmail)) {
-        this.repos.auditLogs?.append({
-          actor,
-          action: 'SECURITY_BLOCKED',
-          entityType: 'User',
-          entityId: username,
-          detail: `Chặn Quản trị viên ${actor.username} tạo tài khoản vận hành (${roleCode}) trùng thông tin liên hệ cá nhân (F-06 SoD).`,
-        });
-        assertRule(
-          false,
-          'Nguyên tắc tách bạch nhiệm vụ (SoD): Quản trị viên không được tạo tài khoản vận hành trùng SĐT hoặc Email cá nhân của mình.',
-          403,
-        );
-      }
-    }
-
     const dup = this.repos.users.findByUsername(username);
     if (dup) {
       throw new ConflictException(`Tên đăng nhập "${username}" đã tồn tại trong hệ thống.`);
@@ -113,6 +90,7 @@ class StaffService {
     }
 
     const passwordHash = await hashPasswordAsync(password);
+    assertSeparatedStaffContact(this.repos, actor, { roleCode, phone, email, entityId: username });
     const created = withTransaction(this.db, () => {
       const record = this.repos.users.create({
         username,
@@ -123,7 +101,7 @@ class StaffService {
         role_code: roleCode,
         supplier_id: roleCode === 'SUPPLIER' ? supplierId : null,
         status,
-        must_change_password: mustChangePassword ? 1 : 0,
+        must_change_password: 1,
       });
       this.repos.auditLogs.append({
         actor,
@@ -172,29 +150,6 @@ class StaffService {
       assertRule(roleCode === 'ADMIN', 'Không thể tự hạ quyền tài khoản Quản trị viên đang đăng nhập.', 400);
     }
 
-    // F-06: Chặn Admin gán thông tin liên hệ cá nhân của mình cho tài khoản vận hành khác
-    if (actor && existing.id !== actor.id && actor.role_code === 'ADMIN' && roleCode !== 'ADMIN') {
-      const normPhone = (v) => String(v || '').replace(/\D+/g, '');
-      const actorPhone = normPhone(actor.phone);
-      const targetPhone = normPhone(phone);
-      const actorEmail = String(actor.email || '').trim().toLowerCase();
-      const targetEmail = email.toLowerCase();
-      if ((actorPhone.length >= 6 && actorPhone === targetPhone) || (actorEmail && actorEmail === targetEmail)) {
-        this.repos.auditLogs?.append({
-          actor,
-          action: 'SECURITY_BLOCKED',
-          entityType: 'User',
-          entityId: existing.id,
-          detail: `Chặn Quản trị viên ${actor.username} cập nhật tài khoản vận hành ${existing.username} (${roleCode}) trùng thông tin liên hệ cá nhân (F-06 SoD).`,
-        });
-        assertRule(
-          false,
-          'Nguyên tắc tách bạch nhiệm vụ (SoD): Quản trị viên không được gán SĐT hoặc Email cá nhân của mình cho tài khoản vận hành.',
-          403,
-        );
-      }
-    }
-
     // Ensure at least one ACTIVE Admin always remains
     if (existing.role_code === 'ADMIN' && (nextStatus !== 'ACTIVE' || roleCode !== 'ADMIN')) {
       const otherAdmins = this.repos.users.countActiveAdmins(existing.id);
@@ -219,24 +174,15 @@ class StaffService {
       status: nextStatus,
     };
 
-    if (input.mustChangePassword !== undefined || input.must_change_password !== undefined) {
-      const rawFlag = input.mustChangePassword !== undefined ? input.mustChangePassword : input.must_change_password;
-      updateFields.must_change_password = rawFlag ? 1 : 0;
+    if (input.mustChangePassword === true || input.must_change_password === true) {
+      updateFields.must_change_password = 1;
     }
 
     const newPassword = typeof input.password === 'string' ? input.password : '';
     if (newPassword.length > 0) {
       assertRule(newPassword.length >= 6 && newPassword.length <= 100, 'Mật khẩu mới phải từ 6 đến 100 ký tự.', 400);
       updateFields.password_hash = await hashPasswordAsync(newPassword);
-      // F-06: Khi Admin đặt lại mật khẩu của nhân sự khác mà không chỉ định cờ rõ ràng, bắt buộc đổi mật khẩu ở lần đăng nhập đầu
-      if (
-        actor &&
-        existing.id !== actor.id &&
-        input.mustChangePassword === undefined &&
-        input.must_change_password === undefined
-      ) {
-        updateFields.must_change_password = 1;
-      }
+      updateFields.must_change_password = 1;
     }
 
     const shouldRevokeSessions =
@@ -244,11 +190,13 @@ class StaffService {
       existing.role_code !== roleCode ||
       nextStatus === 'LOCKED' ||
       (roleCode === 'SUPPLIER' && existing.supplier_id !== supplierId);
-    if (shouldRevokeSessions) {
-      updateFields.token_version = Number(existing.token_version || 1) + 1;
+    if (roleCode !== existing.role_code || phone !== existing.phone || email !== existing.email) {
+      assertSeparatedStaffContact(this.repos, actor, { roleCode, phone, email, id: existing.id });
     }
-
     const updated = withTransaction(this.db, () => {
+      if (shouldRevokeSessions) {
+        updateFields.token_version = Number(this.repos.users.findById(existing.id).token_version || 1) + 1;
+      }
       const rec = this.repos.users.update(existing.id, updateFields);
       const changes = [];
       if (existing.role_code !== rec.role_code) changes.push(`vai trò ${existing.role_code} → ${rec.role_code}`);

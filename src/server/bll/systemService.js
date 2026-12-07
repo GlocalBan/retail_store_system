@@ -1,7 +1,5 @@
 'use strict';
-const crypto = require('node:crypto');
 const { withTransaction } = require('../dal/database.js');
-const { hashPassword } = require('./security.js');
 const { NghiepVuException, NotFoundException, assertRule } = require('./errors.js');
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -442,7 +440,8 @@ class SystemService {
                role_code, supplier_id, status, must_change_password, token_version, created_at, updated_at
              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'LOCKED', 1, 1, ?, ?)`,
           );
-          const lockedStubHash = hashPassword(`locked-${crypto.randomUUID()}`);
+          // Historical accounts have no password until an administrator issues a reset.
+          const lockedStubHash = 'disabled';
           const nowStubIso = new Date().toISOString();
           for (const stub of snapshot.userStubs) {
             if (!stub || typeof stub !== 'object' || Array.isArray(stub)) continue;

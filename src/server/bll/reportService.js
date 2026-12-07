@@ -1122,22 +1122,7 @@ class ReportService {
     const cleanCat = String(categoryCode || '').trim();
     const rows = this.repos.reports.getInventorySnapshot({ categoryCode: cleanCat });
 
-    const blindLocked = new Set();
-    if (actor?.role_code === 'WAREHOUSE') {
-      try {
-        const lockedRows = this.db
-          .prepare(
-            `SELECT DISTINCT sai.product_id
-             FROM stock_audit_items sai
-             JOIN stock_audits sa ON sa.id = sai.audit_id
-             WHERE sa.status = 'DangDem'`,
-          )
-          .all();
-        for (const lr of lockedRows) blindLocked.add(lr.product_id);
-      } catch {
-        // ignore if audit tables unavailable
-      }
-    }
+    const blindLocked = actor?.role_code === 'WAREHOUSE' ? this.repos.stockAudits.getBlindLockedProductIds() : new Set();
 
     let totalStockQty = 0;
     let totalCostValue = 0;

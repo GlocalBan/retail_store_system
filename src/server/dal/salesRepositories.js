@@ -15,6 +15,18 @@ class PromotionRepository {
     return `KM${String(maxNum + 1).padStart(3, '0')}`;
   }
 
+  getSummary() {
+    return this.db.prepare(
+      `SELECT COUNT(*) AS total,
+              COUNT(CASE WHEN status = 'DangDienRa' THEN 1 END) AS activeCount,
+              COUNT(CASE WHEN status = 'SapDienRa' THEN 1 END) AS upcomingCount,
+              COUNT(CASE WHEN status = 'TamDung' THEN 1 END) AS pausedCount,
+              COUNT(CASE WHEN status IN ('KetThuc', 'DaHuy') THEN 1 END) AS endedCount,
+              COUNT(CASE WHEN scope = 'NEAR_EXPIRY' THEN 1 END) AS nearExpiryCount
+       FROM promotions`,
+    ).get();
+  }
+
   list({ search = '', status = '' } = {}) {
     const clauses = [];
     const params = [];

@@ -37,18 +37,7 @@ function handleNavigationAction(a) {
         } catch {
           // Always clear local session even if token already expired
         }
-        setAuthToken('');
-        store.setAuthenticatedUser(null);
-        resetApiCaches();
-        if (typeof resetPosCart === 'function') resetPosCart();
-        if (typeof clearHeldOrdersStorage === 'function') {
-          clearHeldOrdersStorage();
-        } else {
-          posHeldOrders = [];
-          try {
-            sessionStorage.removeItem('rf_pos_held_orders');
-          } catch {}
-        }
+        clearLocalSession();
         productsTab = 'products';
         inventoryTab = 'stock';
         promotionsTab = 'promotions';

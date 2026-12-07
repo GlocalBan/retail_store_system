@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { completeStaffOnboarding } = require('./complete-staff-onboarding.cjs');
 const { createServer } = require('../server.js');
 
 async function startServer(options = {}) {
@@ -62,7 +63,8 @@ async function startServer(options = {}) {
       },
     });
     assert.equal(res.status, 201, `Create manager ${username} failed: ${JSON.stringify(res.data)}`);
-    return loginAs(username, 'password123');
+    const login = await loginAs(username, 'password123');
+    return completeStaffOnboarding(reqRaw, login.token, 'password123');
   }
 
   async function close() {

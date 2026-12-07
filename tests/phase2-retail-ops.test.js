@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { completeStaffOnboarding } = require('./complete-staff-onboarding.cjs');
 const { createServer } = require('../server.js');
 const { createRepositories } = require('../src/server/dal/repositories.js');
 const { WarehouseService } = require('../src/server/bll/warehouseService.js');
@@ -666,7 +667,8 @@ test('P2-05 (2e): Blind Stock Audit masking, Round 2 recount (different actor), 
       },
     });
     assert.equal(createMgr2.status, 201, JSON.stringify(createMgr2.data));
-    const manager2Token = await srv.loginAs('quanly2', 'password123');
+    const initialManager2 = await srv.loginAs('quanly2', 'password123');
+    const { token: manager2Token } = await completeStaffOnboarding(srv.reqJson, initialManager2, 'password123');
     const indMgrApprove = await srv.reqJson('POST', `/api/stock-audits/${auditId}/approve`, { token: manager2Token });
     assert.equal(indMgrApprove.status, 200, JSON.stringify(indMgrApprove.data));
     assert.equal(indMgrApprove.data.item.status, 'DaDuyet');

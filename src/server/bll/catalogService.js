@@ -241,19 +241,7 @@ class CatalogService {
 
   _getBlindLockedProductIds(actor) {
     if (!actor || actor.role_code !== 'WAREHOUSE') return new Set();
-    try {
-      const rows = this.db
-        .prepare(
-          `SELECT DISTINCT sai.product_id
-           FROM stock_audit_items sai
-           JOIN stock_audits sa ON sa.id = sai.audit_id
-           WHERE sa.status = 'DangDem'`,
-        )
-        .all();
-      return new Set(rows.map((r) => r.product_id));
-    } catch {
-      return new Set();
-    }
+    return this.repos.stockAudits.getBlindLockedProductIds();
   }
 
   listProducts(filters = {}, { canViewCost = false, actor = null } = {}) {
@@ -284,7 +272,8 @@ class CatalogService {
       this.repos.batches.sweepExpiredBatches(today);
     }
 
-    const rows = this.repos.products.list(filters);
+    const blindLocked = this._getBlindLockedProductIds(actor);
+    const rows = this.repos.products.list(filters).filter((row) => !filters.stockLevel || !blindLocked.has(row.id));
     const enrichment = this._buildProductBadgeEnrichment(today);
     const rawSummary = this.repos.products.getSummary();
     const summary = {
@@ -299,9 +288,10 @@ class CatalogService {
       summary.totalInventoryValue = Number(rawSummary.total_inventory_value || 0);
     }
 
-    const blindLocked = this._getBlindLockedProductIds(actor);
     if (blindLocked.size > 0) {
       summary.totalStockQty = null;
+      summary.outOfStockCount = null;
+      summary.lowStockCount = null;
       delete summary.totalInventoryValue;
     }
 
@@ -315,6 +305,7 @@ class CatalogService {
             inventoryValue: canViewCost ? null : undefined,
             nearExpiryQty: null,
             expiredBatchQty: null,
+            damagedStockQty: null,
             isBlindAuditLocked: true,
           };
         }
@@ -470,6 +461,7 @@ class CatalogService {
       ? {
           ...dto,
           stockQty: null,
+          damagedStockQty: null,
           ...(canViewCost ? { inventoryValue: null } : {}),
           isBlindAuditLocked: true,
         }

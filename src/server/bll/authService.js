@@ -3,6 +3,8 @@ const { withTransaction } = require('../dal/database.js');
 const { hashPassword, hashPasswordAsync, verifyPasswordAsync, signToken } = require('./security.js');
 const { NghiepVuException, UnauthorizedException, ForbiddenException, assertRule } = require('./errors.js');
 
+const { assertSeparatedStaffContact } = require('./staffContacts.js');
+
 const DUMMY_PASSWORD_HASH = hashPassword('__retailflow_dummy_timing_pad__');
 
 const PROFILE_PHONE_REGEX = /^$|^\+?[\d\s().-]{8,18}$/;
@@ -147,6 +149,9 @@ class AuthService {
     assertRule(PROFILE_PHONE_REGEX.test(phone), 'Số điện thoại không đúng định dạng hợp lệ.', 400);
     assertRule(PROFILE_EMAIL_REGEX.test(email), 'Email không đúng định dạng hợp lệ.', 400);
 
+    if (phone !== existing.phone || email !== existing.email) {
+      assertSeparatedStaffContact(this.repos, actor, { roleCode: existing.role_code, phone, email, id: existing.id });
+    }
     const updated = withTransaction(this.db, () => {
       const rec = this.repos.users.update(existing.id, {
         full_name: fullName,

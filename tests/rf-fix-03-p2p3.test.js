@@ -1,6 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { completeStaffOnboarding } = require('./complete-staff-onboarding.cjs');
 const http = require('node:http');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -264,7 +265,8 @@ test('P2-F07A-01: Write-off approval enforces SoD (creator self-approval -> 403;
       body: { fullName: 'Quản lý 2', username: 'quanly2_wo', password: 'password123', role: 'MANAGER', status: 'ACTIVE' },
     });
     assert.equal(createMgr2.status, 201);
-    const manager2Token = await srv.loginAs('quanly2_wo', 'password123');
+    const initialManager2 = await srv.loginAs('quanly2_wo', 'password123');
+    const { token: manager2Token } = await completeStaffOnboarding(srv.reqJson, initialManager2, 'password123');
     const otherApp = await srv.reqJson('POST', `/api/writeoffs/${wo.data.item.id}/approve`, { token: manager2Token });
     assert.equal(otherApp.status, 200, JSON.stringify(otherApp.data));
     assert.equal(otherApp.data.item.status, 'DaDuyet');
@@ -477,7 +479,8 @@ test('P2-F08B-01: Return approval enforces SoD (creator self-approval -> 403; di
       body: { fullName: 'Quản lý 2', username: 'quanly2_ret', password: 'password123', role: 'MANAGER', status: 'ACTIVE' },
     });
     assert.equal(createMgr2.status, 201);
-    const manager2Token = await srv.loginAs('quanly2_ret', 'password123');
+    const initialManager2 = await srv.loginAs('quanly2_ret', 'password123');
+    const { token: manager2Token } = await completeStaffOnboarding(srv.reqJson, initialManager2, 'password123');
     const mgr2App = await srv.reqJson('POST', `/api/returns/${ret.data.item.id}/approve`, { token: manager2Token });
     assert.equal(mgr2App.status, 200);
     assert.equal(mgr2App.data.item.status, 'DaXacNhan');

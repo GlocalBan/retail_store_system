@@ -233,7 +233,7 @@ function toPurchaseDetailDto(row, extra = {}) {
   };
 }
 
-function toAuditSummaryDto(row) {
+function toAuditSummaryDto(row, blindMask = row.status === 'DangDem') {
   return {
     id: row.id,
     createdBy: row.created_by,
@@ -253,9 +253,9 @@ function toAuditSummaryDto(row) {
     status: row.status,
     statusLabel: AUDIT_STATUS_LABELS[row.status] || row.status,
     itemCount: Number(row.item_count) || 0,
-    diffItemCount: row.status === 'DangDem' ? null : Number(row.diff_item_count) || 0,
-    totalDiffQty: row.status === 'DangDem' ? null : Number(row.total_diff_qty) || 0,
-    totalAbsDiffValue: row.status === 'DangDem' ? null : Number(row.total_abs_diff_value) || 0,
+    diffItemCount: blindMask ? null : Number(row.diff_item_count) || 0,
+    totalDiffQty: blindMask ? null : Number(row.total_diff_qty) || 0,
+    totalAbsDiffValue: blindMask ? null : Number(row.total_abs_diff_value) || 0,
     createdAt: row.created_at,
     approvedAt: row.approved_at || null,
   };
@@ -864,24 +864,14 @@ class WarehouseService {
 
   _getBlindLockedProductIds(actor) {
     if (!actor || actor.role_code !== 'WAREHOUSE') return new Set();
-    try {
-      const rows = this.db
-        .prepare(
-          `SELECT DISTINCT sai.product_id
-           FROM stock_audit_items sai
-           JOIN stock_audits sa ON sa.id = sai.audit_id
-           WHERE sa.status = 'DangDem'`,
-        )
-        .all();
-      return new Set(rows.map((r) => r.product_id));
-    } catch {
-      return new Set();
-    }
+    return this.repos.stockAudits.getBlindLockedProductIds();
   }
 
   _shouldBlindMask(auditRow, actor) {
-    if (!auditRow || auditRow.status !== 'DangDem') return false;
     if (!actor) return false;
+    const activeBlindAudit = ['DangDem', 'ChoDemLai'].includes(auditRow.status) ||
+      (auditRow.status === 'ChoDuyet' && auditRow.is_blind !== 0);
+    if (!activeBlindAudit) return false;
     // Nhân viên kho hoặc người được giao kiểm đếm không phải Quản lý sẽ bị ẩn số sổ sách khi đang đếm mù
     if (actor.role_code === 'WAREHOUSE') return true;
     if (actor.id === auditRow.assigned_to && actor.role_code !== 'MANAGER') return true;
@@ -918,7 +908,7 @@ class WarehouseService {
     return { reasonCode: 'KHAC', reason: freeText };
   }
 
-  listStockAudits(filters = {}) {
+  listStockAudits(filters = {}, actor = null) {
     const fromDate = String(filters.fromDate || '').trim();
     const toDate = String(filters.toDate || '').trim();
     validateDateRange(fromDate, toDate);
@@ -931,7 +921,7 @@ class WarehouseService {
     });
     const allRows = this.repos.stockAudits.list({});
     return {
-      items: rows.map(toAuditSummaryDto),
+      items: rows.map((row) => toAuditSummaryDto(row, row.status === 'DangDem' || this._shouldBlindMask(row, actor))),
       reasonCodes: AUDIT_REASON_CODES,
       summary: {
         total: allRows.length,
@@ -1207,7 +1197,7 @@ class WarehouseService {
       });
       return result;
     });
-    return toAuditDetailDto(updated);
+    return toAuditDetailDto(updated, { blindMask: this._shouldBlindMask(updated, actor) });
   }
 
   /**
@@ -1296,7 +1286,7 @@ class WarehouseService {
       });
       return result;
     });
-    return toAuditDetailDto(updated);
+    return toAuditDetailDto(updated, { blindMask: this._shouldBlindMask(updated, actor) });
   }
 
   /**

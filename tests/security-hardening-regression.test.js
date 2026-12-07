@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { completeStaffOnboarding } = require('./complete-staff-onboarding.cjs');
 const { createServer } = require('../server.js');
 
 async function startServer() {
@@ -194,7 +195,8 @@ test('SEC-04: Purchase & Supplier Return SoD + pending write-off/return batch ov
       body: { fullName: 'Quản lý 2', username: 'quanly2_sec', password: 'password123', role: 'MANAGER', status: 'ACTIVE' },
     });
     assert.equal(createMgr2.status, 201);
-    const manager2 = await srv.loginAs('quanly2_sec', 'password123');
+    const initialManager2 = await srv.loginAs('quanly2_sec', 'password123');
+    const manager2 = await completeStaffOnboarding(srv.reqRaw, initialManager2.token, 'password123');
 
     // Manager creates Draft PO -> self-confirm MUST fail 403 SoD; Admin blocked 403; Manager2 confirms -> 200
     const poRes = await srv.reqRaw('POST', '/api/purchases', {

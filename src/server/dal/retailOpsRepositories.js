@@ -521,6 +521,18 @@ class VoucherRepository {
       .all(...params);
   }
 
+  getSummary() {
+    return this.db.prepare(
+      `SELECT COUNT(*) AS total,
+              COUNT(CASE WHEN status = 'DangDienRa' THEN 1 END) AS activeCount,
+              COUNT(CASE WHEN status = 'TamDung' THEN 1 END) AS pausedCount,
+              COUNT(CASE WHEN status IN ('KetThuc', 'DaHuy') THEN 1 END) AS endedCount,
+              COALESCE(SUM(used_count), 0) AS totalRedeemed,
+              (SELECT COALESCE(SUM(discount_amount), 0) FROM voucher_redemptions) AS totalRedeemedAmount
+       FROM vouchers`,
+    ).get();
+  }
+
   findById(id) {
     return this.db.prepare('SELECT * FROM vouchers WHERE id = ?').get(id) || null;
   }

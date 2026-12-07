@@ -915,17 +915,23 @@ function resetPosCart() {
   customerSearchState.customerId = '';
 }
 
-function getHeldOrdersStorageKey() {
-  const uid = store?.user?.id;
+function getHeldOrdersStorageKey(uid = store?.user?.id) {
   return uid ? `rf_pos_held_orders_${uid}` : '';
 }
 
-function clearHeldOrdersStorage() {
+function clearHeldOrdersStorage(token = '') {
   posHeldOrders = [];
   try {
-    const key = getHeldOrdersStorageKey();
-    if (key) sessionStorage.removeItem(key);
     sessionStorage.removeItem('rf_pos_held_orders');
+    let uid = store?.user?.id;
+    if (!uid && token) {
+      // A session may expire during bootstrap, before the authenticated user is loaded.
+      // The token subject is only used to remove browser storage for that user.
+      const payload = atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'));
+      uid = JSON.parse(new TextDecoder().decode(Uint8Array.from(payload, (char) => char.charCodeAt(0)))).sub;
+    }
+    const key = getHeldOrdersStorageKey(uid);
+    if (key) sessionStorage.removeItem(key);
   } catch {
     // ignore storage errors
   }

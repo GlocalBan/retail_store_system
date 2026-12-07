@@ -248,6 +248,64 @@ test('AUDIT-F02: Scoped PRODUCT promo partial return preserves non-eligible refu
 
     const promoAfter = srv.db.prepare('SELECT used_count FROM promotions WHERE code = ?').get('F02ELIG20');
     assert.equal(Number(promoAfter.used_count), 0, 'Full return must restore promotion usage count');
+
+    const voucher = await srv.reqRaw('POST', '/api/vouchers', {
+      token: quanly.token,
+      body: {
+        code: 'F02VOUCHER', name: 'Voucher Audit F02', discountType: 'FIXED', discountValue: 1000,
+        minOrderAmount: 0, usageLimit: 5, startDate: addDaysYmd(-1), endDate: addDaysYmd(30), status: 'DangDienRa',
+      },
+    });
+    assert.equal(voucher.status, 201);
+    const vouchersBefore = await srv.reqRaw('GET', '/api/vouchers', { token: quanly.token });
+    const voucherOrder = await srv.reqRaw('POST', '/api/pos/checkout', {
+      token: thungan.token,
+      body: { items: [{ productId: eligId, qty: 1 }], customerId: 'KH001', voucherCode: 'F02VOUCHER',
+        paymentMethod: 'VIETQR', paymentRef: 'QR-F02-VOUCHER' },
+    });
+    assert.equal(voucherOrder.status, 201);
+    const withRedemption = await srv.reqRaw('GET', '/api/vouchers', { token: quanly.token });
+    assert.equal(withRedemption.data.summary.totalRedeemed, vouchersBefore.data.summary.totalRedeemed + 1);
+    assert.equal(withRedemption.data.summary.totalRedeemedAmount, vouchersBefore.data.summary.totalRedeemedAmount + 1000);
+    const returnedVoucher = await srv.reqRaw('POST', '/api/returns', {
+      token: thungan.token,
+      body: { orderId: voucherOrder.data.item.id, items: [{ productId: eligId, qty: 1 }],
+        reason: 'Hoàn lại toàn bộ đơn có voucher', restock: true },
+    });
+    assert.equal(returnedVoucher.status, 201);
+    const approvedVoucherReturn = await srv.reqRaw('POST', `/api/returns/${returnedVoucher.data.item.id}/approve`, {
+      token: quanly.token, body: {},
+    });
+    assert.equal(approvedVoucherReturn.status, 200);
+    const vouchersAfter = await srv.reqRaw('GET', '/api/vouchers', { token: quanly.token });
+    assert.deepEqual(vouchersAfter.data.summary, vouchersBefore.data.summary);
+
+    srv.db.prepare('UPDATE product_batches SET expiry_date = ? WHERE product_id = ?').run(addDaysYmd(2), eligId);
+    for (const scope of ['CATEGORY', 'NEAR_EXPIRY']) {
+      const code = `F02${scope.replace('_', '')}`;
+      const scopedPromo = await srv.reqRaw('POST', '/api/promotions', {
+        token: quanly.token,
+        body: {
+          code, name: `Kiểm thử ${scope}`, scope, categoryCode: 'DM01', nearExpiryDays: 5,
+          discountType: 'PERCENT', discountValue: 20, minOrderAmount: 0,
+          usageLimit: 5, startDate: addDaysYmd(-1), endDate: addDaysYmd(30), status: 'DangDienRa',
+        },
+      });
+      assert.equal(scopedPromo.status, 201, JSON.stringify(scopedPromo.data));
+      const scopedOrder = await srv.reqRaw('POST', '/api/pos/checkout', {
+        token: thungan.token,
+        body: {
+          items: [{ productId: eligId, qty: 1 }, { productId: nonId, qty: 1 }],
+          promotionCode: code, paymentMethod: 'VIETQR', paymentRef: `QR-${code}`,
+        },
+      });
+      assert.equal(scopedOrder.status, 201, JSON.stringify(scopedOrder.data));
+      const lines = srv.db.prepare('SELECT product_id, promo_discount, paid_line_total FROM order_items WHERE order_id = ?')
+        .all(scopedOrder.data.item.id);
+      assert.equal(lines.find((line) => line.product_id === eligId).promo_discount, 4000);
+      assert.equal(lines.find((line) => line.product_id === nonId).promo_discount, 0);
+      assert.equal(lines.reduce((sum, line) => sum + line.paid_line_total, 0), scopedOrder.data.item.totalAmount);
+    }
   } finally {
     await srv.close();
   }
@@ -262,6 +320,13 @@ test('AUDIT-F03: Vietnam +07:00 timezone boundary applies uniformly across order
 
     const ord = srv.db.prepare('SELECT id FROM orders LIMIT 1').get();
     srv.db.prepare('UPDATE orders SET created_at = ? WHERE id = ?').run(targetIso, ord.id);
+    const createdPurchase = await srv.reqRaw('POST', '/api/purchases', {
+      token: quanly.token,
+      body: { supplierId: 'NCC003', items: [{ productId: 'SP006', qty: 1, unitCost: 45000, expiryDate: addDaysYmd(30) }] },
+    });
+    assert.equal(createdPurchase.status, 201, JSON.stringify(createdPurchase.data));
+    const purchase = createdPurchase.data.item;
+    srv.db.prepare('UPDATE purchases SET created_at = ? WHERE id = ?').run(targetIso, purchase.id);
     srv.db
       .prepare(
         `INSERT INTO audit_logs (actor_id, actor_username, actor_name, actor_role, action, entity_type, entity_id, detail, created_at)
@@ -278,6 +343,10 @@ test('AUDIT-F03: Vietnam +07:00 timezone boundary applies uniformly across order
       token: quanly.token,
     });
     assert.ok(!ordersJun14.data.items.some((o) => o.id === ord.id));
+    const purchasesJun15 = await srv.reqRaw('GET', '/api/purchases?fromDate=2026-06-15&toDate=2026-06-15', { token: quanly.token });
+    const purchasesJun14 = await srv.reqRaw('GET', '/api/purchases?fromDate=2026-06-14&toDate=2026-06-14', { token: quanly.token });
+    assert.ok(purchasesJun15.data.items.some((item) => item.id === purchase.id));
+    assert.ok(!purchasesJun14.data.items.some((item) => item.id === purchase.id));
 
     const logsJun15 = await srv.reqRaw('GET', '/api/audit-logs?fromDate=2026-06-15&toDate=2026-06-15&action=TEST_TZ', {
       token: admin.token,
@@ -344,6 +413,21 @@ test('AUDIT-F04: Blind audit masks stock across all WAREHOUSE endpoints, drops 5
     // MANAGER is not masked
     const mgrProdOne = await srv.reqRaw('GET', `/api/products/${samplePid}`, { token: quanly.token });
     assert.equal(typeof mgrProdOne.data.item.stockQty, 'number');
+
+    const counted = await srv.reqRaw('POST', `/api/stock-audits/${audit.id}/count`, {
+      token: kho.token,
+      body: { items: audit.items.map((item, index) => ({
+        productId: item.productId,
+        actualQty: item.systemQty + (index === 0 ? 10000 : 0),
+      })) },
+    });
+    assert.equal(counted.status, 200);
+    assert.equal(counted.data.item.status, 'ChoDemLai');
+    assert.equal(counted.data.item.items[0].systemQty, null);
+    const pendingList = await srv.reqRaw('GET', '/api/stock-audits?status=ChoDemLai', { token: kho.token });
+    assert.equal(pendingList.data.items.find((item) => item.id === audit.id).totalDiffQty, null);
+    const recountInventory = await srv.reqRaw('GET', `/api/products/${samplePid}`, { token: kho.token });
+    assert.equal(recountInventory.data.item.stockQty, null);
 
     // Cancel blind audit -> WAREHOUSE unmasked again
     const cancelRes = await srv.reqRaw('POST', `/api/stock-audits/${audit.id}/cancel`, {
@@ -474,23 +558,35 @@ test('AUDIT-F06: ADMIN cannot share contact info with operational staff (403 SoD
         role: 'CASHIER',
         phone: '0988777666',
         email: 'staff.ok@rf.vn',
+        mustChangePassword: false,
       },
     });
     assert.equal(created.status, 201);
+    assert.equal(created.data.item.mustChangePassword, true);
     const sid = created.data.item.id;
+    const initialLogin = await srv.loginAs('valid_staff_f06', 'Password123');
+    const blockedBeforeReset = await srv.reqRaw('GET', '/api/orders', { token: initialLogin.token });
+    assert.equal(blockedBeforeReset.data.error.code, 'MUST_CHANGE_PASSWORD');
 
     const updateSock = await srv.reqRaw('PUT', `/api/staff/${sid}`, {
       token: admin.token,
       body: { email: 'admin.personal@rf.vn' },
     });
     assert.equal(updateSock.status, 403);
+    const adminProfile = await srv.reqRaw('PATCH', '/api/auth/me', {
+      token: admin.token,
+      body: { phone: '+84 988 777 666' },
+    });
+    assert.equal(adminProfile.status, 403);
 
     const resetPw = await srv.reqRaw('PUT', `/api/staff/${sid}`, {
       token: admin.token,
-      body: { password: 'NewResetPassword1' },
+      body: { password: 'NewResetPassword1', mustChangePassword: false },
     });
     assert.equal(resetPw.status, 200);
     assert.equal(resetPw.data.item.mustChangePassword, true);
+    const revoked = await srv.reqRaw('GET', '/api/auth/me', { token: initialLogin.token });
+    assert.equal(revoked.status, 401);
 
     const resetLog = srv.db
       .prepare("SELECT action FROM audit_logs WHERE entity_id = ? AND action = 'STAFF_PASSWORD_RESET' LIMIT 1")
@@ -646,7 +742,15 @@ test('AUDIT-F08 & F09: Cookie CSRF block, TRUST_PROXY, rotating-IP per-account l
       },
       body: { name: 'SameOrigin Cookie OK', phone: '0900111224' },
     });
-    assert.equal(sameOriginCookie.status, 201);
+    assert.equal(sameOriginCookie.status, 401);
+    assert.equal((await srv.reqRaw('GET', '/api/auth/me', {
+      headers: { Cookie: `rf_token=${quanly.token}` },
+    })).status, 401);
+    const bearerWrite = await srv.reqRaw('POST', '/api/customers', {
+      token: quanly.token,
+      body: { name: 'Bearer request', phone: '0900111224' },
+    });
+    assert.equal(bearerWrite.status, 201);
 
     // 4 failed logins across 4 distinct IPs lock the username on 5th IP
     for (let i = 1; i <= 4; i++) {
@@ -687,6 +791,9 @@ test('AUDIT-F10..F14: UI markup, RBAC config cleanup, bundle pruning & static as
 
   const purchaseJs = fs.readFileSync(path.join(ROOT_DIR, 'src/features/purchases.js'), 'utf8');
   assert.match(purchaseJs, /po\.status === 'NCCPhanHoi'.*purchase-agree/);
+  for (const line of purchaseJs.split('\n').filter((row) => row.includes("action('purchase-agree'"))) {
+    assert.match(line, /po\.status === 'NCCPhanHoi'/);
+  }
 
   const posJs = fs.readFileSync(path.join(ROOT_DIR, 'src/features/pos.js'), 'utf8');
   assert.match(posJs, /rf_pos_held_orders_\$\{uid\}/);

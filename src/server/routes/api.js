@@ -743,13 +743,13 @@ function createApiRouter(db, options = {}) {
       // ─── M3: STOCK AUDITS (Phiếu kiểm kê kho — BR-06) ──────────────────────
       if (pathname === '/api/stock-audits') {
         if (method === 'GET') {
-          authorize(req, 'INVENTORY_VIEW');
+          const auth = authorize(req, 'INVENTORY_VIEW');
           const result = warehouseService.listStockAudits({
             search: urlObj.searchParams.get('search') || '',
             status: urlObj.searchParams.get('status') || '',
             fromDate: urlObj.searchParams.get('fromDate') || '',
             toDate: urlObj.searchParams.get('toDate') || '',
-          });
+          }, auth.user);
           return sendJson(res, 200, result);
         }
         if (method === 'POST') {

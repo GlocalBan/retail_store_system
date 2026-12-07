@@ -262,6 +262,16 @@ class StockAuditRepository {
     this.db = db;
   }
 
+  getBlindLockedProductIds() {
+    const rows = this.db.prepare(
+      `SELECT DISTINCT i.product_id FROM stock_audit_items i
+        JOIN stock_audits a ON a.id = i.audit_id
+        WHERE a.status IN ('DangDem', 'ChoDemLai')
+           OR (a.status = 'ChoDuyet' AND a.is_blind IS NOT 0)`,
+    ).all();
+    return new Set(rows.map((row) => row.product_id));
+  }
+
   nextId() {
     const rows = this.db.prepare(`SELECT id FROM stock_audits WHERE id LIKE 'KK%'`).all();
     let maxNum = 0;
@@ -387,9 +397,9 @@ class StockAuditRepository {
       .prepare(
         `INSERT INTO stock_audits (
            id, created_by, assigned_to, recount_by, approved_by,
-           scope_type, scope_value, snapshot_at, requires_recount, requires_admin_approval,
+           scope_type, scope_value, snapshot_at, is_blind, requires_recount, requires_admin_approval,
            note, status, created_at, approved_at
-         ) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+         ) VALUES (?, ?, ?, NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
       )
       .run(
         id,
@@ -398,6 +408,7 @@ class StockAuditRepository {
         header.scope_type || 'TOAN_KHO',
         header.scope_value || '',
         header.snapshot_at || nowIso,
+        header.status === 'DangDem' ? 1 : 0,
         header.requires_recount ? 1 : 0,
         header.requires_admin_approval ? 1 : 0,
         header.note || '',

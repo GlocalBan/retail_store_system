@@ -728,7 +728,7 @@ async function purchaseDetail(purchaseId, isPortal = false) {
       ${!isPortal && isDraft ? action('purchase-edit', 'Sửa nháp', 'edit', '', `data-id="${e(po.id)}"`) : ''}
       ${!isPortal && isDraft ? action('purchase-send', 'Gửi NCC', 'arrow', 'teal', `data-id="${e(po.id)}"`) : ''}
       ${!isPortal && po.status === 'NCCPhanHoi' && canApprove ? action('purchase-counter', 'Thương lượng lại', 'edit', 'warning', `data-id="${e(po.id)}"`) : ''}
-      ${!isPortal && ['GuiNCC', 'NCCPhanHoi', 'ThuongLuong'].includes(po.status) && canApprove ? action('purchase-agree', 'Chốt thỏa thuận', 'check', 'teal', `data-id="${e(po.id)}"`) : ''}
+      ${!isPortal && po.status === 'NCCPhanHoi' && canApprove ? action('purchase-agree', 'Chốt thỏa thuận', 'check', 'teal', `data-id="${e(po.id)}"`) : ''}
       ${!isPortal && ['DaThongNhat', 'DangNhanHang'].includes(po.status) ? action('grn-new', 'Lập phiếu nhận (GRN)', 'truck', 'primary', `data-purchase-id="${e(po.id)}"`) : ''}
       ${!isPortal && isDraft && canApprove ? action('purchase-cancel', 'Hủy phiếu', 'trash', 'danger', `data-id="${e(po.id)}"`) : ''}
       ${!isPortal && isDraft && canApprove ? action('purchase-confirm', 'Duyệt nhập trực tiếp', 'check', 'primary', `data-id="${e(po.id)}"`) : ''}
