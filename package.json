@@ -28,7 +28,7 @@
     "test:browser": "node tests/browser.cjs"
   },
   "devDependencies": {
-    "prettier": "^3.10.1"
+    "prettier": "^3.10.2"
   },
   "dependencies": {
     "@fontsource/be-vietnam-pro": "^5.3.0",
