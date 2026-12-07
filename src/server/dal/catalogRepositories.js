@@ -596,11 +596,15 @@ class StockMovementRepository {
       params.push(docType.trim());
     }
     if (fromDate && fromDate.trim()) {
-      clauses.push('substr(sm.created_at, 1, 10) >= ?');
+      clauses.push(
+        "(CASE WHEN length(sm.created_at) <= 10 THEN substr(sm.created_at, 1, 10) ELSE date(sm.created_at, '+7 hours') END) >= ?",
+      );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
-      clauses.push('substr(sm.created_at, 1, 10) <= ?');
+      clauses.push(
+        "(CASE WHEN length(sm.created_at) <= 10 THEN substr(sm.created_at, 1, 10) ELSE date(sm.created_at, '+7 hours') END) <= ?",
+      );
       params.push(toDate.trim());
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';

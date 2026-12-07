@@ -139,6 +139,28 @@ function allocateOrderItemFinancials(orderItems = [], orderById = new Map()) {
   }
   const allocatedMap = new Map();
   for (const [orderId, items] of byOrder.entries()) {
+    if (
+      items.length > 0 &&
+      items.every(
+        (i) =>
+          i.paid_line_total !== null &&
+          i.paid_line_total !== undefined &&
+          i.pre_tax_line_total !== null &&
+          i.pre_tax_line_total !== undefined,
+      )
+    ) {
+      for (const item of items) {
+        const preTax = Math.max(0, Number(item.pre_tax_line_total) || 0);
+        const collected = Math.max(0, Number(item.paid_line_total) || 0);
+        const key = item.id ?? `${item.order_id}:${item.product_id}`;
+        allocatedMap.set(key, {
+          preTax,
+          tax: collected - preTax,
+          collected,
+        });
+      }
+      continue;
+    }
     const order = orderById.get(orderId) || null;
     const orderTotal = Math.max(0, Number(order?.total_amount ?? items[0].order_total_amount) || 0);
     const orderPreTax = order ? getOrderPreTax(order) : getOrderPreTax(items[0]);

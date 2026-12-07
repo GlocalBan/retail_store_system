@@ -60,7 +60,8 @@ class ReportRepository {
     return this.db
       .prepare(
         `SELECT oi.id, oi.order_id, oi.product_id, oi.product_name_snapshot,
-                oi.unit_price_snapshot, oi.unit_cost_snapshot, oi.qty, oi.line_discount, oi.returned_qty,
+                oi.unit_price_snapshot, oi.unit_cost_snapshot, oi.qty, oi.line_discount,
+                oi.promo_discount, oi.pre_tax_line_total, oi.paid_line_total, oi.returned_qty,
                 o.created_at AS order_created_at,
                 o.payment_method,
                 o.subtotal AS order_subtotal,

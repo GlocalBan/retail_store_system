@@ -815,6 +815,9 @@ CREATE TABLE IF NOT EXISTS order_items (
   unit_cost_snapshot INTEGER NOT NULL CHECK (unit_cost_snapshot >= 0),
   qty INTEGER NOT NULL CHECK (qty > 0),
   line_discount INTEGER NOT NULL DEFAULT 0 CHECK (line_discount >= 0),
+  promo_discount INTEGER NOT NULL DEFAULT 0 CHECK (promo_discount >= 0),
+  pre_tax_line_total INTEGER,
+  paid_line_total INTEGER,
   returned_qty INTEGER NOT NULL DEFAULT 0 CHECK (returned_qty >= 0),
   FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
   FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE RESTRICT
@@ -1088,6 +1091,9 @@ function runSafeMigrations(db) {
   ensureColumn('returns', 'points_restored', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('returns', 'points_clawback', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('returns', 'point_shortfall_deduction', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('order_items', 'promo_discount', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('order_items', 'pre_tax_line_total', 'INTEGER');
+  ensureColumn('order_items', 'paid_line_total', 'INTEGER');
   db.exec('CREATE INDEX IF NOT EXISTS idx_returns_refund_shift ON returns(refund_shift_id)');
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency_key ON orders(idempotency_key) WHERE idempotency_key IS NOT NULL',

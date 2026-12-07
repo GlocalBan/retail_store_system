@@ -128,6 +128,13 @@ class PromotionRepository {
     this.db.prepare('UPDATE promotions SET used_count = used_count + 1 WHERE id = ?').run(id);
     return this.findById(id);
   }
+
+  decrementUsedCount(id) {
+    this.db
+      .prepare('UPDATE promotions SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END WHERE id = ?')
+      .run(id);
+    return this.findById(id);
+  }
 }
 
 class CustomerRepository {
@@ -362,11 +369,15 @@ class OrderRepository {
       params.push(customerId.trim());
     }
     if (fromDate && fromDate.trim()) {
-      clauses.push('substr(o.created_at, 1, 10) >= ?');
+      clauses.push(
+        "(CASE WHEN length(o.created_at) <= 10 THEN substr(o.created_at, 1, 10) ELSE date(o.created_at, '+7 hours') END) >= ?",
+      );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
-      clauses.push('substr(o.created_at, 1, 10) <= ?');
+      clauses.push(
+        "(CASE WHEN length(o.created_at) <= 10 THEN substr(o.created_at, 1, 10) ELSE date(o.created_at, '+7 hours') END) <= ?",
+      );
       params.push(toDate.trim());
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -510,8 +521,8 @@ class OrderRepository {
       INSERT INTO order_items (
         order_id, product_id, product_name_snapshot,
         unit_price_snapshot, unit_cost_snapshot,
-        qty, line_discount, returned_qty
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+        qty, line_discount, promo_discount, pre_tax_line_total, paid_line_total, returned_qty
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
     `);
     for (const item of items) {
       insertItem.run(
@@ -522,6 +533,9 @@ class OrderRepository {
         item.unit_cost_snapshot,
         item.qty,
         item.line_discount || 0,
+        item.promo_discount || 0,
+        item.pre_tax_line_total !== undefined ? item.pre_tax_line_total : null,
+        item.paid_line_total !== undefined ? item.paid_line_total : null,
       );
     }
     return this.findById(id);
@@ -623,11 +637,15 @@ class ReturnRepository {
       params.push(orderId.trim());
     }
     if (fromDate && fromDate.trim()) {
-      clauses.push('substr(r.created_at, 1, 10) >= ?');
+      clauses.push(
+        "(CASE WHEN length(r.created_at) <= 10 THEN substr(r.created_at, 1, 10) ELSE date(r.created_at, '+7 hours') END) >= ?",
+      );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
-      clauses.push('substr(r.created_at, 1, 10) <= ?');
+      clauses.push(
+        "(CASE WHEN length(r.created_at) <= 10 THEN substr(r.created_at, 1, 10) ELSE date(r.created_at, '+7 hours') END) <= ?",
+      );
       params.push(toDate.trim());
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';

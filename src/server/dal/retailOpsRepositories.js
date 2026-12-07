@@ -345,11 +345,15 @@ class WriteOffRepository {
       params.push(q, q, q);
     }
     if (fromDate && fromDate.trim()) {
-      clauses.push('substr(w.created_at, 1, 10) >= ?');
+      clauses.push(
+        "(CASE WHEN length(w.created_at) <= 10 THEN substr(w.created_at, 1, 10) ELSE date(w.created_at, '+7 hours') END) >= ?",
+      );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
-      clauses.push('substr(w.created_at, 1, 10) <= ?');
+      clauses.push(
+        "(CASE WHEN length(w.created_at) <= 10 THEN substr(w.created_at, 1, 10) ELSE date(w.created_at, '+7 hours') END) <= ?",
+      );
       params.push(toDate.trim());
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -598,6 +602,20 @@ class VoucherRepository {
       )
       .run(genId('VCR'), voucherId, orderId, customerId || null, discountAmount, nowIso);
     this.db.prepare('UPDATE vouchers SET used_count = used_count + 1 WHERE id = ?').run(voucherId);
+  }
+
+  rollbackRedemptionForOrder(voucherId, orderId) {
+    if (!voucherId || !orderId) return false;
+    const del = this.db
+      .prepare('DELETE FROM voucher_redemptions WHERE voucher_id = ? AND order_id = ?')
+      .run(voucherId, orderId);
+    if (Number(del.changes) > 0) {
+      this.db
+        .prepare('UPDATE vouchers SET used_count = CASE WHEN used_count > 0 THEN used_count - 1 ELSE 0 END WHERE id = ?')
+        .run(voucherId);
+      return true;
+    }
+    return false;
   }
 }
 

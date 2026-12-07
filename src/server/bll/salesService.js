@@ -198,11 +198,107 @@ function calculateOrderPricing({ items = [], promotion = null, pointsDiscount = 
   };
 }
 
+function proRataByWeights(totalAmount, weights) {
+  const total = Math.max(0, Math.round(Number(totalAmount) || 0));
+  if (total <= 0 || !Array.isArray(weights) || weights.length === 0) {
+    return (weights || []).map(() => 0);
+  }
+  const safeWeights = weights.map((w) => Math.max(0, Number(w) || 0));
+  const weightSum = safeWeights.reduce((s, w) => s + w, 0);
+  if (weightSum <= 0) {
+    return safeWeights.map((_, idx) =>
+      idx === safeWeights.length - 1
+        ? total - Math.floor(total / safeWeights.length) * (safeWeights.length - 1)
+        : Math.floor(total / safeWeights.length),
+    );
+  }
+  let lastPositiveIdx = -1;
+  safeWeights.forEach((w, idx) => {
+    if (w > 0) lastPositiveIdx = idx;
+  });
+  let allocated = 0;
+  return safeWeights.map((w, idx) => {
+    if (w <= 0) return 0;
+    if (idx === lastPositiveIdx) {
+      return Math.max(0, total - allocated);
+    }
+    const share = Math.floor((total * w) / weightSum);
+    allocated += share;
+    return share;
+  });
+}
+
+function allocateCheckoutLineFinancials({
+  resolvedLines = [],
+  discountMode = 'NONE',
+  appliedPromo = null,
+  promoProductIds = [],
+  today = '',
+  invoiceDiscount = 0,
+  pointsDiscount = 0,
+  afterDiscount = 0,
+  totalAmount = 0,
+}) {
+  const lineBases = resolvedLines.map((l) =>
+    Math.max(0, Number(l.qty) * Number(l.unitPriceSnapshot) - (Number(l.lineDiscount) || 0)),
+  );
+  let eligibleWeights = lineBases.map(() => 0);
+  if (invoiceDiscount > 0 && discountMode !== 'NONE') {
+    const scope = discountMode === 'PROMOTION' && appliedPromo ? appliedPromo.scope || 'INVOICE' : 'INVOICE';
+    if (scope === 'INVOICE') {
+      eligibleWeights = lineBases;
+    } else if (scope === 'CATEGORY') {
+      eligibleWeights = resolvedLines.map((l, i) =>
+        l.product.category_code === appliedPromo.category_code ? lineBases[i] : 0,
+      );
+    } else if (scope === 'PRODUCT') {
+      const pidSet = new Set(promoProductIds || []);
+      eligibleWeights = resolvedLines.map((l, i) => (pidSet.has(l.product.id) ? lineBases[i] : 0));
+    } else if (scope === 'NEAR_EXPIRY') {
+      const pidSet = new Set(promoProductIds || []);
+      const maxDays = Number(appliedPromo.near_expiry_days) || 14;
+      eligibleWeights = resolvedLines.map((l, i) => {
+        if (pidSet.size > 0 && !pidSet.has(l.product.id)) return 0;
+        if (appliedPromo.category_code && l.product.category_code !== appliedPromo.category_code) return 0;
+        const nearQty = (l.batchDeductions || []).reduce((acc, bd) => {
+          if (!bd.expiryDate) return acc;
+          const dl = diffDaysYmd(today, bd.expiryDate);
+          return dl !== null && dl > 0 && dl <= maxDays ? acc + bd.takeQty : acc;
+        }, 0);
+        return nearQty > 0 && l.qty > 0 ? Math.round((lineBases[i] * nearQty) / l.qty) : 0;
+      });
+    } else {
+      eligibleWeights = lineBases;
+    }
+  }
+
+  const promoDiscounts = proRataByWeights(invoiceDiscount, eligibleWeights).map((d, i) =>
+    Math.min(lineBases[i], d),
+  );
+  const afterPromos = lineBases.map((b, i) => Math.max(0, b - promoDiscounts[i]));
+  const pointDiscounts = proRataByWeights(pointsDiscount, afterPromos);
+  const preTaxTotals = afterPromos.map((ap, i) => Math.max(0, ap - pointDiscounts[i]));
+  const paidLineTotals = proRataByWeights(totalAmount, afterDiscount > 0 ? preTaxTotals : lineBases);
+
+  return resolvedLines.map((_, i) => ({
+    promoDiscount: promoDiscounts[i] || 0,
+    preTaxLineTotal: preTaxTotals[i] || 0,
+    paidLineTotal: paidLineTotals[i] || 0,
+  }));
+}
+
 /**
  * Phân bổ tổng số tiền thực trả (đã gồm giảm giá & VAT) về từng dòng hóa đơn để hoàn trả chính xác đến từng đồng.
  */
 function allocateOrderPaidTotals(order) {
   const items = order.items || [];
+  if (items.length > 0 && items.every((i) => i.paid_line_total !== null && i.paid_line_total !== undefined)) {
+    const map = new Map();
+    for (const item of items) {
+      map.set(item.product_id, Math.max(0, Number(item.paid_line_total) || 0));
+    }
+    return map;
+  }
   const totalAmount = Math.max(0, Number(order.total_amount) || 0);
   const lineBases = items.map((i) =>
     Math.max(0, Number(i.qty) * Number(i.unit_price_snapshot) - (Number(i.line_discount) || 0)),
@@ -398,6 +494,7 @@ function toOrderDetailDto(row, { canViewCost = false, storeConfig = null, pendin
       unitPrice: Number(i.unit_price_snapshot) || 0,
       qty,
       lineDiscount: Number(i.line_discount) || 0,
+      promoDiscount: Number(i.promo_discount) || 0,
       lineTotal: Math.max(0, qty * (Number(i.unit_price_snapshot) || 0) - (Number(i.line_discount) || 0)),
       paidLineTotal: paidMap.get(i.product_id) || 0,
       returnedQty,
@@ -1912,9 +2009,11 @@ class SalesService {
       );
 
       let appliedPromo = null;
+      let appliedPromoProductIds = [];
       let appliedVoucher = null;
       let discountMode = 'NONE';
       let invoiceDiscount = 0;
+      const checkoutToday = todayYmdVn();
 
       if (voucherInput) {
         const validatedV = this.validateVoucher(voucherInput, baseSubtotal, customerId);
@@ -1927,6 +2026,7 @@ class SalesService {
           resolvedLines,
         });
         appliedPromo = validatedP.promoRow;
+        appliedPromoProductIds = validatedP.productIds || [];
         discountMode = 'PROMOTION';
         invoiceDiscount = validatedP.discountAmount;
       }
@@ -2038,7 +2138,18 @@ class SalesService {
         );
       }
 
-      // Bước 4: Lưu Hóa đơn & Chi tiết hóa đơn (Price Snapshot)
+      // Bước 4: Lưu Hóa đơn & Chi tiết hóa đơn (Price Snapshot + F-02 Scoped Line Allocation Snapshot)
+      const lineFinancials = allocateCheckoutLineFinancials({
+        resolvedLines,
+        discountMode,
+        appliedPromo,
+        promoProductIds: appliedPromoProductIds,
+        today: checkoutToday,
+        invoiceDiscount: pricing.invoiceDiscount,
+        pointsDiscount: pricing.pointsDiscount,
+        afterDiscount: pricing.afterDiscount,
+        totalAmount: pricing.totalAmount,
+      });
       const order = this.repos.orders.create(
         {
           customer_id: customerId,
@@ -2065,13 +2176,16 @@ class SalesService {
           note,
           created_at: options._createdAtOverride || undefined,
         },
-        resolvedLines.map((l) => ({
+        resolvedLines.map((l, idx) => ({
           product_id: l.product.id,
           product_name_snapshot: l.product.name,
           unit_price_snapshot: l.unitPriceSnapshot,
           unit_cost_snapshot: l.unitCostSnapshot,
           qty: l.qty,
           line_discount: l.lineDiscount,
+          promo_discount: lineFinancials[idx].promoDiscount,
+          pre_tax_line_total: lineFinancials[idx].preTaxLineTotal,
+          paid_line_total: lineFinancials[idx].paidLineTotal,
         })),
       );
 
@@ -2648,6 +2762,14 @@ class SalesService {
         (i) => Number(i.returned_qty) >= Number(i.qty),
       );
       this.repos.orders.updateStatus(order.id, allReturned ? 'DaHoanTra' : 'TraMotPhan');
+      if (allReturned && order.status !== 'DaHoanTra') {
+        if (order.voucher_id && typeof this.repos.vouchers?.rollbackRedemptionForOrder === 'function') {
+          this.repos.vouchers.rollbackRedemptionForOrder(order.voucher_id, order.id);
+        }
+        if (order.promotion_id && typeof this.repos.promotions?.decrementUsedCount === 'function') {
+          this.repos.promotions.decrementUsedCount(order.promotion_id);
+        }
+      }
 
       // Quyết toán điểm thưởng trả hàng zero-loss (hoàn điểm đã đổi -> thu hồi điểm đã tích -> cấn trừ tiền nếu thiếu điểm)
       const baseRefund = Number(existing.refund_amount) || 0;

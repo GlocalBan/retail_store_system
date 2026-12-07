@@ -1,5 +1,7 @@
 'use strict';
+const crypto = require('node:crypto');
 const { withTransaction } = require('../dal/database.js');
+const { hashPassword } = require('./security.js');
 const { NghiepVuException, NotFoundException, assertRule } = require('./errors.js');
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -262,11 +264,19 @@ class SystemService {
       data[def.key] = rows;
       counts[def.key] = rows.length;
     }
+    const userStubs = this.db
+      .prepare(
+        `SELECT id, username, full_name, email, phone, role_code, supplier_id, created_at, updated_at
+         FROM users
+         ORDER BY id ASC`,
+      )
+      .all();
     const snapshot = {
       schemaVersion: 'retailflow-sqlite-v2',
       exportedAt,
       exportedBy: actor.username,
       storeConfig: this.getPublicStoreConfig(),
+      userStubs,
       counts,
       data,
     };
@@ -410,6 +420,56 @@ class SystemService {
         // Recreate immutable triggers on stock_movements inside the same transaction
         this.db.exec(RECREATE_STOCK_MOVEMENT_TRIGGERS_SQL);
 
+        // F-01B: Restore missing historical user stubs as LOCKED accounts so operational FKs never break on fresh DBs
+        if (Array.isArray(snapshot.userStubs) && snapshot.userStubs.length > 0) {
+          const validRoles = new Set(
+            this.db
+              .prepare('SELECT code FROM roles')
+              .all()
+              .map((r) => r.code),
+          );
+          const validSuppliers = new Set(
+            this.db
+              .prepare('SELECT id FROM suppliers')
+              .all()
+              .map((s) => s.id),
+          );
+          const findByIdStmt = this.db.prepare('SELECT id FROM users WHERE id = ?');
+          const findByUsernameStmt = this.db.prepare('SELECT id FROM users WHERE lower(username) = lower(?)');
+          const insertStubStmt = this.db.prepare(
+            `INSERT INTO users (
+               id, username, password_hash, full_name, email, phone,
+               role_code, supplier_id, status, must_change_password, token_version, created_at, updated_at
+             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'LOCKED', 1, 1, ?, ?)`,
+          );
+          const lockedStubHash = hashPassword(`locked-${crypto.randomUUID()}`);
+          const nowStubIso = new Date().toISOString();
+          for (const stub of snapshot.userStubs) {
+            if (!stub || typeof stub !== 'object' || Array.isArray(stub)) continue;
+            const stubId = String(stub.id || '').trim();
+            if (!stubId || findByIdStmt.get(stubId)) continue;
+            const roleCode = validRoles.has(String(stub.role_code || '')) ? String(stub.role_code) : 'CASHIER';
+            const rawUsername = String(stub.username || `user_${stubId}`).trim() || `user_${stubId}`;
+            const safeUsername = findByUsernameStmt.get(rawUsername)
+              ? `${rawUsername}_archived_${stubId}`
+              : rawUsername;
+            const supId =
+              stub.supplier_id && validSuppliers.has(String(stub.supplier_id)) ? String(stub.supplier_id) : null;
+            insertStubStmt.run(
+              stubId,
+              safeUsername,
+              lockedStubHash,
+              String(stub.full_name || safeUsername).slice(0, 150),
+              String(stub.email || '').slice(0, 150),
+              String(stub.phone || '').slice(0, 30),
+              roleCode,
+              supId,
+              String(stub.created_at || nowStubIso),
+              String(stub.updated_at || nowStubIso),
+            );
+          }
+        }
+
         // Verify 100% foreign-key referential integrity before committing
         const fkViolations = this.db.prepare('PRAGMA foreign_key_check').all();
         if (fkViolations.length > 0) {
@@ -443,34 +503,63 @@ class SystemService {
           );
         }
         const todayVn = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
-        const stockDrift = this.db
-          .prepare(
-            `SELECT p.id, p.sku, p.stock_qty,
-                    COALESCE((
-                      SELECT SUM(b.qty_remaining) FROM product_batches b
-                      WHERE b.product_id = p.id
-                        AND b.qty_remaining > 0
-                        AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
-                        AND (b.expiry_date = '' OR b.expiry_date > ?)
-                    ), 0) AS salable_sum
-             FROM products p
-             WHERE EXISTS (SELECT 1 FROM product_batches b2 WHERE b2.product_id = p.id)
-               AND p.stock_qty != COALESCE((
-                 SELECT SUM(b.qty_remaining) FROM product_batches b
-                 WHERE b.product_id = p.id
-                   AND b.qty_remaining > 0
-                   AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
-                   AND (b.expiry_date = '' OR b.expiry_date > ?)
-               ), 0)
-             LIMIT 1`,
-          )
-          .get(todayVn, todayVn);
+        const exportedMs = snapshot.exportedAt ? Date.parse(String(snapshot.exportedAt)) : NaN;
+        const snapshotDateVn = Number.isFinite(exportedMs)
+          ? new Date(exportedMs + 7 * 3600000).toISOString().slice(0, 10)
+          : '';
+        // F-01A: Validate internal snapshot consistency at export time, then sweep newly-expired batches to 'HetHan'
+        const stockDrift = snapshotDateVn
+          ? this.db
+              .prepare(
+                `SELECT p.id, p.sku, p.stock_qty,
+                        COALESCE((
+                          SELECT SUM(b.qty_remaining) FROM product_batches b
+                          WHERE b.product_id = p.id
+                            AND b.qty_remaining > 0
+                            AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
+                            AND (b.expiry_date = '' OR b.expiry_date > ?)
+                        ), 0) AS salable_sum
+                 FROM products p
+                 WHERE EXISTS (SELECT 1 FROM product_batches b2 WHERE b2.product_id = p.id)
+                   AND p.stock_qty != COALESCE((
+                     SELECT SUM(b.qty_remaining) FROM product_batches b
+                     WHERE b.product_id = p.id
+                       AND b.qty_remaining > 0
+                       AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
+                       AND (b.expiry_date = '' OR b.expiry_date > ?)
+                   ), 0)
+                 LIMIT 1`,
+              )
+              .get(snapshotDateVn, snapshotDateVn)
+          : this.db
+              .prepare(
+                `SELECT p.id, p.sku, p.stock_qty,
+                        COALESCE((
+                          SELECT SUM(b.qty_remaining) FROM product_batches b
+                          WHERE b.product_id = p.id
+                            AND b.qty_remaining > 0
+                            AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
+                        ), 0) AS salable_sum
+                 FROM products p
+                 WHERE EXISTS (SELECT 1 FROM product_batches b2 WHERE b2.product_id = p.id)
+                   AND p.stock_qty != COALESCE((
+                     SELECT SUM(b.qty_remaining) FROM product_batches b
+                     WHERE b.product_id = p.id
+                       AND b.qty_remaining > 0
+                       AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
+                   ), 0)
+                 LIMIT 1`,
+              )
+              .get();
         if (stockDrift) {
           throw new NghiepVuException(
             `Bản sao lưu lệch tồn kho giữa sản phẩm "${stockDrift.sku}" (${stockDrift.stock_qty}) và tổng lô khả dụng (${stockDrift.salable_sum}). Đã hủy phục hồi.`,
             400,
             'INVALID_BACKUP_INVARIANT',
           );
+        }
+        if (this.repos.batches && typeof this.repos.batches.sweepExpiredBatches === 'function') {
+          this.repos.batches.sweepExpiredBatches(todayVn);
         }
         const negCustomers = this.db
           .prepare('SELECT id, name, loyalty_points FROM customers WHERE loyalty_points < 0 LIMIT 1')

@@ -34,11 +34,15 @@ class PurchaseRepository {
       params.push(status.trim());
     }
     if (fromDate && fromDate.trim()) {
-      clauses.push('substr(p.created_at, 1, 10) >= ?');
+      clauses.push(
+        "(CASE WHEN length(p.created_at) <= 10 THEN substr(p.created_at, 1, 10) ELSE date(p.created_at, '+7 hours') END) >= ?",
+      );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
-      clauses.push('substr(p.created_at, 1, 10) <= ?');
+      clauses.push(
+        "(CASE WHEN length(p.created_at) <= 10 THEN substr(p.created_at, 1, 10) ELSE date(p.created_at, '+7 hours') END) <= ?",
+      );
       params.push(toDate.trim());
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
@@ -289,11 +293,15 @@ class StockAuditRepository {
       params.push(status.trim());
     }
     if (fromDate && fromDate.trim()) {
-      clauses.push('substr(a.created_at, 1, 10) >= ?');
+      clauses.push(
+        "(CASE WHEN length(a.created_at) <= 10 THEN substr(a.created_at, 1, 10) ELSE date(a.created_at, '+7 hours') END) >= ?",
+      );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
-      clauses.push('substr(a.created_at, 1, 10) <= ?');
+      clauses.push(
+        "(CASE WHEN length(a.created_at) <= 10 THEN substr(a.created_at, 1, 10) ELSE date(a.created_at, '+7 hours') END) <= ?",
+      );
       params.push(toDate.trim());
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
