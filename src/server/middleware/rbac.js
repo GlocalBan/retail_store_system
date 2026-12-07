@@ -107,7 +107,7 @@ function createLoginRateLimiter(options = {}) {
   const maxFailedAttempts = Math.max(1, Number(options.maxFailedAttempts ?? 5));
   const ipMaxFailedAttempts = Math.max(maxFailedAttempts, Number(options.ipMaxFailedAttempts ?? maxFailedAttempts * 5));
   const accountMaxFailedAttempts = Math.max(
-    maxFailedAttempts * 3,
+    maxFailedAttempts,
     Number(options.accountMaxFailedAttempts ?? maxFailedAttempts * 3),
   );
   const windowMs = Math.max(1000, Number(options.windowMs ?? 15 * 60 * 1000));
