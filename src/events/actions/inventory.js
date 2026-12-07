@@ -105,6 +105,96 @@ function handleInventoryAction(a) {
       Promise.resolve(blindAuditModal()).catch((err) => notify(err.message, true));
       break;
 
+    case 'inventory-scan-search':
+      openBarcodeScanner({
+        title: 'Quét mã vạch tra cứu Tồn kho',
+        subtitle: 'Quét mã vạch hoặc SKU để lọc nhanh mặt hàng trong tab Tồn kho hiện tại.',
+        continuous: false,
+        submitLabel: 'Tìm mặt hàng',
+        onScan: (raw) => {
+          const p = findProductByScanCode(raw, { activeOnly: false });
+          if (!p) {
+            return { ok: false, message: `Không tìm thấy mặt hàng khớp mã "${raw}".` };
+          }
+          filters.inventory = p.barcode || p.sku || raw;
+          pagination.stock = 1;
+          render();
+          return { ok: true, message: `Đã lọc tồn kho theo ${p.name} (${p.sku}).` };
+        },
+      });
+      break;
+
+    case 'audit-count-scan':
+      openBarcodeScanner({
+        title: 'Quét mã vạch cộng dồn Kiểm kê (+1)',
+        subtitle: 'Mỗi lần quét trúng mã sẽ tự động cộng +1 vào dòng sản phẩm tương ứng trong phiếu kiểm kê.',
+        continuous: true,
+        submitLabel: 'Cộng +1 kiểm đếm',
+        onScan: (raw) => {
+          const matchedProd = findProductByScanCode(raw, { activeOnly: false });
+          const cleanLower = String(raw || '').trim().toLowerCase();
+          let tr = matchedProd
+            ? $(`#modal tr[data-scan-product-id="${matchedProd.id}"]`)
+            : null;
+          if (!tr) {
+            tr = [...(document.querySelectorAll('#modal tr[data-scan-sku]') || [])].find(
+              (row) => String(row.dataset.scanSku || '').toLowerCase() === cleanLower,
+            );
+          }
+          if (!tr) {
+            return {
+              ok: false,
+              message: `Sản phẩm mã "${raw}" không thuộc phạm vi phiếu kiểm kê này.`,
+            };
+          }
+          const pid = tr.dataset.scanProductId;
+          const inp =
+            $(`#modal [data-count-qty="${pid}"]`) || $(`#modal [data-recount-qty="${pid}"]`);
+          if (!inp) {
+            return { ok: false, message: 'Không tìm thấy ô số lượng kiểm đếm cho sản phẩm này.' };
+          }
+          const nextQty = Math.max(0, Number(inp.value || 0)) + 1;
+          inp.value = nextQty;
+          flashScannedRow(tr);
+          const sku = tr.dataset.scanSku || pid;
+          return { ok: true, message: `${sku}: đã cộng +1 (tổng đếm = ${nextQty}).` };
+        },
+      });
+      break;
+
+    case 'audit-quick-scan':
+      openBarcodeScanner({
+        title: 'Quét mã vạch Kiểm kê nhanh (+1)',
+        subtitle: 'Tự động thêm sản phẩm vào phiếu hoặc cộng +1 nếu đã có trong danh sách kiểm kê.',
+        continuous: true,
+        submitLabel: 'Cộng +1 vào phiếu',
+        onScan: (raw) => {
+          const prod = findProductByScanCode(raw, { activeOnly: false });
+          if (!prod) {
+            return { ok: false, message: `Không tìm thấy sản phẩm khớp mã "${raw}".` };
+          }
+          const existing = auditLines.find((l) => l.productId === prod.id);
+          if (existing) {
+            existing.actualQty += 1;
+          } else {
+            auditLines.push({
+              productId: prod.id,
+              sku: prod.sku,
+              name: prod.name,
+              systemQty: Number(prod.stockQty || 0),
+              actualQty: 1,
+              reasonCode: '',
+              reason: '',
+            });
+          }
+          renderAuditLines();
+          flashScannedRow($(`#audit-lines tr[data-scan-product-id="${prod.id}"]`));
+          const cur = existing ? existing.actualQty : 1;
+          return { ok: true, message: `${prod.name} (${prod.sku}): thực đếm = ${cur}.` };
+        },
+      });
+      break;
+
     case 'audit-count':
       Promise.resolve(auditCountModal(a.id, false)).catch((err) => notify(err.message, true));
       break;
@@ -341,6 +431,98 @@ function handleInventoryAction(a) {
       renderPurchaseLines();
       break;
     }
+
+    case 'grn-reset-zero': {
+      const inputs = document.querySelectorAll('#grn-api-form [data-grn-qty]');
+      inputs.forEach((inp) => {
+        inp.value = 0;
+      });
+      notify('Đã đưa SL nhận đợt này về 0 để bắt đầu quét đếm từng sản phẩm.');
+      break;
+    }
+
+    case 'grn-scan':
+      openBarcodeScanner({
+        title: 'Quét mã vạch Nhận hàng GRN (+1)',
+        subtitle: 'Mỗi lần quét cộng +1 vào SL thực nhận của mặt hàng trong PO (tự chặn nếu vượt SL còn lại).',
+        continuous: true,
+        submitLabel: 'Cộng +1 nhận hàng',
+        onScan: (raw) => {
+          const matchedProd = findProductByScanCode(raw, { activeOnly: false });
+          const cleanLower = String(raw || '').trim().toLowerCase();
+          let tr = matchedProd
+            ? $(`#grn-api-form tr[data-scan-product-id="${matchedProd.id}"]`)
+            : null;
+          if (!tr) {
+            tr = [...(document.querySelectorAll('#grn-api-form tr[data-scan-sku]') || [])].find(
+              (row) => String(row.dataset.scanSku || '').toLowerCase() === cleanLower,
+            );
+          }
+          if (!tr) {
+            return { ok: false, message: `Sản phẩm mã "${raw}" không thuộc đơn đặt hàng (PO) này.` };
+          }
+          const pid = tr.dataset.scanProductId;
+          const inp = $(`#grn-api-form [data-grn-qty="${pid}"]`);
+          if (!inp) {
+            return { ok: false, message: 'Không tìm thấy ô số lượng nhận của sản phẩm này.' };
+          }
+          const cur = Math.max(0, Number(inp.value || 0));
+          const max = Math.max(0, Number(inp.max || 0));
+          if (cur >= max) {
+            return {
+              ok: false,
+              message: `${tr.dataset.scanSku || pid} đã đạt tối đa ${max} đv còn lại của PO (bấm "Đặt SL về 0" để đếm lại từ đầu).`,
+            };
+          }
+          const nextQty = cur + 1;
+          inp.value = nextQty;
+          flashScannedRow(tr);
+          return { ok: true, message: `${tr.dataset.scanSku || pid}: đã nhận +1 (${nextQty}/${max}).` };
+        },
+      });
+      break;
+
+    case 'purchase-scan':
+      openBarcodeScanner({
+        title: 'Quét mã vạch Lập phiếu nhập PO (+1)',
+        subtitle: 'Tự động thêm sản phẩm thuộc Nhà cung cấp đang chọn hoặc cộng +1 số lượng đặt hàng.',
+        continuous: true,
+        submitLabel: 'Thêm / +1 vào PO',
+        onScan: (raw) => {
+          const p = findProductByScanCode(raw, { activeOnly: true });
+          if (!p) {
+            return { ok: false, message: `Không tìm thấy sản phẩm đang kinh doanh với mã "${raw}".` };
+          }
+          const sid = $('#purchase-supplier')?.value || '';
+          if (sid && p.supplierId !== sid) {
+            return { ok: false, message: `Sản phẩm "${p.name}" thuộc NCC khác, không khớp NCC đang chọn trên PO.` };
+          }
+          const existing = purchaseLines.find((i) => i.productId === p.id);
+          if (existing) {
+            existing.qty += 1;
+          } else {
+            const expiryDate = String($('#purchase-expiry')?.value || addVnDaysYmd(180)).trim();
+            const mfgDate = String($('#purchase-mfg')?.value || todayVnYmd()).trim();
+            purchaseLines.push({
+              productId: p.id,
+              sku: p.sku,
+              name: p.name,
+              unitName: p.unitName || '',
+              qty: 1,
+              unitCost: Number(p.costPrice || 0),
+              expiryDate,
+              mfgDate,
+              batchCode: '',
+              hasExpiry: p.hasExpiry !== false,
+            });
+          }
+          renderPurchaseLines();
+          flashScannedRow($(`#purchase-lines tr[data-scan-product-id="${p.id}"]`));
+          const cur = existing ? existing.qty : 1;
+          return { ok: true, message: `${p.name} (${p.sku}): SL đặt = ${cur}.` };
+        },
+      });
+      break;
 
     case 'purchase-line-delete':
       purchaseLines.splice(Number(a.index), 1);

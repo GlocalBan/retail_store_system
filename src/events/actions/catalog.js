@@ -19,6 +19,44 @@ function handleCatalogAction(a) {
       productApiModal(a.id);
       break;
 
+    case 'product-scan-search':
+      openBarcodeScanner({
+        title: 'Quét mã vạch tra cứu Sản phẩm',
+        subtitle: 'Quét mã vạch hoặc SKU để lọc tìm nhanh trong danh sách sản phẩm.',
+        continuous: false,
+        submitLabel: 'Tìm sản phẩm',
+        onScan: (raw) => {
+          const p = findProductByScanCode(raw, { activeOnly: false });
+          if (!p) {
+            return { ok: false, message: `Không tìm thấy sản phẩm khớp mã "${raw}".` };
+          }
+          filters.products = p.barcode || p.sku || raw;
+          pagination.products = 1;
+          loadProductsData(true);
+          render();
+          return { ok: true, message: `Đã lọc theo ${p.name} (${p.sku}).` };
+        },
+      });
+      break;
+
+    case 'product-scan-barcode':
+      openBarcodeScanner({
+        title: 'Quét mã vạch gán cho Sản phẩm',
+        subtitle: 'Quét mã từ bao bì/ảnh để điền trực tiếp vào ô Barcode (hỗ trợ cả mã mới chưa có trong CSDL).',
+        continuous: false,
+        submitLabel: 'Điền vào ô Barcode',
+        onScan: (raw) => {
+          const inp = $('#product-api-form input[name="barcode"]');
+          if (!inp) {
+            return { ok: false, message: 'Không tìm thấy ô nhập Barcode trên biểu mẫu.' };
+          }
+          inp.value = raw;
+          inp.focus();
+          return { ok: true, message: `Đã điền mã vạch ${raw} vào biểu mẫu.` };
+        },
+      });
+      break;
+
     case 'product-ledger':
       productLedgerModal(a.id);
       break;

@@ -798,18 +798,9 @@ document.addEventListener('submit', async (event) => {
         break;
       }
       case 'scan-form': {
-        const code = (v.code || '').trim().toLowerCase();
-        const p = (apiState.products || []).find(
-          (item) =>
-            item.status === 'DangKinhDoanh' &&
-            (String(item.barcode || '').toLowerCase() === code ||
-              String(item.sku || '').toLowerCase() === code ||
-              String(item.id || '').toLowerCase() === code),
-        );
-        if (!p) throw new Error(`Không tìm thấy sản phẩm đang kinh doanh với mã "${v.code.trim()}".`);
-        addCart(p.id, 1);
-        closeModal();
-        notify(`Đã thêm ${p.name} (${p.sku}) vào giỏ POS.`);
+        if (typeof submitActiveScannerForm === 'function') {
+          submitActiveScannerForm(v.code);
+        }
         break;
       }
     }

@@ -110,6 +110,13 @@ document.addEventListener('input', (event) => {
 document.addEventListener('change', async (event) => {
   const el = event.target;
   try {
+    if (el.id === 'scanner-file-input') {
+      const file = el.files?.[0];
+      if (file && typeof decodeBarcodeFromImageFile === 'function') {
+        await decodeBarcodeFromImageFile(file);
+      }
+      return;
+    }
     if (el.dataset.filter && (el.tagName === 'SELECT' || el.type === 'date')) {
       filters[el.dataset.filter] = el.value;
       pagination = {};

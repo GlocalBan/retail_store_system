@@ -95,6 +95,29 @@ function handleNavigationAction(a) {
       if (typeof closeConfirmModal === 'function') closeConfirmModal();
       break;
 
+    case 'close-scanner-modal':
+      if (typeof closeBarcodeScanner === 'function') closeBarcodeScanner();
+      break;
+
+    case 'scan-camera-start':
+      if (typeof startBarcodeCamera === 'function') startBarcodeCamera();
+      break;
+
+    case 'scan-camera-stop':
+      if (typeof stopBarcodeCamera === 'function') stopBarcodeCamera();
+      break;
+
+    case 'scan-camera-switch':
+      if (typeof __scannerFacingMode !== 'undefined') {
+        __scannerFacingMode = __scannerFacingMode === 'environment' ? 'user' : 'environment';
+      }
+      if (typeof startBarcodeCamera === 'function') startBarcodeCamera();
+      break;
+
+    case 'scan-upload-trigger':
+      $('#scanner-file-input')?.click();
+      break;
+
     case 'confirm': {
       if (window.__confirmInFlight) break;
       const fn = confirmContext?.onConfirm || modalContext?.onConfirm;

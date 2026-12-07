@@ -418,10 +418,14 @@ async function createGrnModal(prefillPurchaseId = '') {
         <div class="note">
           Nhập số lượng thực nhận cho đợt này (có thể nhận một phần). Sản phẩm quản lý hạn dùng bắt buộc nhập <strong>Hạn sử dụng (*)</strong>.
         </div>
+        <div class="row gap8 wrap">
+          ${action('grn-scan', 'Quét mã nhận +1', 'scan', 'small teal')}
+          ${action('grn-reset-zero', 'Đặt SL về 0 để quét đếm', 'return', 'small')}
+        </div>
         ${table(
           ['Sản phẩm', 'Đặt / Đã nhận', 'SL nhận đợt này (*)', 'Đơn giá (₫)', 'HSD (*)', 'Mã lô'],
           (po.items || []).map(
-            (i) => `<tr>
+            (i) => `<tr data-scan-product-id="${e(i.productId)}" data-scan-sku="${e(i.sku)}">
               <td class="name"><strong>${e(i.productName)}</strong><div class="sub"><code>${e(i.sku)}</code></div></td>
               <td>${number(i.qty)} / <strong>${number(i.receivedQty || 0)}</strong> (còn ${number(i.remainingQty)})</td>
               <td><input type="number" min="0" max="${i.remainingQty}" step="1" value="${i.remainingQty}" data-grn-qty="${e(i.productId)}" style="width:82px"></td>
@@ -601,8 +605,9 @@ async function purchaseModal(prefillProductId = '', editPurchaseId = '') {
           ${field('Ngày sản xuất', 'mfgDate', todayVnYmd(), 'date', 'id="purchase-mfg"')}
           ${field('Mã lô (tự sinh nếu trống)', 'batchCode', '', 'text', 'id="purchase-batch" placeholder="VD: LO-2026-01"')}
         </div>
-        <div>
+        <div class="row gap8 wrap">
           ${action('purchase-line-add', 'Thêm vào phiếu', 'plus', 'small')}
+          ${action('purchase-scan', 'Quét mã thêm SP', 'scan', 'small teal')}
         </div>
         <div id="purchase-lines"></div>
         ${textField('Ghi chú chứng từ nhập hàng', 'note', editingPo?.note || '')}
@@ -654,7 +659,7 @@ function renderPurchaseLines() {
     table(
       ['Mã SKU', 'Mặt hàng', 'SL (*)', 'Đơn giá (₫) (*)', 'Hạn sử dụng (*)', 'Mã lô', 'Thành tiền', ''],
       purchaseLines.map(
-        (i, index) => `<tr>
+        (i, index) => `<tr data-scan-product-id="${e(i.productId)}" data-scan-sku="${e(i.sku)}">
           <td><code>${e(i.sku)}</code></td>
           <td class="name">${e(i.name)}</td>
           <td><input class="purchase-line-input" type="number" min="1" step="1" required value="${i.qty}" data-purchase-field="qty" data-index="${index}" aria-label="Số lượng nhập ${e(i.name)}"></td>

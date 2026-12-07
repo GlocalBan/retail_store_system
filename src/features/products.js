@@ -196,6 +196,7 @@ function productsView() {
       <div class="panel-head">
         <h2>Tra cứu đa tiêu chí (${number(list.length)} kết quả)</h2>
         <div class="row gap8">
+          ${action('product-scan-search', 'Quét mã', 'scan', 'small teal')}
           ${action('product-reset-filters', 'Đặt lại lọc', 'return', 'small')}
         </div>
       </div>
@@ -431,7 +432,10 @@ async function productApiModal(recordId = '') {
         </div>
         ${field('Tên sản phẩm (*)', 'name', v.name, 'text', 'required minlength="2" maxlength="180"', true)}
         ${field('Mã SKU (để trống để tự sinh)', 'sku', v.sku, 'text', 'maxlength="32" placeholder="VD: SP094"')}
-        ${field('Mã vạch / Barcode (*) (duy nhất)', 'barcode', v.barcode, 'text', 'required minlength="4" maxlength="64" placeholder="VD: 8935000000999"')}
+        <div class="scan-field-row">
+          ${field('Mã vạch / Barcode (*) (duy nhất)', 'barcode', v.barcode, 'text', 'required minlength="4" maxlength="64" placeholder="VD: 8935000000999"')}
+          ${action('product-scan-barcode', 'Quét mã', 'scan', 'small teal')}
+        </div>
         ${field('Thương hiệu', 'brand', v.brand, 'text', 'maxlength="80" placeholder="VD: Vinamilk"')}
         ${field('Quy cách đóng gói', 'packSize', v.packSize, 'text', 'maxlength="60" placeholder="VD: 1L, 75g"')}
         ${selectField('Danh mục (*)', 'categoryCode', catOptions, v.categoryCode, 'required')}

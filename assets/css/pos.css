@@ -250,6 +250,45 @@
   box-shadow: 0 0 0 9999px rgba(15, 23, 42, 0.36);
   pointer-events: none;
 }
+.scanner-history-list {
+  display: grid;
+  gap: 6px;
+}
+.scanner-history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  font-size: 12px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.scanner-history-item.ok {
+  border-color: #bbf7d0;
+  background: #f0fdf4;
+}
+.scanner-history-item.err {
+  border-color: #fde68a;
+  background: #fffbeb;
+}
+.scanner-history-item small {
+  color: #64748b;
+  flex-shrink: 0;
+}
+.scan-row-hit {
+  background: #dcfce7 !important;
+  transition: background-color 0.4s ease;
+}
+.scan-field-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+.scan-field-row > label.field {
+  flex: 1;
+}
 .expired-overlay {
   position: absolute;
   inset: 0;

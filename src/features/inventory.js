@@ -72,6 +72,7 @@ function inventoryView() {
         ['', 'Tất cả tồn kho'],
         ['yes', 'Sắp hết / Hết hàng (<= tối thiểu)'],
       ])}
+      ${action('inventory-scan-search', 'Quét mã', 'scan', 'small teal')}
     </div>
     ${table(
       headers,
@@ -84,7 +85,7 @@ function inventoryView() {
             : item.isLowStock
               ? badge('Cần nhập thêm', 'yellow')
               : badge('Đủ hàng', 'green');
-        return `<tr>
+        return `<tr data-scan-product-id="${e(item.id)}" data-scan-sku="${e(item.sku)}">
           <td class="name">
             <div class="product-cell">
               <div class="product-thumb">${productImage(item, 'product-thumb-img')}</div>
@@ -529,13 +530,16 @@ async function auditCountModal(auditId, isRecount = false) {
               : '<strong>Chế độ Kiểm mù (Blind Count):</strong> Số tồn sổ sách được ẩn để đảm bảo đếm thực tế khách quan. Nhập đúng số lượng đếm được trên kệ/kho.'
           }
         </div>
+        <div class="row gap8 wrap">
+          ${action('audit-count-scan', 'Quét mã đếm +1', 'scan', 'small teal')}
+        </div>
         ${table(
           isRecount
             ? ['Sản phẩm', 'Đếm V1', 'Số đếm V2 (*)', 'Mã lý do chuẩn', 'Chi tiết lý do']
             : ['Sản phẩm', 'SKU', 'ĐVT', 'Số lượng thực đếm (*)'],
           (a.items || []).map((i) =>
             isRecount
-              ? `<tr>
+              ? `<tr data-scan-product-id="${e(i.productId)}" data-scan-sku="${e(i.sku)}">
                   <td class="name"><strong>${e(i.productName)}</strong><div class="sub"><code>${e(i.sku)}</code></div></td>
                   <td><strong>${i.round1Qty ?? '—'}</strong></td>
                   <td><input type="number" min="0" step="1" required value="${i.actualQty ?? i.round1Qty ?? 0}" data-recount-qty="${e(i.productId)}" style="width:90px"></td>
@@ -546,7 +550,7 @@ async function auditCountModal(auditId, isRecount = false) {
                   </td>
                   <td><input type="text" value="${e(i.reason || '')}" data-recount-reason="${e(i.productId)}" placeholder="Mô tả thêm (bắt buộc nếu KHAC)"></td>
                 </tr>`
-              : `<tr>
+              : `<tr data-scan-product-id="${e(i.productId)}" data-scan-sku="${e(i.sku)}">
                   <td class="name"><strong>${e(i.productName)}</strong></td>
                   <td><code>${e(i.sku)}</code></td>
                   <td>${e(i.unitName)}</td>
@@ -597,8 +601,9 @@ async function auditModal() {
           ${selectField('Mã lý do chênh lệch', 'lineReasonCode', AUDIT_REASON_OPTIONS, '', 'id="audit-reason-code-input"')}
           ${field('Chi tiết lý do chênh lệch', 'lineReason', '', 'text', 'id="audit-reason-input" placeholder="VD: Hỏng bao bì, thất thoát, đếm thừa…"', true)}
         </div>
-        <div>
+        <div class="row gap8 wrap">
           ${action('audit-line-add', 'Thêm sản phẩm vào phiếu', 'plus', 'small')}
+          ${action('audit-quick-scan', 'Quét mã +1', 'scan', 'small teal')}
         </div>
         <div id="audit-lines"></div>
         ${textField('Ghi chú / Số biên bản kiểm kê', 'note', 'Kiểm kê định kỳ kho cửa hàng')}
@@ -622,7 +627,7 @@ function renderAuditLines() {
     auditLines.map((line, index) => {
       const diff = line.actualQty - line.systemQty;
       const diffCls = diff === 0 ? '' : diff > 0 ? 'positive' : 'negative';
-      return `<tr>
+      return `<tr data-scan-product-id="${e(line.productId)}" data-scan-sku="${e(line.sku)}">
         <td><code>${e(line.sku)}</code></td>
         <td class="name">${e(line.name)}</td>
         <td><strong>${number(line.systemQty)}</strong></td>

@@ -116,3 +116,26 @@ $('#confirm-modal')?.addEventListener('click', (event) => {
     }
   }
 });
+
+$('#scanner-modal')?.addEventListener('close', () => {
+  if (typeof stopBarcodeCamera === 'function') stopBarcodeCamera();
+});
+
+$('#scanner-modal')?.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  if (typeof closeBarcodeScanner === 'function') closeBarcodeScanner();
+});
+
+$('#scanner-modal')?.addEventListener('click', (event) => {
+  if (event.target === $('#scanner-modal')) {
+    const r = event.target.getBoundingClientRect();
+    if (
+      event.clientX < r.left ||
+      event.clientX > r.right ||
+      event.clientY < r.top ||
+      event.clientY > r.bottom
+    ) {
+      if (typeof closeBarcodeScanner === 'function') closeBarcodeScanner();
+    }
+  }
+});
