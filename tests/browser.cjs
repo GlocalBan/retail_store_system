@@ -66,6 +66,12 @@ async function main() {
     );
   }
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'retailflow-browser-'));
+  // Chrome's password leak warning for fixture logins can intercept mouse input.
+  const profileSettings = path.join(profile, 'Default');
+  fs.mkdirSync(profileSettings);
+  fs.writeFileSync(path.join(profileSettings, 'Preferences'), JSON.stringify({
+    profile: { password_manager_leak_detection: false },
+  }));
   const output = path.join(__dirname, '..', 'preview');
   fs.mkdirSync(output, { recursive: true });
   const browserArgs = [
@@ -310,10 +316,8 @@ async function main() {
           if (savedCid) {
             const restoreCustomer = () => {
               const pc = (typeof posCart !== 'undefined') ? posCart : null;
-              const cs = (typeof customerSearchState !== 'undefined') ? customerSearchState : null;
               if (pc) {
                 pc.customerId = savedCid;
-                if (cs) cs.customerId = savedCid;
               }
             };
             window.addEventListener('DOMContentLoaded', restoreCustomer);
@@ -706,7 +710,7 @@ async function main() {
     await submit('checkout-form');
     await delay(250);
     await check(
-      `store.data.orders.length===${ordersBefore + 1} && store.data.orders[0].payment==='cash' && (store.data.products.find(p=>p.id===${JSON.stringify(soldPid)})||{}).stock===${stockBefore - 1}`,
+      `store.data.orders.length===${ordersBefore + 1} && store.data.orders[0].payment==='cash' && (store.data.products.find(p=>p.id===${JSON.stringify(soldPid)})||{}).stock===${stockBefore - 1} && !!document.querySelector('#modal[open] [data-action="close-modal"]') && !document.querySelector('#checkout-form')`,
       'cash payment persists and reduces stock',
     );
     await screenshot('04-invoice.png');
@@ -720,7 +724,7 @@ async function main() {
       await submit('checkout-form');
       await delay(200);
       await check(
-        `store.data.orders[0].payment===${JSON.stringify(method)} && store.data.orders[0].paymentRef===${JSON.stringify('TEST-' + method)}`,
+        `store.data.orders[0].payment===${JSON.stringify(method)} && store.data.orders[0].paymentRef===${JSON.stringify('TEST-' + method)} && !!document.querySelector('#modal[open] [data-action="close-modal"]') && !document.querySelector('#checkout-form')`,
         method + ' payment recorded',
       );
       await click('[data-action="close-modal"]');

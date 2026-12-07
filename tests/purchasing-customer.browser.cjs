@@ -33,7 +33,22 @@ module.exports = async function testPurchasingAndCustomerLookup({
     });
   }
 
-  await evaluate(`navigate('pos');document.querySelector('#customer-phone-search').focus()`);
+  async function waitForPosReady() {
+    for (let n = 0; n < 80; n++) {
+      if (
+        await evaluate(
+          `page==='pos' && !!store.user && apiState.customersLoaded && apiState.productsLoaded && !apiState.loading.pos && !!document.querySelector('#customer-phone-search')`,
+        )
+      ) {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+  }
+
+  await evaluate(`navigate('pos')`);
+  await waitForPosReady();
+  await evaluate(`document.querySelector('#customer-phone-search').focus()`);
   await fill('#customer-phone-search', '09');
   await check(
     `!document.querySelector('#customer-phone-results').hidden && document.querySelectorAll('#customer-phone-results [role=option]').length===5`,
@@ -81,18 +96,22 @@ module.exports = async function testPurchasingAndCustomerLookup({
   );
   await fill('#customer-phone-search', '0903');
   await click('[data-action="customer-select"]');
+  // Mark the old document so we only assert once the reload has really replaced it.
+  await evaluate(`window.__preReload = true`);
   await command('Page.reload');
-  // Reload completion is observed through the freshly created search control.
-  for (let n = 0; n < 60; n++) {
+  for (let n = 0; n < 100; n++) {
     if (
-      await evaluate(`document.readyState==='complete' && typeof customerLookupHTML==='function' && !!store.user && apiState.customersLoaded`)
+      await evaluate(
+        `window.__preReload !== true && document.readyState==='complete' && typeof customerLookupHTML==='function' && !!store.user && posCart.customerId==='KH001'`,
+      )
     )
       break;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   await evaluate(`navigate('pos')`);
+  await waitForPosReady();
   await check(
-    `store.data.draft.customerId==='KH001' && document.querySelector('#customer-phone-search').value==='0903123458'`,
+    `window.__preReload !== true && store.data.draft.customerId==='KH001' && document.querySelector('#customer-phone-search').value==='0903123458'`,
     'selected customer survives reload',
   );
   await click('[data-action="customer-clear"]');
