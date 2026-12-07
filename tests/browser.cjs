@@ -616,11 +616,11 @@ async function main() {
     });
     const switchUser = async (username, password = '123456') => {
       await click('[data-action="logout"]');
-      if (await evaluate(`!!document.querySelector('[data-action="confirm"]')`)) {
-        await click('[data-action="confirm"]');
-      }
       for (let n = 0; n < 40; n++) {
         if (await evaluate(`!!document.querySelector('#login-form')`)) break;
+        await evaluate(
+          `(() => { const conf = document.querySelector('[data-action="confirm"]'); if (conf) conf.click(); })()`,
+        );
         await delay(50);
       }
       await fill('[name="username"]', username);

@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-and-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run syntax lint
+        run: npm run lint
+
+      - name: Run automated test suites
+        run: npm test
+
+      - name: Audit dependencies for high vulnerabilities
+        run: npm audit --audit-level=high
+
+  e2e-browser:
+    needs: quality-and-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run headless Chrome E2E suite
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+        run: npm run test:browser
+
+      - name: Upload browser screenshots on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-e2e-screenshots
+          path: preview/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  production-smoke:
+    needs: quality-and-tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Verify production JWT_SECRET fail-fast
+        run: |
+          if NODE_ENV=production node -e "require('./src/server/bll/security.js')"; then
+            echo "Expected production startup without JWT_SECRET to fail"
+            exit 1
+          fi
+
+      - name: Verify production boot and /api/health
+        run: |
+          NODE_ENV=production \
+          PORT=3456 \
+          HOST=127.0.0.1 \
+          DB_PATH=/tmp/retailflow-ci-smoke.db \
+          JWT_SECRET=ci-smoke-test-secret-key-at-least-32-characters-long \
+          node server.js &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true; rm -f /tmp/retailflow-ci-smoke.db*' EXIT
+          for i in $(seq 1 20); do
+            if RESP=$(curl -fsS http://127.0.0.1:3456/api/health 2>/dev/null); then
+              echo "$RESP" | grep -q '"status":"ok"'
+              echo "Production healthcheck passed: $RESP"
+              exit 0
+            fi
+            sleep 0.5
+          done
+          echo "Production healthcheck timed out"
+          exit 1

@@ -85,7 +85,7 @@ module.exports = async function testPurchasingAndCustomerLookup({
   // Reload completion is observed through the freshly created search control.
   for (let n = 0; n < 60; n++) {
     if (
-      await evaluate(`document.readyState==='complete' && typeof customerLookupHTML==='function'`)
+      await evaluate(`document.readyState==='complete' && typeof customerLookupHTML==='function' && !!store.user && apiState.customersLoaded`)
     )
       break;
     await new Promise((resolve) => setTimeout(resolve, 100));
