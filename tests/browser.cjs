@@ -66,6 +66,12 @@ async function main() {
     );
   }
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'retailflow-browser-'));
+  // Chrome's password leak warning for fixture logins can intercept mouse input.
+  const profileSettings = path.join(profile, 'Default');
+  fs.mkdirSync(profileSettings);
+  fs.writeFileSync(path.join(profileSettings, 'Preferences'), JSON.stringify({
+    profile: { password_manager_leak_detection: false },
+  }));
   const output = path.join(__dirname, '..', 'preview');
   fs.mkdirSync(output, { recursive: true });
   const browserArgs = [
