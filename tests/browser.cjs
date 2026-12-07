@@ -1,5 +1,5 @@
 'use strict';
-// Browser checks use the installed Microsoft Edge through the DevTools protocol.
+// Browser checks use an installed Chromium browser through the DevTools protocol.
 // No browser package or network dependency is required.
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
@@ -9,14 +9,44 @@ const assert = require('node:assert/strict');
 const { createServer } = require('../server');
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function main() {
-  const tmpDbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'retailflow-db-'));
-  const tmpDbPath = path.join(tmpDbDir, 'cuahangbanle.sqlite');
-  const srcDbPath = path.join(__dirname, '..', 'data', 'cuahangbanle.sqlite');
-  if (fs.existsSync(srcDbPath)) {
-    fs.copyFileSync(srcDbPath, tmpDbPath);
+async function waitForPageTarget(child, profile) {
+  const portFile = path.join(profile, 'DevToolsActivePort');
+  const deadline = Date.now() + 25_000;
+  let launchError;
+  let stderr = '';
+  child.on('error', (error) => {
+    launchError = error;
+  });
+  child.stderr.setEncoding('utf8').on('data', (chunk) => {
+    stderr = (stderr + chunk).slice(-4096);
+  });
+
+  while (Date.now() < deadline && !launchError && child.exitCode === null && child.signalCode === null) {
+    const port = fs.statSync(portFile, { throwIfNoEntry: false }) && fs.readFileSync(portFile, 'utf8');
+    const debugPort = port?.split('\n')[0].trim();
+    if (debugPort && /^\d+$/.test(debugPort)) {
+      try {
+        const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`, {
+          signal: AbortSignal.timeout(750),
+        });
+        if (response.ok) {
+          const targets = await response.json();
+          const target = targets.find((entry) => entry.type === 'page' && entry.webSocketDebuggerUrl);
+          if (target) return target.webSocketDebuggerUrl;
+        }
+      } catch (error) {
+        if (!(error instanceof TypeError || error.name === 'TimeoutError')) throw error;
+      }
+    }
+    await delay(100);
   }
-  const server = createServer({ dbPath: tmpDbPath });
+
+  const detail = launchError?.message ?? child.signalCode ?? child.exitCode ?? 'timed out waiting for DevTools';
+  throw new Error(`Browser did not start (${detail}).${stderr.trim() ? `\n${stderr.trim()}` : ''}`);
+}
+
+async function main() {
+  const server = createServer({ dbPath: ':memory:' });
   // Align KH001 phone in temp test DB to '0903123458' for purchasing-customer.browser.cjs
   server.db.prepare("UPDATE customers SET phone = '0903123458' WHERE id = 'KH001'").run();
   // Ensure NCC001 has no low stock products so purchase-restock-suggestions is hidden for NCC001
@@ -36,8 +66,6 @@ async function main() {
       VALUES ('NV098', 'quanly2', ?, 'Quản lý Độc Lập 2', 'quanly2@retailflow.vn', '0901000098', 'MANAGER', null, 'ACTIVE', 0, datetime('now'), datetime('now'))
     `).run(quanlyUser.password_hash);
   }
-  await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const port = server.address().port;
   const detectBrowserPath = () => {
     const candidates = [
       process.env.EDGE_PATH,
@@ -61,11 +89,13 @@ async function main() {
 
   const browserPath = detectBrowserPath();
   if (!browserPath) {
+    server.db.close();
     throw new Error(
       'No Chromium/Edge/Chrome binary found. Install Chromium/Edge or set EDGE_PATH / CHROME_PATH environment variable.',
     );
   }
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'retailflow-browser-'));
+  const tempRoot = fs.realpathSync(os.tmpdir());
+  const profile = fs.mkdtempSync(path.join(tempRoot, 'retailflow-browser-'));
   // Chrome's password leak warning for fixture logins can intercept mouse input.
   const profileSettings = path.join(profile, 'Default');
   fs.mkdirSync(profileSettings);
@@ -85,22 +115,26 @@ async function main() {
     ...(process.platform === 'linux' ? ['--no-sandbox', '--disable-dev-shm-usage'] : []),
     'about:blank',
   ];
-  const child = spawn(browserPath, browserArgs, { windowsHide: true, stdio: 'ignore' });
+  const child = spawn(browserPath, browserArgs, { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
   let ws;
   const errors = [];
   let sequence = 0;
   const pending = new Map();
-  child.on('error', (e) => errors.push(e.message));
   try {
-    const active = path.join(profile, 'DevToolsActivePort');
-    for (let n = 0; n < 100 && !fs.existsSync(active); n++) await delay(100);
-    if (!fs.existsSync(active)) throw new Error('Browser did not start. ' + errors.join('; '));
-    const debugPort = fs.readFileSync(active, 'utf8').split('\n')[0];
-    const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json();
-    ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);
+    const pageUrl = await waitForPageTarget(child, profile);
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    ws = new WebSocket(pageUrl);
     await new Promise((r, j) => {
-      ws.addEventListener('open', r, { once: true });
-      ws.addEventListener('error', j, { once: true });
+      const timeout = setTimeout(() => j(new Error('Timed out connecting to browser DevTools.')), 5000);
+      ws.addEventListener('open', () => {
+        clearTimeout(timeout);
+        r();
+      }, { once: true });
+      ws.addEventListener('error', () => {
+        clearTimeout(timeout);
+        j(new Error('Could not connect to browser DevTools.'));
+      }, { once: true });
     });
     ws.addEventListener('message', (event) => {
       const data = JSON.parse(event.data);
@@ -708,7 +742,6 @@ async function main() {
     await click('[data-action="checkout"]');
     await fill('#cash-input', cashPayNeed);
     await submit('checkout-form');
-    await delay(250);
     await check(
       `store.data.orders.length===${ordersBefore + 1} && store.data.orders[0].payment==='cash' && (store.data.products.find(p=>p.id===${JSON.stringify(soldPid)})||{}).stock===${stockBefore - 1} && !!document.querySelector('#modal[open] [data-action="close-modal"]') && !document.querySelector('#checkout-form')`,
       'cash payment persists and reduces stock',
@@ -722,7 +755,6 @@ async function main() {
       await fill('[name="paymentRef"]', 'TEST-' + method);
       await click('[name="confirmed"]');
       await submit('checkout-form');
-      await delay(200);
       await check(
         `store.data.orders[0].payment===${JSON.stringify(method)} && store.data.orders[0].paymentRef===${JSON.stringify('TEST-' + method)} && !!document.querySelector('#modal[open] [data-action="close-modal"]') && !document.querySelector('#checkout-form')`,
         method + ' payment recorded',
@@ -916,9 +948,14 @@ async function main() {
       ws.close();
     }
     child.kill();
-    server.close();
+    child.stderr.destroy();
+    if (server.listening) await new Promise((resolve) => server.close(resolve));
+    server.db.close();
     try {
-      fs.rmSync(tmpDbDir, { recursive: true, force: true });
+      const resolvedProfile = fs.realpathSync(profile);
+      if (path.dirname(resolvedProfile) === tempRoot && path.basename(resolvedProfile).startsWith('retailflow-browser-')) {
+        fs.rmSync(resolvedProfile, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      }
     } catch {}
   }
 }
