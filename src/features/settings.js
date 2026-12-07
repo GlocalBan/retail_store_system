@@ -24,7 +24,8 @@ function settingsView() {
       'QUẢN TRỊ HỆ THỐNG / THAM SỐ & CẤU HÌNH',
       'Tham số hệ thống (THAM_SO) & Sao lưu',
       'Quản lý tập trung cấu hình cửa hàng, tỷ lệ VAT, ngưỡng tồn tối thiểu mặc định và hạn trả hàng theo bảng THAM_SO (BR-07).',
-      action('navigate', 'Xem Nhật ký kiểm toán', 'shield', '', 'data-page="audit-logs"'),
+      `<div class="row gap8">${action('navigate', 'Xem Nhật ký kiểm toán', 'shield', '', 'data-page="audit-logs"')}
+        ${action('pos-exceptions', 'Ngoại lệ POS', 'shield')}</div>`,
     ) +
     `<div class="two-col">
       <section class="panel">

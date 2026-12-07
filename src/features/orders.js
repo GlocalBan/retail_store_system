@@ -157,7 +157,7 @@ function receiptHTML(o) {
       ['Sản phẩm (Giá đóng băng)', 'SL', 'Đơn giá', 'Thành tiền'],
       items.map((i) => {
         const name = i.productName || i.name || '';
-        const unitPrice = Number(i.unitPrice ?? i.price ?? 0);
+        const unitPrice = Number(i.saleUnit?.price ?? i.unitPrice ?? i.price ?? 0);
         const lineTotal = Number(i.lineTotal ?? i.qty * unitPrice);
         return `<tr>
           <td>
@@ -165,7 +165,7 @@ function receiptHTML(o) {
             ${i.sku ? `<div class="sub"><code>${e(i.sku)}</code></div>` : ''}
             ${i.returnedQty ? `<div class="negative">Đã hoàn trả ${i.returnedQty}/${i.qty}</div>` : ''}
           </td>
-          <td>${number(i.qty)}</td>
+          <td>${number(i.saleUnit?.quantity ?? i.qty)}${i.saleUnit ? ` ${e(i.saleUnit.name)}` : ''}</td>
           <td class="money">${money(unitPrice)}</td>
           <td class="money right">${money(lineTotal)}</td>
         </tr>`;
@@ -190,7 +190,8 @@ function receiptHTML(o) {
           : ''
       }
       <div class="between"><span>3. Tiền sau giảm</span><span class="money">${money(afterDiscount)}</span></div>
-      <div class="between"><span>4. Thuế VAT (${taxRate}%)</span><span class="money">${money(taxAmount)}</span></div>
+      ${taxBreakdownRows(o.taxBreakdown || [{ taxCategory: 'TAXABLE', taxRate, taxAmount, taxableAmount: afterDiscount }])}
+      ${o.eInvoice ? `<div class="note">Tham chiếu nội bộ ${e(o.eInvoice.lookupCode)} · ${o.eInvoice.status === 'PENDING_ISSUE' ? 'Chờ phát hành hóa đơn điện tử' : e(o.eInvoice.status)}</div>` : ''}
       <div class="between grand"><span>5. Tổng thanh toán</span><span class="money">${money(totalAmount)}</span></div>
       ${
         pointsEarned > 0
@@ -198,6 +199,7 @@ function receiptHTML(o) {
           : ''
       }
       <div class="between"><span>Khách đưa / Đã nhận</span><span class="money">${money(cashReceived)}</span></div>
+      ${o.payments?.length > 1 ? o.payments.map((leg) => `<div class="between"><span>${e(leg.label)}${leg.paymentRef ? ` · ${e(leg.paymentRef)}` : ''}</span><span class="money">${money(leg.amount)}</span></div>`).join('') : ''}
       <div class="between"><span>Tiền thối lại</span><span class="money">${money(cashChange)}</span></div>
       ${
         refundedAmount > 0
@@ -267,6 +269,7 @@ async function orderDetail(orderId) {
 
 async function printInvoice(orderId) {
   try {
+    await api.recordPosException({ type: 'RECEIPT_REPRINT', orderId });
     const o =
       modalContext.order && modalContext.order.id === orderId
         ? modalContext.order

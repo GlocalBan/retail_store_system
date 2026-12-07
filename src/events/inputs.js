@@ -77,10 +77,10 @@ document.addEventListener('input', (event) => {
     if (String(el.value).trim() === '') return;
     const qty = Math.max(1, Math.floor(Number(el.value) || 1));
     const prod = (apiState.products || []).find((p) => p.id === el.dataset.id);
-    const max = prod ? Math.max(1, Number(prod.stockQty)) : 999;
+    const item = posCart.items.find((i) => i.productId === el.dataset.id);
+    const max = prod ? Math.max(1, Math.floor(Number(prod.stockQty) / (item?.conversionFactor || 1))) : 999;
     const finalQty = Math.min(max, qty);
     if (String(finalQty) !== String(el.value)) el.value = finalQty;
-    const item = posCart.items.find((i) => i.productId === el.dataset.id);
     if (item) {
       item.qty = finalQty;
       if (typeof schedulePosDiscountRevalidation === 'function') schedulePosDiscountRevalidation();
@@ -110,6 +110,19 @@ document.addEventListener('input', (event) => {
 document.addEventListener('change', async (event) => {
   const el = event.target;
   try {
+    if (el.dataset.cartUnit) addCart(el.dataset.cartUnit, 0, el.value, true);
+    if (el.dataset.grnUnit) {
+      const product = (apiState.products || []).find((p) => p.id === el.dataset.grnUnit);
+      const input = $(`[data-grn-qty="${el.dataset.grnUnit}"]`);
+      const factor = product?.productUnits?.find((unit) => unit.unitCode === el.value)?.conversionFactor ?? 1;
+      input.max = Math.floor(Number(input.dataset.baseMax) / factor);
+      input.value = input.max;
+    }
+    if (el.dataset.auditUnit) {
+      const input = el.closest('td').querySelector('input[type="number"]');
+      input.value = '';
+      input.focus();
+    }
     if (el.id === 'scanner-file-input') {
       const file = el.files?.[0];
       if (file && typeof decodeBarcodeFromImageFile === 'function') {
@@ -168,7 +181,7 @@ document.addEventListener('change', async (event) => {
       const item = posCart.items.find((i) => i.productId === el.dataset.id);
       if (item) {
         const prod = (apiState.products || []).find((p) => p.id === el.dataset.id);
-        const max = prod ? Math.max(1, Number(prod.stockQty)) : 999;
+        const max = prod ? Math.max(1, Math.floor(Number(prod.stockQty) / (item.conversionFactor || 1))) : 999;
         item.qty = Math.min(max, Math.max(1, Math.floor(Number(el.value) || 1)));
         if (typeof schedulePosDiscountRevalidation === 'function') schedulePosDiscountRevalidation();
         render();

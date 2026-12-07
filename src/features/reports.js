@@ -208,6 +208,7 @@ function reportsView() {
     'Báo cáo Doanh thu, Lợi nhuận & Tồn kho',
     'Tách bạch doanh thu thuần trước VAT, thuế VAT đầu ra ròng, tổng thu khách hàng, giá vốn hàng bán (theo restock) và lợi nhuận gộp từ SQLite.',
     `<div class="row gap8">
+      ${store.user?.role === 'MANAGER' ? action('pos-exceptions', 'Ngoại lệ POS', 'shield') : ''}
       ${action('print-report', 'In / Xuất PDF', 'print', '', r ? '' : 'disabled')}
       ${action('export-report', 'Xuất Excel / CSV', 'download', 'primary', r ? '' : 'disabled')}
     </div>`,
@@ -307,6 +308,7 @@ function reportsView() {
         </div>
         ${badge(s.grossProfit >= 0 ? 'Kinh doanh có lãi' : 'Đang ghi nhận lỗ gộp', s.grossProfit >= 0 ? 'green' : 'red')}
       </div>
+      ${s.taxBreakdown?.length ? `<div class="invoice-totals"><strong>Thuế đầu ra ròng theo thuế suất</strong>${taxBreakdownRows(s.taxBreakdown)}</div>` : ''}
       <div class="table-wrap">
         <table>
           <thead>

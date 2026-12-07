@@ -381,7 +381,8 @@ class OrderRepository {
       params.push(status.trim());
     }
     if (paymentMethod && paymentMethod.trim()) {
-      clauses.push('o.payment_method = ?');
+      clauses.push(`CASE WHEN (SELECT COUNT(*) FROM order_payments op WHERE op.order_id = o.id) > 1
+        THEN 'SPLIT' ELSE o.payment_method END = ?`);
       params.push(paymentMethod.trim());
     }
     if (customerId && customerId.trim()) {
@@ -408,6 +409,7 @@ class OrderRepository {
     return this.db
       .prepare(
         `SELECT o.*,
+                (SELECT COUNT(*) FROM order_payments op WHERE op.order_id = o.id) AS payment_count,
                 COALESCE(c.name, 'Khách lẻ') AS customer_name,
                 COALESCE(c.phone, '') AS customer_phone,
                 u.full_name AS cashier_name,
@@ -506,7 +508,8 @@ class OrderRepository {
       )
       .all(id);
 
-    return { ...header, items, returns };
+    const payments = this.db.prepare('SELECT * FROM order_payments WHERE order_id = ? ORDER BY id').all(id);
+    return { ...header, items, returns, payments };
   }
 
   findByIdempotencyKey(key) {
@@ -522,16 +525,18 @@ class OrderRepository {
     return (
       this.db
         .prepare(
-          `SELECT id, payment_ref, payment_method, status
-           FROM orders
-           WHERE lower(trim(payment_ref)) = lower(?) AND payment_ref != '' AND status != 'DaHuy'
+          `SELECT o.id FROM orders o
+           WHERE o.status != 'DaHuy' AND (
+             (o.payment_ref != '' AND lower(trim(o.payment_ref)) = lower(?)) OR EXISTS (
+               SELECT 1 FROM order_payments p WHERE p.order_id = o.id AND p.payment_ref != '' AND lower(p.payment_ref) = lower(?)
+             ))
            LIMIT 1`,
         )
-        .get(clean) || null
+        .get(clean, clean) || null
     );
   }
 
-  create(header, items) {
+  create(header, items, payments = []) {
     const nowIso = header.created_at || new Date().toISOString();
     const id = header.id || this.nextId();
     this.db
@@ -571,12 +576,20 @@ class OrderRepository {
         nowIso,
       );
 
+    if ((header.status || 'DaThanhToan') === 'DaThanhToan') {
+      const year = new Date(Date.parse(nowIso) + 7 * 3_600_000).getUTCFullYear();
+      this.db.prepare(`UPDATE orders
+        SET einvoice_series = ?, einvoice_number = ?, einvoice_lookup_code = ?, einvoice_status = 'PENDING_ISSUE'
+        WHERE id = ?`).run(`RF${year}`, id, `RF-${id}`, id);
+    }
     const insertItem = this.db.prepare(`
       INSERT INTO order_items (
         order_id, product_id, product_name_snapshot,
         unit_price_snapshot, unit_cost_snapshot,
-        qty, line_discount, promo_discount, pre_tax_line_total, paid_line_total, returned_qty
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+        qty, line_discount, promo_discount, pre_tax_line_total, paid_line_total,
+        tax_rate, tax_category, taxable_amount, tax_amount,
+        sale_unit_code, sale_unit_name, sale_unit_qty, sale_unit_factor, sale_unit_price, returned_qty
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
     `);
     for (const item of items) {
       insertItem.run(
@@ -590,7 +603,21 @@ class OrderRepository {
         item.promo_discount || 0,
         item.pre_tax_line_total !== undefined ? item.pre_tax_line_total : null,
         item.paid_line_total !== undefined ? item.paid_line_total : null,
+        item.tax_rate ?? null,
+        item.tax_category ?? null,
+        item.taxable_amount ?? null,
+        item.tax_amount ?? null,
+        item.sale_unit?.code ?? null,
+        item.sale_unit?.name ?? null,
+        item.sale_unit?.qty ?? null,
+        item.sale_unit?.factor ?? null,
+        item.sale_unit?.price ?? null,
       );
+    }
+    const insertPayment = this.db.prepare(`INSERT INTO order_payments
+      (order_id, method, amount, payment_ref, received_amount, change_amount, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+    for (const payment of payments) {
+      insertPayment.run(id, payment.method, payment.amount, payment.paymentRef, payment.receivedAmount, payment.changeAmount, nowIso);
     }
     return this.findById(id);
   }
@@ -801,6 +828,11 @@ class ReturnRepository {
     return map;
   }
 
+  setItemTaxSnapshot(returnItemId, { taxRate, taxCategory, taxableAmount, taxAmount }) {
+    this.db.prepare(`UPDATE return_items SET tax_rate = ?, tax_category = ?, taxable_amount = ?, tax_amount = ?
+      WHERE id = ?`).run(taxRate, taxCategory, taxableAmount, taxAmount, returnItemId);
+  }
+
   getRefundedLineAmountMap(orderId, { includePending = true, excludeReturnId = '' } = {}) {
     const statusClause = includePending ? "r.status IN ('DaXacNhan', 'ChoDuyet')" : "r.status = 'DaXacNhan'";
     const rows = this.db
@@ -851,6 +883,10 @@ class ReturnRepository {
   updateStatus(id, status, extra = {}) {
     const sets = ['status = ?'];
     const params = [status];
+    if (extra.cash_refund_amount !== undefined) {
+      sets.push('cash_refund_amount = ?');
+      params.push(extra.cash_refund_amount);
+    }
     if (extra.approved_by !== undefined) {
       sets.push('approved_by = ?');
       params.push(extra.approved_by);
@@ -866,6 +902,10 @@ class ReturnRepository {
     if (extra.refund_shift_id !== undefined) {
       sets.push('refund_shift_id = ?');
       params.push(extra.refund_shift_id);
+    }
+    if (extra.adjustment_einvoice_code !== undefined) {
+      sets.push('adjustment_einvoice_code = ?');
+      params.push(extra.adjustment_einvoice_code);
     }
     if (extra.refund_amount !== undefined) {
       sets.push('refund_amount = ?');

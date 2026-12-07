@@ -713,21 +713,22 @@ class CashierShiftRepository {
   computeShiftMetrics(shiftId, cashierId, openedAt) {
     const salesRow = this.db
       .prepare(
-        `SELECT COUNT(*) AS order_count,
-                COALESCE(SUM(CASE WHEN payment_method = 'CASH' THEN total_amount ELSE 0 END), 0) AS cash_sales,
-                COALESCE(SUM(CASE WHEN payment_method != 'CASH' THEN total_amount ELSE 0 END), 0) AS non_cash_sales
-         FROM orders
-         WHERE (shift_id = ? OR (shift_id IS NULL AND cashier_id = ? AND created_at >= ?))
-           AND status IN ('DaThanhToan', 'TraMotPhan', 'DaHoanTra')`,
+        `WITH shift_sales AS (
+           SELECT o.total_amount, COALESCE(p.amount, CASE WHEN o.payment_method = 'CASH' THEN o.total_amount ELSE 0 END) AS cash_amount
+           FROM orders o LEFT JOIN order_payments p ON p.order_id = o.id AND p.method = 'CASH'
+           WHERE (o.shift_id = ? OR (o.shift_id IS NULL AND o.cashier_id = ? AND o.created_at >= ?))
+             AND o.status IN ('DaThanhToan', 'TraMotPhan', 'DaHoanTra')
+         ) SELECT COUNT(*) AS order_count, COALESCE(SUM(cash_amount), 0) AS cash_sales,
+                  COALESCE(SUM(total_amount - cash_amount), 0) AS non_cash_sales FROM shift_sales`,
       )
       .get(shiftId, cashierId, openedAt);
     const refundRow = this.db
       .prepare(
-        `SELECT COALESCE(SUM(r.refund_amount), 0) AS cash_refunds
+        `SELECT COALESCE(SUM(COALESCE(r.cash_refund_amount,
+                  CASE WHEN o.payment_method = 'CASH' THEN r.refund_amount ELSE 0 END)), 0) AS cash_refunds
          FROM returns r
          JOIN orders o ON o.id = r.order_id
          WHERE r.status = 'DaXacNhan'
-           AND o.payment_method = 'CASH'
            AND (
              r.refund_shift_id = ?
              OR (
@@ -746,7 +747,15 @@ class CashierShiftRepository {
       cashSales: Number(salesRow?.cash_sales) || 0,
       nonCashSales: Number(salesRow?.non_cash_sales) || 0,
       cashRefunds: Number(refundRow?.cash_refunds) || 0,
+      ...this.cashMovements(shiftId),
     };
+  }
+
+  cashMovements(shiftId) {
+    return this.db.prepare(`SELECT COALESCE(SUM(CASE WHEN type = 'PAID_IN' THEN amount END), 0) AS paidIn,
+      COALESCE(SUM(CASE WHEN type = 'PAID_OUT' THEN amount END), 0) AS paidOut,
+      COALESCE(SUM(CASE WHEN type = 'CASH_DROP' THEN amount END), 0) AS cashDrop
+      FROM shift_cash_movements WHERE shift_id = ?`).get(shiftId);
   }
 
   close(id, { expectedCash, actualCash, variance, cashSales, cashRefunds, nonCashSales, orderCount, note = '' }) {

@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { withTransaction } = require('../dal/database.js');
+const { resolveProductQuantity } = require('./productQuantities.js');
 const {
   NotFoundException,
   ConflictException,
@@ -96,6 +97,50 @@ function validateProductImageUrl(rawUrl) {
   return cleaned;
 }
 
+const VAT_RATES = new Set(['0', '5', '8', '10', 'KCT']);
+
+function parseProductTaxRate(input, fallback) {
+  if (!Object.hasOwn(input, 'taxRate') && !Object.hasOwn(input, 'tax_rate')) return fallback;
+  const raw = Object.hasOwn(input, 'taxRate') ? input.taxRate : input.tax_rate;
+  const rate = raw === null ? 'KCT' : String(raw).trim().toUpperCase();
+  assertRule(VAT_RATES.has(rate), 'Thuế suất sản phẩm phải là 0, 5, 8, 10 hoặc KCT.', 400, 'INVALID_PRODUCT_TAX_RATE');
+  return rate;
+}
+
+function parseProductPacks(input, product, products) {
+  if (input === undefined) {
+    const existingPack = products.findPackByBarcode(product.barcode);
+    assertRule(!existingPack, 'Mã vạch đã thuộc về một quy cách đóng gói.', 409, 'DUPLICATE_BARCODE');
+    return undefined;
+  }
+  assertRule(Array.isArray(input) && input.length <= 12, 'Chỉ cấu hình tối đa 12 quy cách cho một sản phẩm.', 400);
+  const codes = new Set([product.unit_code.toUpperCase()]);
+  const barcodes = new Set([product.barcode.toLowerCase()]);
+  const barcodePack = products.findPackByBarcode(product.barcode);
+  assertRule(!barcodePack || barcodePack.product_id === product.id, 'Mã vạch đã thuộc về một quy cách khác.', 409);
+  return input.map((row) => {
+    const unitCode = String(row?.unitCode || '').trim().toUpperCase();
+    const unitName = String(row?.unitName || '').trim();
+    const barcode = String(row?.barcode || '').trim() || null;
+    const conversionFactor = Number(row?.conversionFactor);
+    const salePrice = Number(row?.salePrice);
+    assertRule(/^[A-Z0-9_-]{1,24}$/.test(unitCode) && !codes.has(unitCode) && unitName.length > 0 && unitName.length <= 80,
+      'Mỗi quy cách cần mã riêng và tên đơn vị hợp lệ.', 400, 'INVALID_PRODUCT_UNIT');
+    assertRule(Number.isSafeInteger(conversionFactor) && conversionFactor >= 1 && conversionFactor <= 100000 &&
+      row.salePrice !== '' && row.salePrice != null && Number.isSafeInteger(salePrice) && salePrice >= 0,
+      'Quy cách phải có hệ số và giá bán hợp lệ.', 400, 'INVALID_PRODUCT_UNIT');
+    codes.add(unitCode);
+    if (barcode) {
+      const pack = products.findPackByBarcode(barcode);
+      assertRule(barcode.length >= 4 && barcode.length <= 64, 'Mã vạch quy cách phải có 4–64 ký tự.', 400);
+      assertRule(!barcodes.has(barcode.toLowerCase()) && !products.findByBarcode(barcode) &&
+        (!pack || pack.product_id === product.id), 'Mã vạch quy cách đã được sử dụng.', 409, 'DUPLICATE_BARCODE');
+      barcodes.add(barcode.toLowerCase());
+    }
+    return { unitCode, unitName, barcode, conversionFactor, salePrice, active: row.active === false ? 0 : 1 };
+  });
+}
+
 function toProductDto(row, { canViewCost = false } = {}) {
   if (!row) return null;
   const dto = {
@@ -109,9 +154,12 @@ function toProductDto(row, { canViewCost = false } = {}) {
     categoryName: row.category_name,
     unitCode: row.unit_code,
     unitName: row.unit_name,
+    productUnits: JSON.parse(row.product_units_json || '[]').map((unit) => ({ ...unit,
+      active: Boolean(unit.active), isBase: Boolean(unit.isBase) })),
     supplierId: row.supplier_id,
     supplierName: row.supplier_name,
     salePrice: row.sale_price,
+    taxRate: row.tax_rate === 'KCT' ? 'KCT' : row.tax_rate == null ? null : Number(row.tax_rate),
     stockQty: row.stock_qty,
     minStock: row.min_stock,
     isLowStock: row.status === 'DangKinhDoanh' && row.stock_qty <= row.min_stock,
@@ -479,6 +527,8 @@ class CatalogService {
   }
 
   createProduct(actor, input) {
+    const configuredRate = this.repos.thamSo.findByCode('TyLeVAT')?.gia_tri ?? '8';
+    const taxRate = parseProductTaxRate(input, VAT_RATES.has(configuredRate) ? configuredRate : null);
     const name = String(input?.name || '').trim();
     const rawSku = String(input?.sku || '').trim().toUpperCase();
     const barcode = String(input?.barcode || '').trim();
@@ -542,6 +592,7 @@ class CatalogService {
         : 1;
 
     const created = withTransaction(this.db, () => {
+      const packs = parseProductPacks(input.productUnits, { id: finalId, barcode, unit_code: unitCode }, this.repos.products);
       const prod = this.repos.products.create({
         id: finalId,
         sku: finalSku,
@@ -553,6 +604,7 @@ class CatalogService {
         unit_code: unitCode,
         supplier_id: supplierId,
         sale_price: salePrice,
+        tax_rate: taxRate,
         cost_price: costPrice,
         stock_qty: stockQty,
         min_stock: minStock,
@@ -561,6 +613,7 @@ class CatalogService {
         status,
       });
 
+      this.repos.products.syncUnits(prod, packs);
       if (stockQty > 0) {
         let initialBatchCode = '';
         if (this.repos.batches) {
@@ -602,7 +655,7 @@ class CatalogService {
         after: { id: prod.id, sku: prod.sku, barcode: prod.barcode, salePrice, costPrice, stockQty },
       });
 
-      return prod;
+      return this.repos.products.findById(prod.id);
     });
 
     return toProductDto(created, { canViewCost: true });
@@ -611,6 +664,7 @@ class CatalogService {
   updateProduct(actor, id, input) {
     const existing = this.repos.products.findById(id);
     if (!existing) throw new NotFoundException(`Không tìm thấy sản phẩm mã "${id}".`);
+    const taxRate = parseProductTaxRate(input, existing.tax_rate);
 
     const name = input?.name !== undefined ? String(input.name).trim() : existing.name;
     const sku = input?.sku !== undefined ? String(input.sku).trim().toUpperCase() : existing.sku;
@@ -663,6 +717,7 @@ class CatalogService {
     }
 
     const updated = withTransaction(this.db, () => {
+      const packs = parseProductPacks(input.productUnits, { id, barcode, unit_code: unitCode }, this.repos.products);
       const next = this.repos.products.update(id, {
         sku,
         barcode,
@@ -673,12 +728,14 @@ class CatalogService {
         unit_code: unitCode,
         supplier_id: supplierId,
         sale_price: salePrice,
+        tax_rate: taxRate,
         cost_price: costPrice,
         min_stock: minStock,
         image_url: imageUrl,
         status,
       });
 
+      this.repos.products.syncUnits(next, packs);
       this.repos.auditLogs.append({
         actor,
         action: 'PRODUCT_UPDATE',
@@ -696,7 +753,7 @@ class CatalogService {
         after: { sku, barcode, name, salePrice, costPrice, status },
       });
 
-      return next;
+      return this.repos.products.findById(id);
     });
 
     return toProductDto(updated, { canViewCost: true });
@@ -772,7 +829,8 @@ class CatalogService {
       let stockAfter;
       let delta;
       if (input?.newStock !== undefined && input?.newStock !== '') {
-        stockAfter = parseNonNegativeInt(input.newStock, 'Tồn kho mới');
+        stockAfter = resolveProductQuantity(this.repos.products, id,
+          parseNonNegativeInt(input.newStock, 'Tồn kho mới'), input.unitCode).baseQuantity;
         delta = stockAfter - stockBefore;
       } else {
         const parsedDelta = Number(input?.delta);

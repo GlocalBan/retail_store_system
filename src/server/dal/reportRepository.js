@@ -1,5 +1,8 @@
 'use strict';
 
+const ORDER_TENDER_SQL = `(CASE WHEN (SELECT COUNT(*) FROM order_payments op WHERE op.order_id = o.id) > 1
+  THEN 'SPLIT' ELSE o.payment_method END) AS payment_method`;
+
 const PAID_ORDER_STATUSES_SQL = "('DaThanhToan', 'TraMotPhan', 'DaHoanTra')";
 
 function vnDateExpr(colExpr) {
@@ -29,7 +32,7 @@ class ReportRepository {
         `SELECT o.id, o.customer_id, o.cashier_id, o.promotion_id,
                 o.subtotal, o.invoice_discount, o.points_redeemed, o.points_discount, o.points_earned,
                 o.tax_rate, o.tax_amount, o.total_amount,
-                o.payment_method, o.status, o.created_at,
+                ${ORDER_TENDER_SQL}, o.status, o.created_at,
                 COALESCE(c.name, 'Khách lẻ') AS customer_name,
                 u.full_name AS cashier_name,
                 (SELECT COALESCE(SUM(r.refund_amount), 0)
@@ -61,13 +64,16 @@ class ReportRepository {
       .prepare(
         `SELECT oi.id, oi.order_id, oi.product_id, oi.product_name_snapshot,
                 oi.unit_price_snapshot, oi.unit_cost_snapshot, oi.qty, oi.line_discount,
+                COALESCE(oi.sale_unit_qty * oi.sale_unit_price, oi.qty * oi.unit_price_snapshot) AS line_gross,
                 oi.promo_discount, oi.pre_tax_line_total, oi.paid_line_total, oi.returned_qty,
+                oi.tax_rate, oi.tax_category, oi.taxable_amount, oi.tax_amount,
                 o.created_at AS order_created_at,
-                o.payment_method,
+                ${ORDER_TENDER_SQL},
                 o.subtotal AS order_subtotal,
                 o.invoice_discount AS order_invoice_discount,
                 o.points_discount AS order_points_discount,
                 o.tax_amount AS order_tax_amount,
+                o.tax_rate AS order_tax_rate,
                 o.total_amount AS order_total_amount,
                 o.status AS order_status,
                 p.sku, p.category_code,
@@ -103,7 +109,7 @@ class ReportRepository {
                 r.points_restored, r.points_clawback, r.restock, r.status,
                 r.created_at, r.resolved_at,
                 COALESCE(r.resolved_at, r.created_at) AS effective_at,
-                o.payment_method,
+                ${ORDER_TENDER_SQL},
                 o.created_at AS order_created_at,
                 o.subtotal AS order_subtotal,
                 o.invoice_discount AS order_invoice_discount,
@@ -134,13 +140,15 @@ class ReportRepository {
     return this.db
       .prepare(
         `SELECT ri.id, ri.return_id, ri.product_id, ri.qty, ri.refund_line_amount,
+                ri.tax_rate, ri.tax_category, ri.taxable_amount, ri.tax_amount,
                 r.order_id, r.restock, r.status, r.point_shortfall_deduction,
                 COALESCE(r.resolved_at, r.created_at) AS effective_at,
-                o.payment_method,
+                ${ORDER_TENDER_SQL},
                 o.subtotal AS order_subtotal,
                 o.invoice_discount AS order_invoice_discount,
                 o.points_discount AS order_points_discount,
                 o.tax_amount AS order_tax_amount,
+                o.tax_rate AS order_tax_rate,
                 o.total_amount AS order_total_amount,
                 oi.unit_cost_snapshot, oi.unit_price_snapshot, oi.product_name_snapshot,
                 p.sku, p.category_code,
@@ -229,7 +237,7 @@ class ReportRepository {
   getRecentPaidOrders(limit = 6) {
     return this.db
       .prepare(
-        `SELECT o.id, o.customer_id, o.total_amount, o.payment_method, o.status, o.created_at,
+        `SELECT o.id, o.customer_id, o.total_amount, ${ORDER_TENDER_SQL}, o.status, o.created_at,
                 COALESCE(c.name, 'Khách lẻ') AS customer_name,
                 COALESCE(c.phone, '') AS customer_phone,
                 u.full_name AS cashier_name,

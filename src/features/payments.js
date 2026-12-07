@@ -5,7 +5,57 @@ const POS_PAYMENT_METHODS = [
   ['CASH', 'Tiền mặt', 'cash'],
   ['VIETQR', 'Chuyển khoản / VietQR', 'transfer'],
   ['CARD', 'Thẻ ngân hàng', 'card'],
+  ['SPLIT', 'Kết hợp phương thức', 'cash'],
 ];
+
+function splitPaymentFields() {
+  return `<div id="split-payment" class="stack">
+    ${POS_PAYMENT_METHODS.slice(0, 3).map(([method, label], index) => `<section class="note" data-payment-leg="${method}">
+      <label class="checkbox-inline"><input type="checkbox" data-leg-enable ${index < 2 ? 'checked' : ''}>${label}</label>
+      <fieldset class="grid two" ${index < 2 ? '' : 'hidden disabled'}>
+        ${field('Số tiền (₫)', `${method}-amount`, '', 'number', 'required min="1" step="1"')}
+        ${method === 'CASH' ? field('Tiền khách đưa (₫)', 'split-cash-received', '', 'number', 'min="1" step="1"')
+          : field('Mã tham chiếu giao dịch', `${method}-ref`, '', 'text', 'required minlength="3" maxlength="100"')}
+      </fieldset>
+    </section>`).join('')}
+    <div class="between"><span>Số dư cần thanh toán</span><strong id="split-remaining" aria-live="polite"></strong></div>
+    <div class="between"><span>Tiền thối lại</span><strong id="split-change"></strong></div>
+    <div id="split-shift-warning" class="note red" hidden>Vui lòng mở ca trước khi nhận tiền mặt.</div>
+    <label class="checkbox-inline"><input type="checkbox" name="receivedConfirm" required> Tôi xác nhận đã nhận đủ các khoản thanh toán.</label>
+  </div>`;
+}
+
+function checkoutSplitPayments(form) {
+  return [...form.querySelectorAll('[data-payment-leg]')].filter((row) => row.querySelector('[data-leg-enable]').checked)
+    .map((row) => {
+      const method = row.dataset.paymentLeg;
+      const amount = Number(form.elements.namedItem(`${method}-amount`).value);
+      return method === 'CASH'
+        ? { method, amount, receivedAmount: Number(form.elements.namedItem('split-cash-received').value || amount) }
+        : { method, amount, paymentRef: form.elements.namedItem(`${method}-ref`).value.trim() };
+    });
+}
+
+function bindSplitPayment(form, total) {
+  const update = () => {
+    for (const row of form.querySelectorAll('[data-payment-leg]')) {
+      const fields = row.querySelector('fieldset');
+      fields.hidden = fields.disabled = !row.querySelector('[data-leg-enable]').checked;
+    }
+    const legs = checkoutSplitPayments(form);
+    const cash = legs.find((leg) => leg.method === 'CASH');
+    const remaining = total - legs.reduce((sum, leg) => sum + leg.amount, 0);
+    const change = cash ? cash.receivedAmount - cash.amount : 0;
+    const needsShift = Boolean(cash && !apiState.currentShift);
+    $('#split-remaining').textContent = money(remaining);
+    $('#split-change').textContent = money(Math.max(0, change));
+    $('#split-shift-warning').hidden = !needsShift;
+    form.querySelector('button[type="submit"]').disabled =
+      remaining !== 0 || change < 0 || legs.length < 2 || legs.some((leg) => leg.amount <= 0) || needsShift;
+  };
+  form.querySelector('#split-payment').addEventListener('input', update);
+  update();
+}
 
 const VIETQR_BANK_BINS = {
   vietcombank: '970436',
@@ -366,7 +416,7 @@ function checkoutModal(method = 'CASH') {
   const cfg = store.data.settings || {};
   const suggestedRef = `VQR${Date.now().toString().slice(-6)}`;
   const requiresShift = !apiState.currentShift && normalizedMethod === 'CASH';
-  const softShiftHint = !apiState.currentShift && normalizedMethod !== 'CASH';
+  const softShiftHint = !apiState.currentShift && ['VIETQR', 'CARD'].includes(normalizedMethod);
   const quickAmounts = buildQuickCashDenominations(t.totalAmount);
   const vietQrPayload =
     normalizedMethod === 'VIETQR'
@@ -409,7 +459,7 @@ function checkoutModal(method = 'CASH') {
               : ''
           }
           <div class="between"><span class="muted">3. Tiền sau giảm</span><span class="money">${money(t.afterDiscount)}</span></div>
-          <div class="between"><span class="muted">4. Thuế VAT (${t.taxRate}% · THAM_SO)</span><span class="money">${money(t.taxAmount)}</span></div>
+          ${taxBreakdownRows(t.taxBreakdown)}
           ${t.activeCustomer && t.loyaltyEnabled ? `<div class="between"><span class="muted">Điểm tích lũy sau thanh toán</span><strong class="positive">+${number(t.pointsEarned)} điểm</strong></div>` : ''}
         </div>
         <div class="payment-total">5. TỔNG THANH TOÁN ĐỦ 100%<b>${money(t.totalAmount)}</b></div>
@@ -444,7 +494,7 @@ function checkoutModal(method = 'CASH') {
                   </div>
                 </details>
               </div>`
-            : `<div class="stack">
+            : normalizedMethod === 'SPLIT' ? splitPaymentFields() : `<div class="stack">
                 ${
                   normalizedMethod === 'VIETQR'
                     ? `<div class="note" style="display:flex;gap:14px;align-items:center;flex-wrap:wrap">
@@ -474,6 +524,7 @@ function checkoutModal(method = 'CASH') {
     </form>`,
   );
   if (normalizedMethod === 'CASH') updateCash();
+  if (normalizedMethod === 'SPLIT') bindSplitPayment($('#checkout-form'), t.totalAmount);
 }
 
 function updateCash() {

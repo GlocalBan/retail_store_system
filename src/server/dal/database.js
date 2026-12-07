@@ -1083,6 +1083,7 @@ function runSafeMigrations(db) {
   ensureColumn('supplier_payables', 'credit_amount', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('suppliers', 'payment_terms_days', 'INTEGER NOT NULL DEFAULT 30');
   ensureColumn('users', 'token_version', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn('users', 'supervisor_pin_hash', 'TEXT');
   ensureColumn('stock_audit_items', 'applied_delta', 'INTEGER');
   ensureColumn('stock_audit_items', 'unit_cost_snapshot', 'INTEGER');
   ensureColumn('customers', 'loyalty_points', 'INTEGER NOT NULL DEFAULT 0');
@@ -1096,6 +1097,87 @@ function runSafeMigrations(db) {
   ensureColumn('order_items', 'promo_discount', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn('order_items', 'pre_tax_line_total', 'INTEGER');
   ensureColumn('order_items', 'paid_line_total', 'INTEGER');
+  ensureColumn('products', 'tax_rate', "TEXT CHECK (tax_rate IN ('0','5','8','10','KCT'))");
+  ensureColumn('order_items', 'tax_rate', 'INTEGER');
+  ensureColumn('order_items', 'tax_category', "TEXT CHECK (tax_category IN ('TAXABLE','KCT'))");
+  ensureColumn('order_items', 'taxable_amount', 'INTEGER CHECK (taxable_amount >= 0)');
+  ensureColumn('order_items', 'tax_amount', 'INTEGER CHECK (tax_amount >= 0)');
+  ensureColumn('orders', 'einvoice_series', 'TEXT');
+  ensureColumn('orders', 'einvoice_number', 'TEXT');
+  ensureColumn('orders', 'einvoice_lookup_code', 'TEXT');
+  ensureColumn('orders', 'einvoice_status', "TEXT CHECK (einvoice_status IN ('PENDING_ISSUE','ISSUED','ADJUSTED','CANCELLED'))");
+  ensureColumn('orders', 'einvoice_issued_at', 'TEXT');
+  ensureColumn('returns', 'adjustment_einvoice_code', 'TEXT');
+  ensureColumn('returns', 'cash_refund_amount', 'INTEGER CHECK (cash_refund_amount >= 0)');
+  ensureColumn('return_items', 'tax_rate', 'INTEGER');
+  ensureColumn('return_items', 'tax_category', "TEXT CHECK (tax_category IN ('TAXABLE','KCT'))");
+  ensureColumn('return_items', 'taxable_amount', 'INTEGER CHECK (taxable_amount >= 0)');
+  ensureColumn('return_items', 'tax_amount', 'INTEGER CHECK (tax_amount >= 0)');
+  ensureColumn('order_items', 'sale_unit_code', 'TEXT');
+  ensureColumn('order_items', 'sale_unit_name', 'TEXT');
+  ensureColumn('order_items', 'sale_unit_qty', 'INTEGER CHECK (sale_unit_qty > 0)');
+  ensureColumn('order_items', 'sale_unit_factor', 'INTEGER CHECK (sale_unit_factor > 0)');
+  ensureColumn('order_items', 'sale_unit_price', 'INTEGER CHECK (sale_unit_price >= 0)');
+  db.exec(`CREATE TABLE IF NOT EXISTS product_units (
+    id INTEGER PRIMARY KEY,
+    product_id TEXT NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    unit_code TEXT NOT NULL,
+    unit_name TEXT NOT NULL,
+    conversion_factor INTEGER NOT NULL CHECK (conversion_factor >= 1),
+    barcode TEXT COLLATE NOCASE UNIQUE,
+    sale_price INTEGER NOT NULL CHECK (sale_price >= 0),
+    is_base INTEGER NOT NULL DEFAULT 0 CHECK (is_base IN (0, 1)),
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    CHECK (is_base = 0 OR (conversion_factor = 1 AND active = 1)),
+    UNIQUE (product_id, unit_code)
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS idx_product_units_base ON product_units(product_id) WHERE is_base = 1;`);
+  db.exec(`CREATE TABLE IF NOT EXISTS order_payments (
+    id INTEGER PRIMARY KEY,
+    order_id TEXT NOT NULL REFERENCES orders(id) ON DELETE CASCADE,
+    method TEXT NOT NULL CHECK (method IN ('CASH', 'VIETQR', 'CARD')),
+    amount INTEGER NOT NULL CHECK (amount >= 0),
+    payment_ref TEXT NOT NULL DEFAULT '',
+    received_amount INTEGER NOT NULL CHECK (received_amount >= amount),
+    change_amount INTEGER NOT NULL CHECK (change_amount = received_amount - amount),
+    created_at TEXT NOT NULL,
+    UNIQUE (order_id, method)
+  );
+  CREATE INDEX IF NOT EXISTS idx_order_payments_ref ON order_payments(lower(payment_ref)) WHERE payment_ref != '';`);
+  db.exec(`CREATE TABLE IF NOT EXISTS supervisor_overrides (
+    token_hash TEXT PRIMARY KEY,
+    action TEXT NOT NULL CHECK (action IN ('LINE_DISCOUNT', 'CASH_DROP', 'PAID_OUT')),
+    actor_id TEXT NOT NULL REFERENCES users(id),
+    supervisor_id TEXT NOT NULL REFERENCES users(id),
+    actor_token_version INTEGER NOT NULL,
+    supervisor_token_version INTEGER NOT NULL,
+    expires_at TEXT NOT NULL,
+    CHECK (actor_id != supervisor_id)
+  );
+  CREATE TABLE IF NOT EXISTS shift_cash_movements (
+    id INTEGER PRIMARY KEY,
+    shift_id TEXT NOT NULL REFERENCES cashier_shifts(id),
+    type TEXT NOT NULL CHECK (type IN ('CASH_DROP', 'PAID_IN', 'PAID_OUT')),
+    amount INTEGER NOT NULL CHECK (amount > 0),
+    reason TEXT NOT NULL CHECK (length(trim(reason)) BETWEEN 3 AND 300),
+    created_by TEXT NOT NULL REFERENCES users(id),
+    approved_by TEXT REFERENCES users(id),
+    created_at TEXT NOT NULL,
+    CHECK (type = 'PAID_IN' OR (approved_by IS NOT NULL AND approved_by != created_by))
+  );
+  CREATE INDEX IF NOT EXISTS idx_shift_cash_movements_shift ON shift_cash_movements(shift_id, type);
+  CREATE TABLE IF NOT EXISTS pos_exception_logs (
+    id INTEGER PRIMARY KEY,
+    type TEXT NOT NULL CHECK (type IN ('LINE_VOID', 'CART_CLEAR', 'RECEIPT_REPRINT', 'OVERRIDE_DENIED')),
+    actor_id TEXT NOT NULL REFERENCES users(id),
+    shift_id TEXT REFERENCES cashier_shifts(id),
+    product_id TEXT,
+    order_id TEXT REFERENCES orders(id),
+    action TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_pos_exception_logs_type_time ON pos_exception_logs(type, created_at);
+  CREATE INDEX IF NOT EXISTS idx_pos_exception_logs_actor_time ON pos_exception_logs(actor_id, created_at);`);
   db.exec('CREATE INDEX IF NOT EXISTS idx_returns_refund_shift ON returns(refund_shift_id)');
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency_key ON orders(idempotency_key) WHERE idempotency_key IS NOT NULL',
@@ -1103,6 +1185,29 @@ function runSafeMigrations(db) {
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_customer_point_tx_idempotency ON customer_point_transactions(idempotency_key) WHERE idempotency_key IS NOT NULL',
   );
+}
+
+function backfillProductTaxRates(db) {
+  db.exec(`UPDATE products
+           SET tax_rate = (SELECT gia_tri FROM tham_so WHERE ma_tham_so = 'TyLeVAT' AND gia_tri IN ('0','5','8','10'))
+           WHERE tax_rate IS NULL`);
+}
+
+function backfillOrderPayments(db) {
+  db.exec(`INSERT INTO order_payments (order_id, method, amount, payment_ref, received_amount, change_amount, created_at)
+    SELECT o.id, o.payment_method, o.total_amount,
+           CASE WHEN o.payment_method = 'CASH' THEN '' ELSE trim(o.payment_ref) END,
+           o.total_amount + CASE WHEN o.payment_method = 'CASH' THEN o.cash_change ELSE 0 END,
+           CASE WHEN o.payment_method = 'CASH' THEN o.cash_change ELSE 0 END, o.created_at
+      FROM orders o
+     WHERE o.status != 'DaHuy' AND NOT EXISTS (SELECT 1 FROM order_payments p WHERE p.order_id = o.id)`);
+}
+
+function backfillProductUnits(db) {
+  db.exec(`INSERT INTO product_units (product_id, unit_code, unit_name, conversion_factor, barcode, sale_price, is_base)
+    SELECT p.id, p.unit_code, u.name, 1, p.barcode, p.sale_price, 1
+      FROM products p JOIN units u ON u.code = p.unit_code
+     WHERE NOT EXISTS (SELECT 1 FROM product_units pu WHERE pu.product_id = p.id AND pu.is_base = 1)`);
 }
 
 function openDatabase(dbPath) {
@@ -1115,6 +1220,9 @@ function openDatabase(dbPath) {
   db.exec(SCHEMA_SQL);
   runSafeMigrations(db);
   seedCoreData(db);
+  backfillProductTaxRates(db);
+  backfillOrderPayments(db);
+  backfillProductUnits(db);
   return db;
 }
 
@@ -1750,6 +1858,9 @@ function seedCoreData(db) {
 }
 
 module.exports = {
+  backfillOrderPayments,
+  backfillProductUnits,
+  backfillProductTaxRates,
   openDatabase,
   withTransaction,
   ROLE_DEFINITIONS,

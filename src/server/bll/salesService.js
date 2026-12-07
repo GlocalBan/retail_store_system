@@ -1,4 +1,5 @@
 'use strict';
+const { computeLines, summarizeTax } = require('../../domain/retailPricing.js');
 const { withTransaction } = require('../dal/database.js');
 const {
   NghiepVuException,
@@ -33,7 +34,33 @@ const PAYMENT_METHOD_LABELS = {
   CASH: 'Tiền mặt',
   VIETQR: 'Chuyển khoản / VietQR',
   CARD: 'Thẻ ngân hàng',
+  SPLIT: 'Thanh toán kết hợp',
 };
+
+function normalizeSplitPayments(input) {
+  assertRule(Array.isArray(input) && input.length >= 2 && input.length <= 3,
+    'Thanh toán kết hợp cần từ 2 đến 3 phương thức.', 400, 'INVALID_PAYMENT_LEGS');
+  const methods = new Set();
+  const references = new Set();
+  return input.map((leg) => {
+    const method = String(leg?.method || '').trim().toUpperCase();
+    assertRule(['CASH', 'VIETQR', 'CARD'].includes(method) && !methods.has(method),
+      'Phương thức thanh toán không hợp lệ hoặc bị trùng.', 400, 'INVALID_PAYMENT_LEGS');
+    methods.add(method);
+    const amount = parsePositiveInt(leg.amount, 'Số tiền thanh toán');
+    if (method === 'CASH') {
+      const receivedAmount = parseNonNegativeInt(leg.receivedAmount ?? amount, 'Tiền khách đưa');
+      assertRule(receivedAmount >= amount, 'Số tiền mặt khách đưa chưa đủ.', 400, 'PAYMENT_TOTAL_MISMATCH');
+      return { method, amount, receivedAmount, changeAmount: receivedAmount - amount, paymentRef: '' };
+    }
+    const paymentRef = String(leg.paymentRef || '').trim();
+    const referenceKey = paymentRef.toLowerCase();
+    assertRule(paymentRef.length >= 3 && paymentRef.length <= 100 && !references.has(referenceKey),
+      'Mã tham chiếu thanh toán phải có 3–100 ký tự và không được trùng.', 400, 'INVALID_PAYMENT_REF');
+    references.add(referenceKey);
+    return { method, amount, receivedAmount: amount, changeAmount: 0, paymentRef };
+  }).sort((a, b) => ['CASH', 'VIETQR', 'CARD'].indexOf(a.method) - ['CASH', 'VIETQR', 'CARD'].indexOf(b.method));
+}
 
 const VOUCHER_STATUS_LABELS = {
   SapDienRa: 'Sắp diễn ra',
@@ -198,49 +225,15 @@ function calculateOrderPricing({ items = [], promotion = null, pointsDiscount = 
   };
 }
 
-function proRataByWeights(totalAmount, weights) {
-  const total = Math.max(0, Math.round(Number(totalAmount) || 0));
-  if (total <= 0 || !Array.isArray(weights) || weights.length === 0) {
-    return (weights || []).map(() => 0);
-  }
-  const safeWeights = weights.map((w) => Math.max(0, Number(w) || 0));
-  const weightSum = safeWeights.reduce((s, w) => s + w, 0);
-  if (weightSum <= 0) {
-    return safeWeights.map((_, idx) =>
-      idx === safeWeights.length - 1
-        ? total - Math.floor(total / safeWeights.length) * (safeWeights.length - 1)
-        : Math.floor(total / safeWeights.length),
-    );
-  }
-  const shares = safeWeights.map((weight) => Math.floor((total * weight) / weightSum));
-  let remaining = total - shares.reduce((sum, share) => sum + share, 0);
-  for (let index = shares.length - 1; index >= 0 && remaining > 0; index -= 1) {
-    if (safeWeights[index] === 0) continue;
-    const capacity = total <= weightSum ? safeWeights[index] - shares[index] : remaining;
-    const extra = Math.min(remaining, capacity);
-    shares[index] += extra;
-    remaining -= extra;
-  }
-  return shares;
-}
+const { resolveProductQuantity } = require('./productQuantities.js');
+const { consumeSupervisorOverride } = require('./posControlService.js');
 
-function allocateCheckoutLineFinancials({
-  resolvedLines = [],
-  discountMode = 'NONE',
-  appliedPromo = null,
-  promoProductIds = [],
-  today = '',
-  invoiceDiscount = 0,
-  pointsDiscount = 0,
-  afterDiscount = 0,
-  totalAmount = 0,
-}) {
+function getPromotionWeights(resolvedLines, appliedPromo, promoProductIds, today) {
   const lineBases = resolvedLines.map((l) =>
-    Math.max(0, Number(l.qty) * Number(l.unitPriceSnapshot) - (Number(l.lineDiscount) || 0)),
+    Math.max(0, l.lineGross - l.lineDiscount),
   );
   let eligibleWeights = lineBases.map(() => 0);
-  if (invoiceDiscount > 0 && discountMode !== 'NONE') {
-    const scope = discountMode === 'PROMOTION' && appliedPromo ? appliedPromo.scope || 'INVOICE' : 'INVOICE';
+    const scope = appliedPromo?.scope || 'INVOICE';
     if (scope === 'INVOICE') {
       eligibleWeights = lineBases;
     } else if (scope === 'CATEGORY') {
@@ -266,19 +259,35 @@ function allocateCheckoutLineFinancials({
     } else {
       eligibleWeights = lineBases;
     }
-  }
 
-  const promoDiscounts = proRataByWeights(invoiceDiscount, eligibleWeights);
-  const afterPromos = lineBases.map((b, i) => Math.max(0, b - promoDiscounts[i]));
-  const pointDiscounts = proRataByWeights(pointsDiscount, afterPromos);
-  const preTaxTotals = afterPromos.map((ap, i) => Math.max(0, ap - pointDiscounts[i]));
-  const paidLineTotals = proRataByWeights(totalAmount, afterDiscount > 0 ? preTaxTotals : lineBases);
+  return eligibleWeights;
+}
 
-  return resolvedLines.map((_, i) => ({
-    promoDiscount: promoDiscounts[i] || 0,
-    preTaxLineTotal: preTaxTotals[i] || 0,
-    paidLineTotal: paidLineTotals[i] || 0,
-  }));
+function allocateCheckoutLineFinancials({
+  resolvedLines = [],
+  discountMode = 'NONE',
+  appliedPromo = null,
+  promoProductIds = [],
+  today = '',
+  invoiceDiscount = 0,
+  pointsDiscount = 0,
+  defaultRate = 8,
+}) {
+  const lineBases = resolvedLines.map((l) =>
+    Math.max(0, l.lineGross - l.lineDiscount),
+  );
+  const eligibleWeights = invoiceDiscount > 0 && discountMode !== 'NONE'
+    ? getPromotionWeights(resolvedLines, discountMode === 'PROMOTION' ? appliedPromo : null, promoProductIds, today)
+    : lineBases;
+
+  return computeLines({
+    bases: lineBases,
+    promoWeights: eligibleWeights,
+    invoiceDiscount,
+    pointsDiscount,
+    rates: resolvedLines.map(({ product }) => product.tax_rate),
+    defaultRate,
+  });
 }
 
 /**
@@ -360,15 +369,21 @@ function toVoucherDto(row) {
   };
 }
 
+function expectedTill(openingCash, { cashSales, cashRefunds, paidIn = 0, paidOut = 0, cashDrop = 0 }) {
+  return openingCash + cashSales + paidIn - cashRefunds - paidOut - cashDrop;
+}
+
 function toShiftDto(row, liveMetrics = null, { blind = false } = {}) {
   if (!row) return null;
   const openingCash = Number(row.opening_cash) || 0;
-  const cashSales = liveMetrics ? liveMetrics.cashSales : Number(row.cash_sales) || 0;
-  const cashRefunds = liveMetrics ? liveMetrics.cashRefunds : Number(row.cash_refunds) || 0;
-  const nonCashSales = liveMetrics ? liveMetrics.nonCashSales : Number(row.non_cash_sales) || 0;
-  const orderCount = liveMetrics ? liveMetrics.orderCount : Number(row.order_count) || 0;
+  const cashSales = liveMetrics?.cashSales ?? (Number(row.cash_sales) || 0);
+  const cashRefunds = liveMetrics?.cashRefunds ?? (Number(row.cash_refunds) || 0);
+  const nonCashSales = liveMetrics?.nonCashSales ?? (Number(row.non_cash_sales) || 0);
+  const orderCount = liveMetrics?.orderCount ?? (Number(row.order_count) || 0);
+  const { paidIn = 0, paidOut = 0, cashDrop = 0 } = liveMetrics || {};
   const expectedCash =
-    row.status === 'DangMo' ? openingCash + cashSales - cashRefunds : Number(row.expected_cash) || 0;
+    row.status === 'DangMo' ? expectedTill(openingCash, { cashSales, cashRefunds, paidIn, paidOut, cashDrop })
+      : Number(row.expected_cash) || 0;
   const hideExpected = blind && row.status === 'DangMo';
   return {
     id: row.id,
@@ -384,6 +399,9 @@ function toShiftDto(row, liveMetrics = null, { blind = false } = {}) {
     cashSales: hideExpected ? null : cashSales,
     cashRefunds: hideExpected ? null : cashRefunds,
     nonCashSales: hideExpected ? null : nonCashSales,
+    paidIn,
+    paidOut,
+    cashDrop,
     totalSales: hideExpected ? null : cashSales + nonCashSales,
     orderCount,
     blindMode: hideExpected,
@@ -452,6 +470,13 @@ function toOrderSummaryDto(row) {
     pointValueSnapshot: Number(row.point_value_snapshot) || 0,
     taxRate: Number(row.tax_rate) || 0,
     taxAmount: Number(row.tax_amount) || 0,
+    eInvoice: row.einvoice_status ? {
+      series: row.einvoice_series,
+      number: row.einvoice_number,
+      lookupCode: row.einvoice_lookup_code,
+      status: row.einvoice_status,
+      issuedAt: row.einvoice_issued_at,
+    } : null,
     totalAmount: Number(row.total_amount) || 0,
     refundedAmount: Number(row.refunded_amount) || 0,
     pointShortfallDeduction: Number(row.point_shortfall_total) || 0,
@@ -464,8 +489,9 @@ function toOrderSummaryDto(row) {
               (Number(row.refunded_amount) || 0) -
               (Number(row.point_shortfall_total) || 0),
           ),
-    paymentMethod: row.payment_method,
-    paymentMethodLabel: PAYMENT_METHOD_LABELS[row.payment_method] || row.payment_method,
+    paymentMethod: (row.payments?.length ?? row.payment_count) > 1 ? 'SPLIT' : row.payment_method,
+    paymentMethodLabel: (row.payments?.length ?? row.payment_count) > 1
+      ? PAYMENT_METHOD_LABELS.SPLIT : PAYMENT_METHOD_LABELS[row.payment_method] || row.payment_method,
     cashReceived: Number(row.cash_received) || 0,
     cashChange: Number(row.cash_change) || 0,
     paymentRef: row.payment_ref || '',
@@ -498,8 +524,14 @@ function toOrderDetailDto(row, { canViewCost = false, storeConfig = null, pendin
       qty,
       lineDiscount: Number(i.line_discount) || 0,
       promoDiscount: Number(i.promo_discount) || 0,
-      lineTotal: Math.max(0, qty * (Number(i.unit_price_snapshot) || 0) - (Number(i.line_discount) || 0)),
+      lineTotal: Math.max(0, (i.sale_unit_qty ? i.sale_unit_qty * i.sale_unit_price : qty * i.unit_price_snapshot) - (Number(i.line_discount) || 0)),
+      saleUnit: i.sale_unit_code ? { code: i.sale_unit_code, name: i.sale_unit_name, quantity: i.sale_unit_qty,
+        conversionFactor: i.sale_unit_factor, price: i.sale_unit_price } : null,
       paidLineTotal: paidMap.get(i.product_id) || 0,
+      taxRate: i.tax_rate ?? null,
+      taxCategory: i.tax_category ?? null,
+      taxableAmount: i.taxable_amount ?? null,
+      taxAmount: i.tax_amount ?? null,
       returnedQty,
       pendingReturnQty: pendingQty,
       returnableQty: Number(i.non_returnable) === 1 ? 0 : Math.max(0, qty - returnedQty - pendingQty),
@@ -510,6 +542,10 @@ function toOrderDetailDto(row, { canViewCost = false, storeConfig = null, pendin
     return dto;
   });
 
+  const taxBreakdown = items.every((item) => item.taxCategory)
+    ? summarizeTax(items)
+    : [{ taxRate: Number(row.tax_rate) || 0, taxCategory: 'TAXABLE',
+      taxableAmount: Number(row.total_amount) - Number(row.tax_amount), taxAmount: Number(row.tax_amount) || 0 }];
   const returns = (row.returns || []).map((r) => {
     const refundAmount = Number(r.refund_amount) || 0;
     const pointShortfallDeduction = Number(r.point_shortfall_deduction) || 0;
@@ -519,6 +555,7 @@ function toOrderDetailDto(row, { canViewCost = false, storeConfig = null, pendin
       restock: Boolean(r.restock),
       refundAmount,
       baseRefundAmount: refundAmount + pointShortfallDeduction,
+      adjustmentEInvoiceCode: r.adjustment_einvoice_code || null,
       pointsRestored: Number(r.points_restored) || 0,
       pointsClawback: Number(r.points_clawback) || 0,
       pointShortfallDeduction,
@@ -533,6 +570,11 @@ function toOrderDetailDto(row, { canViewCost = false, storeConfig = null, pendin
 
   return {
     ...toOrderSummaryDto(row),
+    taxBreakdown,
+    payments: (row.payments || []).map((p) => ({
+      method: p.method, label: PAYMENT_METHOD_LABELS[p.method], amount: p.amount, paymentRef: p.payment_ref,
+      receivedAmount: p.received_amount, changeAmount: p.change_amount,
+    })),
     itemCount: items.length,
     totalQty: items.reduce((s, i) => s + i.qty, 0),
     items,
@@ -555,6 +597,9 @@ function toReturnSummaryDto(row) {
     approvedBy: row.approved_by || null,
     approvedByName: row.approved_by_name || null,
     refundShiftId: row.refund_shift_id || null,
+    cashRefundAmount: row.cash_refund_amount ?? null,
+    originalOrderId: row.order_id,
+    adjustmentEInvoiceCode: row.adjustment_einvoice_code || null,
     reason: row.reason,
     restock: Boolean(row.restock),
     refundAmount: Number(row.refund_amount) || 0,
@@ -901,14 +946,15 @@ class SalesService {
       assertRule(!seen.has(productId), `Sản phẩm "${productId}" bị trùng dòng trong giỏ hàng.`, 400);
       seen.add(productId);
 
-      const qty = parsePositiveInt(raw?.qty, `Số lượng của ${productId}`);
+      const requestedQty = parsePositiveInt(raw?.qty, `Số lượng của ${productId}`);
       const lineDiscount = parseNonNegativeInt(raw?.lineDiscount ?? 0, `Giảm giá dòng hàng ${productId}`);
       const product = this.repos.products.findById(productId);
       assertRule(Boolean(product), `Sản phẩm mã "${productId}" không tồn tại.`, 400);
 
       // Authoritative server-side price & category (never trust client unitPrice/categoryId)
-      const unitPriceSnapshot = Number(product.sale_price);
-      const lineGross = qty * unitPriceSnapshot;
+      const { unit, baseQuantity: qty } = resolveProductQuantity(this.repos.products, productId, requestedQty, raw?.unitCode);
+      const lineGross = requestedQty * (unit?.sale_price ?? product.sale_price);
+      assertRule(Number.isSafeInteger(lineGross), 'Thành tiền dòng hàng vượt giới hạn.', 400);
       assertRule(lineDiscount <= lineGross, `Giảm giá dòng hàng của "${product.name}" vượt quá thành tiền dòng hàng.`, 400);
 
       const fefoBatches = this.repos.batches ? this.repos.batches.findSalableFefo(product.id, today) : [];
@@ -932,7 +978,7 @@ class SalesService {
         product,
         qty,
         lineDiscount,
-        unitPriceSnapshot,
+        lineGross,
         batchDeductions,
       });
     }
@@ -943,7 +989,7 @@ class SalesService {
     const scope = promo.scope || 'INVOICE';
     const hasLines = Array.isArray(resolvedLines) && resolvedLines.length > 0;
     const subtotal = hasLines
-      ? resolvedLines.reduce((s, l) => s + Math.max(0, l.qty * l.unitPriceSnapshot - l.lineDiscount), 0)
+      ? resolvedLines.reduce((s, l) => s + Math.max(0, l.lineGross - l.lineDiscount), 0)
       : parseNonNegativeInt(fallbackSubtotal, 'Tạm tính hóa đơn');
 
     assertRule(
@@ -1031,6 +1077,7 @@ class SalesService {
       resolvedLines = this._resolvePreviewLinesFromItems(options.items, today);
     }
 
+    const eligibleWeights = resolvedLines ? getPromotionWeights(resolvedLines, promo, pids, today) : [];
     const evaluated = this._evaluatePromotionPricing({
       promo,
       productIds: pids,
@@ -1046,6 +1093,9 @@ class SalesService {
       productIds: pids,
       subtotal: evaluated.subtotal,
       eligibleSubtotal: evaluated.eligibleSubtotal,
+      eligibleByProduct: resolvedLines ? Object.fromEntries(resolvedLines.map((line, index) => [
+        line.product.id, eligibleWeights[index],
+      ])) : {},
       discountAmount: evaluated.discountAmount,
       afterDiscount: evaluated.afterDiscount,
       taxRate: evaluated.taxRate,
@@ -1056,47 +1106,7 @@ class SalesService {
   }
 
   _computeEligibleSubtotalForPromotion(promo, productIds, resolvedLines, today) {
-    const scope = promo.scope || 'INVOICE';
-    const fullSubtotal = resolvedLines.reduce(
-      (s, l) => s + Math.max(0, l.qty * l.unitPriceSnapshot - l.lineDiscount),
-      0,
-    );
-    if (scope === 'INVOICE') return fullSubtotal;
-
-    const pidSet = new Set(productIds || []);
-    if (scope === 'CATEGORY') {
-      return resolvedLines
-        .filter((l) => l.product.category_code === promo.category_code)
-        .reduce((s, l) => s + Math.max(0, l.qty * l.unitPriceSnapshot - l.lineDiscount), 0);
-    }
-    if (scope === 'PRODUCT') {
-      return resolvedLines
-        .filter((l) => pidSet.has(l.product.id))
-        .reduce((s, l) => s + Math.max(0, l.qty * l.unitPriceSnapshot - l.lineDiscount), 0);
-    }
-    if (scope === 'NEAR_EXPIRY') {
-      const maxDays = Number(promo.near_expiry_days) || 14;
-      let eligible = 0;
-      for (const l of resolvedLines) {
-        if (pidSet.size > 0 && !pidSet.has(l.product.id)) continue;
-        if (promo.category_code && l.product.category_code !== promo.category_code) continue;
-        // Chỉ giảm giá cho số đơn vị thực sự xuất từ lô cận date (0 < daysLeft <= maxDays)
-        const nearQty = (l.batchDeductions || []).reduce((acc, bd) => {
-          if (!bd.expiryDate) return acc;
-          const dl = diffDaysYmd(today, bd.expiryDate);
-          if (dl !== null && dl > 0 && dl <= maxDays) {
-            return acc + bd.takeQty;
-          }
-          return acc;
-        }, 0);
-        if (nearQty > 0 && l.qty > 0) {
-          const lineNet = Math.max(0, l.qty * l.unitPriceSnapshot - l.lineDiscount);
-          eligible += Math.round((lineNet * nearQty) / l.qty);
-        }
-      }
-      return eligible;
-    }
-    return fullSubtotal;
+    return getPromotionWeights(resolvedLines, promo, productIds, today).reduce((sum, base) => sum + base, 0);
   }
 
   // ─── VOUCHERS (PHASE 2 — BƯỚC 2a) ─────────────────────────────────────────
@@ -1385,7 +1395,7 @@ class SalesService {
         const metrics = this.repos.shifts.computeShiftMetrics(r.id, r.cashier_id, r.opened_at);
         return toShiftDto(r, metrics, { blind: isBlind });
       }
-      return toShiftDto(r);
+      return toShiftDto(r, this.repos.shifts.cashMovements(r.id));
     });
     return {
       items,
@@ -1438,7 +1448,7 @@ class SalesService {
       const actualCash = parseNonNegativeInt(input?.actualCash, 'Tiền mặt thực đếm cuối ca');
       const note = String(input?.note || '').trim().slice(0, 300);
       const metrics = this.repos.shifts.computeShiftMetrics(existing.id, existing.cashier_id, existing.opened_at);
-      const expectedCash = Number(existing.opening_cash) + metrics.cashSales - metrics.cashRefunds;
+      const expectedCash = expectedTill(Number(existing.opening_cash), metrics);
       const variance = actualCash - expectedCash;
 
       if (variance !== 0) {
@@ -1473,12 +1483,53 @@ class SalesService {
           actualCash,
           variance,
           orderCount: metrics.orderCount,
+          paidIn: metrics.paidIn,
+          paidOut: metrics.paidOut,
+          cashDrop: metrics.cashDrop,
           note: finalNote,
         },
       });
       return updated;
     });
-    return toShiftDto(closed);
+    return toShiftDto(closed, this.repos.shifts.cashMovements(closed.id));
+  }
+
+  recordCashMovement(actor, shiftId, input) {
+    const type = String(input?.type || '').trim();
+    assertRule(['CASH_DROP', 'PAID_IN', 'PAID_OUT'].includes(type), 'Loại giao dịch két tiền không hợp lệ.', 400);
+    const amount = parsePositiveInt(input?.amount, 'Số tiền giao dịch két');
+    const reason = String(input?.reason || '').trim();
+    assertRule(reason.length >= 3 && reason.length <= 300, 'Lý do giao dịch két cần có 3–300 ký tự.', 400);
+    return withTransaction(this.db, () => {
+      const shift = this.repos.shifts.findOpenByCashier(actor.id);
+      assertRule(shift?.id === shiftId, 'Cần mở ca của chính mình để ghi giao dịch két tiền.', 409, 'OPEN_SHIFT_REQUIRED');
+      const approvedBy = type === 'PAID_IN' ? null : consumeSupervisorOverride(this.repos, actor, type, input?.overrideToken);
+      const movement = this.repos.posControl.addCashMovement({ shiftId, type, amount, reason, actorId: actor.id,
+        approvedBy, createdAt: new Date().toISOString() });
+      this.repos.auditLogs.append({ actor, action: `SHIFT_${type}`, entityType: 'CashierShift', entityId: shiftId,
+        detail: reason, after: { movementId: movement.id, amount, approvedBy } });
+      return movement;
+    });
+  }
+
+  recordPosException(actor, input) {
+    const type = String(input?.type || '');
+    const productId = String(input?.productId || '').trim();
+    const orderId = String(input?.orderId || '').trim();
+    assertRule(['LINE_VOID', 'CART_CLEAR', 'RECEIPT_REPRINT'].includes(type), 'Loại ngoại lệ POS không hợp lệ.', 400);
+    return withTransaction(this.db, () => {
+      if (type === 'LINE_VOID') {
+        assertRule(productId && this.repos.products.findById(productId), 'Sản phẩm không tồn tại.', 400);
+      }
+      if (type === 'RECEIPT_REPRINT') {
+        const order = this.repos.orders.findById(orderId);
+        assertRule(order && (actor.role_code === 'MANAGER' || order.cashier_id === actor.id), 'Bạn không có quyền in lại hóa đơn này.', 403);
+      }
+      return this.repos.posControl.addException({ type, actorId: actor.id,
+        shiftId: this.repos.shifts.findOpenByCashier(actor.id)?.id,
+        productId: type === 'LINE_VOID' ? productId : null,
+        orderId: type === 'RECEIPT_REPRINT' ? orderId : null, createdAt: new Date().toISOString() });
+    });
   }
 
   // ─── CUSTOMERS & LOYALTY POINTS ────────────────────────────────────────────
@@ -1794,22 +1845,22 @@ class SalesService {
     const rawItems = input?.items;
     assertRule(Array.isArray(rawItems) && rawItems.length >= 1, 'Giỏ hàng trống: vui lòng chọn tối thiểu 1 sản phẩm để thanh toán (BR-03).', 400);
 
-    // BƯỚC 3: Khóa chặt KHÔNG cho phép thanh toán một phần, tách nhiều phương thức hoặc ghi nợ tại POS
+    // Mọi khoản thanh toán phải hoàn tất trong giao dịch tạo hóa đơn.
     const hasForbiddenPartial =
       Boolean(input?.partial) ||
       Boolean(input?.isPartial) ||
       Boolean(input?.partialPayment) ||
       Boolean(input?.splitPayment) ||
       Boolean(input?.debt) ||
-      Boolean(input?.allowDebt) ||
-      Array.isArray(input?.payments);
+      Boolean(input?.allowDebt);
     assertRule(
       !hasForbiddenPartial,
       'POS bán lẻ chỉ hỗ trợ thanh toán đủ 100% một lần — nghiêm cấm thanh toán một phần, chia đợt hoặc ghi nợ khách lẻ.',
       400,
     );
 
-    const rawMethod = String(input?.paymentMethod || input?.payment || 'CASH')
+    const paymentLegs = input?.payments === undefined ? null : normalizeSplitPayments(input.payments);
+    const rawMethod = String(paymentLegs?.[0].method || input?.paymentMethod || input?.payment || 'CASH')
       .trim()
       .toUpperCase();
     assertRule(
@@ -1837,7 +1888,7 @@ class SalesService {
     const customerId = String(input?.customerId || '').trim() || null;
     const redeemPoints = parseRedeemPoints(input?.redeemPoints ?? input?.pointsRedeemed);
     const note = String(input?.note || '').trim();
-    const paymentRef = String(input?.paymentRef || '').trim();
+    const paymentRef = paymentLegs ? paymentLegs[0].paymentRef : String(input?.paymentRef || '').trim();
     const idempotencyKey = String(input?.idempotencyKey ?? options?.idempotencyKey ?? '').trim().slice(0, 128) || null;
 
     // Anti-Point Skimming (chặn ngoài TX để AUDIT_LOG SECURITY_BLOCKED không bị rollback)
@@ -1873,12 +1924,12 @@ class SalesService {
           const reqItemsSig = rawItems
             .map((r) => {
               const pid = String(r?.productId || r?.product_id || r?.id || '').trim();
-              return `${pid}:${Number(r?.qty)}:${Number(r?.lineDiscount ?? 0)}`;
+              return `${pid}:${Number(r?.qty)}:${Number(r?.lineDiscount ?? 0)}:${String(r?.unitCode || '').trim().toUpperCase()}`;
             })
             .sort()
             .join('|');
           const existingItemsSig = (existingOrder.items || [])
-            .map((i) => `${i.product_id}:${Number(i.qty)}:${Number(i.line_discount) || 0}`)
+            .map((i) => `${i.product_id}:${i.sale_unit_qty ?? i.qty}:${Number(i.line_discount) || 0}:${i.sale_unit_code || ''}`)
             .sort()
             .join('|');
           const promoMatches =
@@ -1891,12 +1942,16 @@ class SalesService {
             (voucherInput !== '' &&
               (voucherInput.toUpperCase() === String(existingOrder.voucher_code || '').toUpperCase() ||
                 voucherInput === existingOrder.voucher_id));
-          const refMatches =
-            paymentMethod === 'CASH' ||
-            paymentRef.toLowerCase() === String(existingOrder.payment_ref || '').trim().toLowerCase();
+          const existingPayments = existingOrder.payments || [];
+          const refMatches = paymentLegs
+            ? existingPayments.length === paymentLegs.length && paymentLegs.every((leg) => existingPayments.some((stored) =>
+                stored.method === leg.method && stored.amount === leg.amount && stored.received_amount === leg.receivedAmount &&
+                stored.payment_ref.toLowerCase() === leg.paymentRef.toLowerCase()))
+            : existingPayments.length <= 1 && (paymentMethod === 'CASH' ||
+              paymentRef.toLowerCase() === String(existingOrder.payment_ref || '').trim().toLowerCase());
           const redeemMatches = redeemPoints === (Number(existingOrder.points_redeemed) || 0);
           const compatible =
-            reqItemsSig === existingItemsSig &&
+            actor.id === existingOrder.cashier_id && reqItemsSig === existingItemsSig &&
             paymentMethod === existingOrder.payment_method &&
             (customerId || '') === (existingOrder.customer_id || '') &&
             promoMatches &&
@@ -1939,13 +1994,14 @@ class SalesService {
       // Bước 1: Kiểm tra tồn kho khả dụng + đóng băng giá bán & giá vốn trực tiếp từ DB (không tin giá từ client)
       const seen = new Set();
       const resolvedLines = [];
+      let requiresDiscountApproval = false;
       for (const raw of rawItems) {
         const productId = String(raw?.productId || raw?.product_id || raw?.id || '').trim();
         assertRule(productId.length > 0, 'Thiếu mã sản phẩm trong đơn hàng.', 400);
         assertRule(!seen.has(productId), `Sản phẩm "${productId}" bị trùng dòng trong cùng đơn hàng.`, 400);
         seen.add(productId);
 
-        const qty = parsePositiveInt(raw?.qty, `Số lượng bán của ${productId}`);
+        const requestedQty = parsePositiveInt(raw?.qty, `Số lượng bán của ${productId}`);
         const lineDiscount = parseNonNegativeInt(raw?.lineDiscount ?? 0, `Giảm giá dòng hàng ${productId}`);
 
         const product = this.repos.products.findById(productId);
@@ -1956,6 +2012,7 @@ class SalesService {
           400,
         );
 
+        const { unit, baseQuantity: qty } = resolveProductQuantity(this.repos.products, productId, requestedQty, raw?.unitCode);
         const availableStock = Number(product.stock_qty) || 0;
         const today = todayYmdVn();
         const fefoBatches = this.repos.batches ? this.repos.batches.findSalableFefo(product.id, today) : [];
@@ -1982,9 +2039,11 @@ class SalesService {
           );
         }
 
-        const unitPriceSnapshot = Number(product.sale_price);
+        const saleUnitPrice = unit?.sale_price ?? product.sale_price;
+        const unitPriceSnapshot = Math.round(saleUnitPrice / (unit?.conversion_factor ?? 1));
         const unitCostSnapshot = Number(product.cost_price);
-        const lineGross = qty * unitPriceSnapshot;
+        const lineGross = requestedQty * saleUnitPrice;
+        assertRule(Number.isSafeInteger(lineGross), 'Thành tiền dòng hàng vượt giới hạn.', 400);
         assertRule(
           lineDiscount <= lineGross,
           `Giảm giá dòng hàng của "${product.name}" vượt quá thành tiền dòng hàng.`,
@@ -1996,9 +2055,9 @@ class SalesService {
           const maxPct = this._getMaxCashierLineDiscountPct();
           const maxAllowed = Math.round((lineGross * maxPct) / 100);
           if (lineDiscount > maxAllowed) {
-            throw new ForbiddenException(
-              `Vượt hạn mức giảm giá tay của Thu ngân cho "${product.name}": tối đa ${maxPct}% (${maxAllowed.toLocaleString('vi-VN')} ₫ theo THAM_SO.TyLeGiamGiaDongToiDa). Yêu cầu Quản lý / Admin thực hiện.`,
-            );
+            assertRule(input?.overrideToken, `Vượt hạn mức giảm giá tay của Thu ngân cho "${product.name}": tối đa ${maxPct}%. Yêu cầu Quản lý phê duyệt bằng PIN.`,
+              403, 'SUPERVISOR_OVERRIDE_REQUIRED');
+            requiresDiscountApproval = true;
           }
         }
 
@@ -2031,14 +2090,19 @@ class SalesService {
           newStock: availableStock - qty,
           batchDeductions,
           lineDiscount,
+          lineGross,
+          saleUnit: unit ? { code: unit.unit_code, name: unit.unit_name, qty: requestedQty,
+            factor: unit.conversion_factor, price: saleUnitPrice } : null,
           unitPriceSnapshot,
           unitCostSnapshot,
         });
       }
 
       // Bước 2: Tính Tạm tính, kiểm tra lại Voucher HOẶC Khuyến mãi (XOR) & tính VAT từ THAM_SO (BR-04)
+      const discountApprovedBy = requiresDiscountApproval
+        ? consumeSupervisorOverride(this.repos, actor, 'LINE_DISCOUNT', input.overrideToken) : null;
       const baseSubtotal = resolvedLines.reduce(
-        (sum, l) => sum + (l.qty * l.unitPriceSnapshot - l.lineDiscount),
+        (sum, l) => sum + (l.lineGross - l.lineDiscount),
         0,
       );
 
@@ -2104,8 +2168,16 @@ class SalesService {
 
       const taxRate = this._getTaxRate();
       const afterDiscount = Math.max(0, afterPromo - pointsDiscount);
-      const taxAmount = Math.round((afterDiscount * taxRate) / 100);
-      const totalAmount = Math.max(0, afterDiscount + taxAmount);
+      const { lines: lineFinancials, taxAmount, totalAmount } = allocateCheckoutLineFinancials({
+        resolvedLines,
+        discountMode,
+        appliedPromo,
+        promoProductIds: appliedPromoProductIds,
+        today: checkoutToday,
+        invoiceDiscount,
+        pointsDiscount,
+        defaultRate: taxRate,
+      });
       const pointsEarned =
         loyaltyCfg.enabled && activeCust && loyaltyCfg.earnAmountPerPoint > 0
           ? Math.floor(totalAmount / loyaltyCfg.earnAmountPerPoint)
@@ -2132,7 +2204,13 @@ class SalesService {
 
       let cashReceived = pricing.totalAmount;
       let cashChange = 0;
-      if (paymentMethod === 'CASH') {
+      if (paymentLegs) {
+        assertRule(paymentLegs.reduce((sum, leg) => sum + leg.amount, 0) === pricing.totalAmount,
+          'Tổng các khoản thanh toán phải bằng đúng tổng hóa đơn.', 400, 'PAYMENT_TOTAL_MISMATCH');
+        const cash = paymentLegs.find((leg) => leg.method === 'CASH');
+        cashReceived = cash?.receivedAmount ?? 0;
+        cashChange = cash?.changeAmount ?? 0;
+      } else if (paymentMethod === 'CASH') {
         cashReceived = parseNonNegativeInt(
           input?.cashReceived !== undefined ? input.cashReceived : input?.received,
           'Tiền khách đưa',
@@ -2149,16 +2227,15 @@ class SalesService {
           `Thanh toán ${PAYMENT_METHOD_LABELS[paymentMethod]} bắt buộc nhập Mã tham chiếu giao dịch (tối thiểu 3 ký tự) (BR-05).`,
           400,
         );
-        // F-08A: Chống trùng lặp mã tham chiếu giao dịch không tiền mặt
-        if (typeof this.repos.orders.findByPaymentRef === 'function') {
-          const dupRef = this.repos.orders.findByPaymentRef(paymentRef);
-          assertRule(
-            !dupRef,
-            `Mã tham chiếu giao dịch "${paymentRef}" đã được sử dụng cho hóa đơn "${dupRef?.id}". Nghiêm cấm sử dụng trùng mã giao dịch thanh toán (F-08A).`,
-            409,
-            'DUPLICATE_PAYMENT_REF',
-          );
-        }
+      }
+      const payments = paymentLegs || [
+        { method: paymentMethod, amount: pricing.totalAmount, paymentRef: paymentMethod === 'CASH' ? '' : paymentRef,
+          receivedAmount: cashReceived, changeAmount: cashChange },
+      ];
+      for (const leg of payments) {
+        const dupRef = leg.paymentRef && this.repos.orders.findByPaymentRef(leg.paymentRef);
+        assertRule(!dupRef, `Mã giao dịch "${leg.paymentRef}" đã được sử dụng cho hóa đơn "${dupRef?.id}".`,
+          409, 'DUPLICATE_PAYMENT_REF');
       }
 
       // F-05C: Bắt buộc có ca thu ngân đang mở khi thanh toán Tiền mặt (CASH); VIETQR/CARD tự gắn vào ca nếu đang mở
@@ -2173,17 +2250,6 @@ class SalesService {
       }
 
       // Bước 4: Lưu Hóa đơn & Chi tiết hóa đơn (Price Snapshot + F-02 Scoped Line Allocation Snapshot)
-      const lineFinancials = allocateCheckoutLineFinancials({
-        resolvedLines,
-        discountMode,
-        appliedPromo,
-        promoProductIds: appliedPromoProductIds,
-        today: checkoutToday,
-        invoiceDiscount: pricing.invoiceDiscount,
-        pointsDiscount: pricing.pointsDiscount,
-        afterDiscount: pricing.afterDiscount,
-        totalAmount: pricing.totalAmount,
-      });
       const order = this.repos.orders.create(
         {
           customer_id: customerId,
@@ -2215,12 +2281,18 @@ class SalesService {
           product_name_snapshot: l.product.name,
           unit_price_snapshot: l.unitPriceSnapshot,
           unit_cost_snapshot: l.unitCostSnapshot,
+          sale_unit: l.saleUnit,
           qty: l.qty,
           line_discount: l.lineDiscount,
           promo_discount: lineFinancials[idx].promoDiscount,
           pre_tax_line_total: lineFinancials[idx].preTaxLineTotal,
           paid_line_total: lineFinancials[idx].paidLineTotal,
+          tax_rate: lineFinancials[idx].taxRate,
+          tax_category: lineFinancials[idx].taxCategory,
+          taxable_amount: lineFinancials[idx].taxableAmount,
+          tax_amount: lineFinancials[idx].taxAmount,
         })),
+        payments,
       );
 
       // Bước 5 & 6: Trừ tồn kho theo FEFO (mỗi lô 1 dòng Thẻ kho BAN_HANG kèm mã lô) + lưu truy xuất lô order_item_batches (F-04)
@@ -2350,6 +2422,7 @@ class SalesService {
           taxAmount: pricing.taxAmount,
           totalAmount: pricing.totalAmount,
           paymentMethod,
+          discountApprovedBy,
           promotionCode: appliedPromo?.code || null,
           voucherCode: appliedVoucher?.code || null,
         },
@@ -2895,8 +2968,18 @@ class SalesService {
       }
 
       // F-05A & F-07: Stamp refund_shift_id to ONE active open shift paying out physical cash; block 409 if no shift is open
+      const cashTender = order.payments?.length
+        ? order.payments.find((leg) => leg.method === 'CASH')?.amount ?? 0
+        : order.payment_method === 'CASH' ? order.total_amount : 0;
+      const previousRefunds = order.returns.filter((ret) => ret.status === 'DaXacNhan');
+      const previousTotal = previousRefunds.reduce((sum, ret) => sum + ret.refund_amount, 0);
+      const previousCash = previousRefunds.reduce((sum, ret) => sum +
+        (ret.cash_refund_amount ?? (order.payment_method === 'CASH' ? ret.refund_amount : 0)), 0);
+      const cashRefundAmount = cashTender === order.total_amount ? finalRefundAmount :
+        Math.max(0, Math.min(finalRefundAmount, Math.round((previousTotal + finalRefundAmount) * cashTender /
+          order.total_amount) - previousCash));
       let refundShiftId = null;
-      if (order.payment_method === 'CASH' && this.repos.shifts) {
+      if ((cashRefundAmount > 0 || (order.payment_method === 'CASH' && order.total_amount === 0)) && this.repos.shifts) {
         const requestedShiftId = String(options?.refundShiftId || '').trim();
         if (requestedShiftId) {
           const explicitShift = this.repos.shifts.findById(requestedShiftId);
@@ -2936,10 +3019,30 @@ class SalesService {
         }
       }
 
+      const returnedGross = this.repos.returns.getRefundedLineAmountMap(order.id, { includePending: false });
+      const soldTaxLines = new Map(order.items.map((line) => [line.product_id, line]));
+      for (const item of existing.items) {
+        const sold = soldTaxLines.get(item.product_id);
+        if (!sold?.tax_category) continue;
+        const previousGross = returnedGross.get(item.product_id) ?? 0;
+        const amount = Number(item.refund_line_amount) || 0;
+        const soldGross = sold.paid_line_total;
+        const taxBaseAt = (gross) => soldGross > 0 ? Math.round(gross * sold.taxable_amount / soldGross) : 0;
+        const taxableAmount = taxBaseAt(previousGross + amount) - taxBaseAt(previousGross);
+        this.repos.returns.setItemTaxSnapshot(item.id, {
+          taxRate: sold.tax_rate,
+          taxCategory: sold.tax_category,
+          taxableAmount,
+          taxAmount: amount - taxableAmount,
+        });
+      }
+
       const finalRet = this.repos.returns.updateStatus(id, 'DaXacNhan', {
         approved_by: actor.id,
         resolved_at: new Date().toISOString(),
         refund_shift_id: refundShiftId,
+        cash_refund_amount: cashRefundAmount,
+        adjustment_einvoice_code: 'RF-DC-' + id,
         refund_amount: finalRefundAmount,
         points_restored: pointsRestored,
         points_clawback: actualClawback,

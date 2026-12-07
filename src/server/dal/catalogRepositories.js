@@ -296,7 +296,11 @@ class ProductRepository {
              p.category_code, c.name AS category_name,
              p.unit_code, u.name AS unit_name,
              p.supplier_id, s.name AS supplier_name,
-             p.sale_price, p.cost_price, p.stock_qty, p.min_stock,
+             p.sale_price, p.tax_rate, p.cost_price, p.stock_qty, p.min_stock,
+             (SELECT json_group_array(json_object('unitCode', pu.unit_code, 'unitName', pu.unit_name,
+                       'conversionFactor', pu.conversion_factor, 'barcode', pu.barcode, 'salePrice', pu.sale_price,
+                       'isBase', pu.is_base, 'active', pu.active))
+                FROM product_units pu WHERE pu.product_id = p.id) AS product_units_json,
              p.image_url, p.thumb_url,
              p.has_expiry, p.expiry_warn_days, p.non_returnable,
              p.case_unit_name, p.units_per_case, p.damaged_stock_qty,
@@ -391,6 +395,30 @@ class ProductRepository {
     return this.db.prepare(`${this.baseSelect()} WHERE lower(p.barcode) = lower(?)`).get(barcode) || null;
   }
 
+  findPackByBarcode(barcode) {
+    return this.db.prepare('SELECT * FROM product_units WHERE barcode = ? AND is_base = 0').get(barcode) || null;
+  }
+
+  findUnit(productId, unitCode) {
+    return this.db.prepare('SELECT * FROM product_units WHERE product_id = ? AND unit_code = ? AND active = 1')
+      .get(productId, unitCode) || null;
+  }
+
+  syncUnits(product, packs) {
+    if (packs) this.db.prepare('DELETE FROM product_units WHERE product_id = ? AND is_base = 0').run(product.id);
+    this.db.prepare(`INSERT INTO product_units (product_id, unit_code, unit_name, conversion_factor, barcode, sale_price, is_base)
+      VALUES (?, ?, ?, 1, ?, ?, 1) ON CONFLICT(product_id) WHERE is_base = 1
+      DO UPDATE SET unit_code = excluded.unit_code, unit_name = excluded.unit_name,
+                    barcode = excluded.barcode, sale_price = excluded.sale_price`)
+      .run(product.id, product.unit_code, product.unit_name, product.barcode, product.sale_price);
+    if (!packs) return;
+    const insert = this.db.prepare(`INSERT INTO product_units
+      (product_id, unit_code, unit_name, conversion_factor, barcode, sale_price, active) VALUES (?, ?, ?, ?, ?, ?, ?)`);
+    for (const pack of packs) {
+      insert.run(product.id, pack.unitCode, pack.unitName, pack.conversionFactor, pack.barcode, pack.salePrice, pack.active);
+    }
+  }
+
   nextId() {
     const rows = this.db.prepare(`SELECT id FROM products WHERE id LIKE 'SP%'`).all();
     let maxNum = 0;
@@ -415,11 +443,11 @@ class ProductRepository {
         `INSERT INTO products (
            id, sku, barcode, name, brand, pack_size,
            category_code, unit_code, supplier_id,
-           sale_price, cost_price, stock_qty, min_stock,
+           sale_price, tax_rate, cost_price, stock_qty, min_stock,
            image_url, thumb_url, has_expiry, expiry_warn_days,
            non_returnable, case_unit_name, units_per_case, damaged_stock_qty,
            status, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
       )
       .run(
         id,
@@ -432,6 +460,7 @@ class ProductRepository {
         data.unit_code,
         data.supplier_id,
         data.sale_price,
+        data.tax_rate ?? null,
         data.cost_price,
         data.stock_qty ?? 0,
         data.min_stock ?? 15,
@@ -463,6 +492,7 @@ class ProductRepository {
       'unit_code',
       'supplier_id',
       'sale_price',
+      'tax_rate',
       'cost_price',
       'min_stock',
       'image_url',

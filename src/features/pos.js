@@ -7,6 +7,7 @@ function computePosCartPricing() {
   let grossBeforeLineDiscount = 0;
   let totalLineDiscount = 0;
   const lineViolations = [];
+  const lineBases = [];
 
   for (const i of posCart.items || []) {
     const lineGross = Number(i.qty) * Number(i.salePrice);
@@ -14,6 +15,7 @@ function computePosCartPricing() {
     const clampedLineDisc = Math.min(lineGross, rawLineDisc);
     grossBeforeLineDiscount += lineGross;
     totalLineDiscount += clampedLineDisc;
+    lineBases.push(lineGross - clampedLineDisc);
 
     if (isCashier && rawLineDisc > 0) {
       const maxAllowed = Math.round((lineGross * maxCashierPct) / 100);
@@ -32,6 +34,7 @@ function computePosCartPricing() {
   const mode = posCart.discountMode || 'NONE';
   let invoiceDiscount = 0;
   let discountLabel = '';
+  let eligibleWeights = lineBases;
   let promoValid = false;
   let promoHint = posCart.promoError || '';
   let voucherValid = false;
@@ -45,19 +48,20 @@ function computePosCartPricing() {
       const scope = promo.scope || 'INVOICE';
       let eligibleSubtotal = subtotal;
       if (scope === 'CATEGORY' || scope === 'PRODUCT') {
-        const pidSet = new Set(promo.productIds || []);
-        eligibleSubtotal = (posCart.items || []).reduce((sum, item) => {
-          const prod = (apiState.products || []).find((p) => p.id === item.productId);
-          const catCode = item.categoryCode || prod?.categoryCode || '';
-          const match = scope === 'CATEGORY' ? catCode === promo.categoryCode : pidSet.has(item.productId);
-          if (!match) return sum;
-          const gross = Number(item.qty) * Number(item.salePrice);
-          const disc = Math.min(gross, Math.max(0, Math.round(Number(item.lineDiscount || 0))));
-          return sum + Math.max(0, gross - disc);
-        }, 0);
-      } else if (scope === 'NEAR_EXPIRY' && posCart.promoPreview && posCart.promoPreview.code === promo.code) {
-        eligibleSubtotal = Number(posCart.promoPreview.eligibleSubtotal) || 0;
+        const productIds = new Set(promo.productIds || []);
+        eligibleWeights = posCart.items.map((item, index) => {
+          const product = apiState.products.find((row) => row.id === item.productId);
+          const eligible = scope === 'CATEGORY'
+            ? (item.categoryCode || product?.categoryCode) === promo.categoryCode
+            : productIds.has(item.productId);
+          return eligible ? lineBases[index] : 0;
+        });
+      } else if (scope === 'NEAR_EXPIRY') {
+        eligibleWeights = posCart.items.map((item, index) =>
+          Math.min(lineBases[index], Number(posCart.promoPreview?.eligibleByProduct?.[item.productId]) || 0),
+        );
       }
+      eligibleSubtotal = eligibleWeights.reduce((sum, value) => sum + value, 0);
       if (scope !== 'INVOICE' && scope !== 'ALL' && eligibleSubtotal <= 0) {
         promoHint = `Giỏ hàng không có sản phẩm thuộc phạm vi áp dụng của mã ${promo.code}.`;
       } else {
@@ -125,8 +129,10 @@ function computePosCartPricing() {
 
   const afterDiscount = Math.max(0, afterPromo - pointsDiscount);
   const taxRate = Number(store.data.settings.taxRate ?? 8);
-  const taxAmount = Math.round((afterDiscount * taxRate) / 100);
-  const totalAmount = Math.max(0, afterDiscount + taxAmount);
+  const rates = posCart.items.map((item) => apiState.products.find((row) => row.id === item.productId)?.taxRate);
+  const { taxAmount, totalAmount, taxBreakdown } = RetailPricing.computeLines({
+    bases: lineBases, promoWeights: eligibleWeights, invoiceDiscount, pointsDiscount, rates, defaultRate: taxRate,
+  });
   const pointsEarned =
     loyaltyEnabled && activeCustomer && earnAmountPerPoint > 0 ? Math.floor(totalAmount / earnAmountPerPoint) : 0;
 
@@ -153,6 +159,7 @@ function computePosCartPricing() {
     pointsHint,
     afterDiscount,
     taxRate,
+    taxBreakdown,
     taxAmount,
     totalAmount,
     promoValid,
@@ -222,6 +229,7 @@ function posView() {
   const activeVouchers = apiState.activeVouchers || [];
   const totalQtyInCart = posCart.items.reduce((s, i) => s + i.qty, 0);
   const shift = apiState.currentShift;
+  const discountApprovalRequired = t.hasLineDiscountViolation && !activeDiscountOverride();
   const canShift = store.hasPermission('SHIFT_MANAGE');
   const mode = posCart.discountMode || 'NONE';
 
@@ -242,9 +250,10 @@ function posView() {
         <div class="row gap8">
           ${
             shift
-              ? action('shift-close', 'Chốt ca & Đối soát', 'lock', 'warning small')
+              ? action('shift-cash-movement', 'Giao dịch két', 'cash', 'small') + action('shift-close', 'Chốt ca & Đối soát', 'lock', 'warning small')
               : action('shift-open', 'Mở ca bán hàng', 'unlock', 'primary small')
           }
+          ${store.user?.role === 'MANAGER' ? action('supervisor-pin', 'Thiết lập PIN', 'lock', 'small') : ''}
         </div>
       </div>`
     : '';
@@ -377,7 +386,8 @@ function posView() {
                 ? posCart.items
                     .map((i) => {
                       const prod = activeProducts.find((p) => p.id === i.productId);
-                      const maxStock = prod ? Number(prod.stockQty) : i.maxStock || 999;
+                      const maxStock = prod ? Math.floor(Number(prod.stockQty) / (i.conversionFactor || 1)) : i.maxStock || 999;
+                      const packs = prod?.productUnits?.filter((unit) => unit.active && !unit.isBase) || [];
                       const atMin = Number(i.qty) <= 1;
                       const atMax = Number(i.qty) >= maxStock;
                       const lineGross = Number(i.qty) * Number(i.salePrice);
@@ -389,6 +399,7 @@ function posView() {
                         <div class="cart-item-info">
                           <strong>${e(i.name)}</strong>
                           <small class="muted"><code>${e(i.sku)}</code> · ${money(i.salePrice)} / ${e(i.unitName || 'đv')} · Tồn: ${number(maxStock)}</small>
+                          ${packs.length ? `<select aria-label="Quy cách ${e(i.name)}" data-cart-unit="${e(i.productId)}"><option value="">${e(prod.unitName)}</option>${packs.map((unit) => `<option value="${e(unit.unitCode)}" ${i.unitCode === unit.unitCode ? 'selected' : ''}>${e(unit.unitName)} × ${unit.conversionFactor}</option>`).join('')}</select>` : ''}
                           <div class="row gap8" style="margin-top:8px;flex-wrap:wrap">
                             ${action(
                               'cart-qty',
@@ -564,13 +575,13 @@ function posView() {
             <div class="between ${t.invoiceDiscount ? 'positive' : ''}"><span>2. Giảm giá hóa đơn${t.discountLabel ? ` (${e(t.discountLabel)})` : ''}</span><span class="money">−${money(t.invoiceDiscount)}</span></div>
             ${t.pointsDiscount > 0 ? `<div class="between positive"><span>2b. Quy đổi điểm (${number(t.redeemPoints)}đ · trước VAT)</span><span class="money">−${money(t.pointsDiscount)}</span></div>` : ''}
             <div class="between"><span>3. Tiền sau giảm</span><span class="money">${money(t.afterDiscount)}</span></div>
-            <div class="between"><span>4. Thuế VAT (${t.taxRate}% · THAM_SO)</span><span class="money">${money(t.taxAmount)}</span></div>
+            ${taxBreakdownRows(t.taxBreakdown)}
             ${t.activeCustomer && t.loyaltyEnabled ? `<div class="between"><span>Điểm tích dự kiến</span><strong class="positive">+${number(t.pointsEarned)} điểm</strong></div>` : ''}
           </div>
 
           ${
-            t.hasLineDiscountViolation
-              ? `<div class="note red mt8" role="alert"><strong>Vượt hạn mức giảm giá Thu ngân (${t.maxCashierPct}%):</strong> Vui lòng giảm mức chiết khấu dòng hàng về trong hạn mức hoặc nhờ Quản lý cửa hàng duyệt thanh toán.</div>`
+            discountApprovalRequired
+              ? `<div class="note red mt8" role="alert"><strong>Vượt hạn mức giảm giá Thu ngân (${t.maxCashierPct}%)</strong> ${action('supervisor-override', 'Phê duyệt Quản lý (PIN)', 'lock', 'small')}</div>`
               : ''
           }
 
@@ -590,7 +601,7 @@ function posView() {
               'Thanh toán <kbd class="kbd-hint">F8</kbd>',
               'card',
               'teal',
-              posCart.items.length && !t.hasLineDiscountViolation
+              posCart.items.length && !discountApprovalRequired
                 ? ''
                 : `disabled title="${t.hasLineDiscountViolation ? 'Vượt hạn mức giảm giá Thu ngân' : 'Vui lòng chọn ít nhất 1 sản phẩm'}"`,
             )}
@@ -606,14 +617,21 @@ function posView() {
   );
 }
 
-function addCart(productId, delta = 1) {
+function addCart(productId, delta = 1, unitCode, replaceUnit = false) {
   const p = (apiState.products || []).find((x) => x.id === productId && x.status === 'DangKinhDoanh');
   if (!p) throw new Error('Sản phẩm không tồn tại hoặc đã ngừng kinh doanh (BR-03).');
-  const available = Number(p.stockQty) || 0;
+  const existing = posCart.items.find((i) => i.productId === p.id);
+  const code = unitCode ?? existing?.unitCode ?? '';
+  const selectedUnit = code ? p.productUnits?.find((unit) => unit.unitCode === code && unit.active) : null;
+  if (code && !selectedUnit) throw new Error('Quy cách này đã ngừng sử dụng.');
+  if (existing && code !== (existing.unitCode || '') && !replaceUnit) {
+    throw new Error('Vui lòng chọn quy cách trên dòng hàng trước khi thêm số lượng.');
+  }
+  const conversionFactor = selectedUnit?.conversionFactor ?? 1;
+  const available = Math.floor((Number(p.stockQty) || 0) / conversionFactor);
   if (available <= 0) throw new Error(`Sản phẩm "${p.name}" đã hết hàng — cấm xuất âm kho (BR-03).`);
 
-  const existing = posCart.items.find((i) => i.productId === p.id);
-  const nextQty = (existing?.qty || 0) + delta;
+  const nextQty = replaceUnit ? 1 : (existing?.qty || 0) + delta;
   if (nextQty > available) {
     throw new Error(`"${p.name}" chỉ còn tồn ${available} ${p.unitName} — cấm xuất âm kho (BR-03).`);
   }
@@ -621,7 +639,11 @@ function addCart(productId, delta = 1) {
     posCart.items = posCart.items.filter((i) => i.productId !== p.id);
   } else if (existing) {
     existing.qty = nextQty;
-    existing.salePrice = Number(p.salePrice);
+    existing.salePrice = Number(selectedUnit?.salePrice ?? p.salePrice);
+    existing.unitName = selectedUnit?.unitName ?? p.unitName;
+    existing.unitCode = code;
+    existing.conversionFactor = conversionFactor;
+    if (replaceUnit) existing.lineDiscount = 0;
     existing.maxStock = available;
   } else {
     posCart.items.push({
@@ -630,8 +652,10 @@ function addCart(productId, delta = 1) {
       barcode: p.barcode,
       categoryCode: p.categoryCode || '',
       name: p.name,
-      unitName: p.unitName,
-      salePrice: Number(p.salePrice),
+      unitName: selectedUnit?.unitName ?? p.unitName,
+      unitCode: code,
+      conversionFactor,
+      salePrice: Number(selectedUnit?.salePrice ?? p.salePrice),
       qty: nextQty,
       lineDiscount: 0,
       maxStock: available,
@@ -664,6 +688,7 @@ function schedulePosDiscountRevalidation() {
         const cartItems = (posCart.items || []).map((i) => ({
           productId: i.productId,
           qty: Number(i.qty),
+          unitCode: i.unitCode,
           lineDiscount: Math.max(0, Math.round(Number(i.lineDiscount || 0))),
         }));
         const res = await api.validatePromotion(code, t.subtotal, cartItems);
@@ -671,6 +696,7 @@ function schedulePosDiscountRevalidation() {
         posCart.promoPreview = {
           code: res.promotion.code,
           eligibleSubtotal: Number(res.eligibleSubtotal ?? res.subtotal) || 0,
+          eligibleByProduct: res.eligibleByProduct || {},
           discountAmount: Number(res.discountAmount) || 0,
           totalAmount: Number(res.totalAmount) || 0,
         };
@@ -731,6 +757,7 @@ async function applyPosPromoCode(code) {
     const cartItems = (posCart.items || []).map((i) => ({
       productId: i.productId,
       qty: Number(i.qty),
+      unitCode: i.unitCode,
       lineDiscount: Math.max(0, Math.round(Number(i.lineDiscount || 0))),
     }));
     const res = await api.validatePromotion(cleanCode, t.subtotal, cartItems);
@@ -739,6 +766,7 @@ async function applyPosPromoCode(code) {
     posCart.promoPreview = {
       code: res.promotion.code,
       eligibleSubtotal: Number(res.eligibleSubtotal ?? res.subtotal) || 0,
+          eligibleByProduct: res.eligibleByProduct || {},
       discountAmount: Number(res.discountAmount) || 0,
       totalAmount: Number(res.totalAmount) || 0,
     };
@@ -809,6 +837,81 @@ function openShiftModal() {
   );
 }
 
+function activeDiscountOverride() {
+  const approval = posCart.supervisorOverride;
+  return approval && Date.parse(approval.expiresAt) > Date.now() ? approval.token : '';
+}
+
+function supervisorFields() {
+  return `${field('Tài khoản quản lý', 'supervisorUsername', '', 'text', 'required autocomplete="off" maxlength="64"')}
+    ${field('PIN quản lý', 'pin', '', 'password', 'required inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" autocomplete="off"')}`;
+}
+
+function supervisorModal(setup) {
+  modalContext = { type: setup ? 'supervisor-pin' : 'supervisor-override' };
+  showModal(setup ? 'Thiết lập PIN quản lý' : 'Phê duyệt Quản lý (PIN)',
+    `<form id="${setup ? 'supervisor-pin-form' : 'supervisor-override-form'}">
+      <div class="modal-content stack">${setup
+        ? field('Mật khẩu hiện tại', 'currentPassword', '', 'password', 'required autocomplete="current-password"') +
+          field('PIN mới (4–6 số)', 'pin', '', 'password', 'required inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" autocomplete="new-password"')
+        : supervisorFields()}
+        ${formError()}
+      </div>
+      <div class="modal-footer">${action('close-modal', 'Hủy')}<button type="submit" class="btn primary">Xác nhận</button></div>
+    </form>`);
+}
+
+function shiftCashMovementModal() {
+  if (!apiState.currentShift) throw new Error('Vui lòng mở ca bán hàng.');
+  modalContext = { type: 'shift-cash-movement', id: apiState.currentShift.id };
+  showModal('Giao dịch két tiền', `<form id="shift-cash-movement-form">
+    <div class="modal-content stack">
+      ${selectField('Loại giao dịch', 'type', [['PAID_IN', 'Nộp tiền vào két'], ['CASH_DROP', 'Chuyển tiền khỏi két'], ['PAID_OUT', 'Chi tiền từ két']], 'PAID_IN')}
+      ${field('Số tiền (₫)', 'amount', '', 'number', 'required step="1" min="1"')}
+      ${field('Lý do', 'reason', '', 'text', 'required minlength="3" maxlength="300"')}
+      <fieldset class="stack" data-movement-supervisor hidden disabled>${supervisorFields()}</fieldset>
+      ${formError()}
+    </div>
+    <div class="modal-footer">${action('close-modal', 'Hủy')}<button class="btn primary" type="submit">Ghi giao dịch</button></div>
+  </form>`);
+  const form = $('#shift-cash-movement-form');
+  const type = form.elements.namedItem('type');
+  type.addEventListener('change', () => {
+    const fields = form.querySelector('[data-movement-supervisor]');
+    fields.hidden = fields.disabled = type.value === 'PAID_IN';
+  });
+}
+
+const POS_EXCEPTION_LABELS = {
+  LINE_VOID: 'Bỏ dòng hàng', CART_CLEAR: 'Xóa giỏ hàng',
+  RECEIPT_REPRINT: 'In lại hóa đơn', OVERRIDE_DENIED: 'PIN bị từ chối',
+};
+
+function posExceptionsModal() {
+  modalContext = { type: 'pos-exceptions' };
+  showModal('Nhật ký ngoại lệ POS', `<form id="pos-exceptions-form">
+    <div class="modal-content stack">
+      <div class="grid two">
+        ${selectField('Loại ngoại lệ', 'type', [['', 'Tất cả'], ...Object.entries(POS_EXCEPTION_LABELS)], '')}
+        ${field('Mã nhân viên', 'actorId', '')}
+        ${field('Từ ngày', 'from', '', 'date')}
+        ${field('Đến ngày', 'to', '', 'date')}
+      </div>
+      <button type="submit" class="btn primary">Lọc nhật ký</button>
+      <div id="pos-exceptions-list" aria-live="polite"></div>${formError()}
+    </div>
+    <div class="modal-footer">${action('close-modal', 'Đóng')}</div>
+  </form>`, true);
+  $('#pos-exceptions-form').requestSubmit();
+}
+
+function renderPosExceptions(items) {
+  return table(['Thời gian', 'Loại', 'Nhân viên', 'Ca', 'Sản phẩm / hóa đơn'], items.map((item) => `<tr>
+    <td>${date(item.created_at)}</td><td>${e(POS_EXCEPTION_LABELS[item.type])}</td>
+    <td>${e(item.actor_name || item.actor_id)}</td><td>${e(item.shift_id || '—')}</td>
+    <td>${e(item.order_id || item.product_id || item.action || '—')}</td></tr>`), 'Chưa có ngoại lệ POS.');
+}
+
 async function closeShiftModal() {
   try {
     const res = await api.getCurrentShift();
@@ -844,6 +947,9 @@ async function closeShiftModal() {
                   <div><small>Số hóa đơn trong ca</small><strong>${number(s.orderCount || 0)} đơn</strong></div>
                   <div><small>Thu tiền mặt</small><strong class="money positive">+${money(s.cashSales || 0)}</strong></div>
                   <div><small>Chi hoàn tiền mặt</small><strong class="money negative">−${money(s.cashRefunds || 0)}</strong></div>
+                  <div><small>Nộp thêm vào két</small><strong class="money positive">+${money(s.paidIn || 0)}</strong></div>
+                  <div><small>Chi tiền từ két</small><strong class="money negative">−${money(s.paidOut || 0)}</strong></div>
+                  <div><small>Chuyển tiền khỏi két</small><strong class="money negative">−${money(s.cashDrop || 0)}</strong></div>
                   <div><small>Thanh toán VietQR / Thẻ</small><strong class="money">${money(s.nonCashSales || 0)}</strong></div>
                   <div><small>Tiền mặt dự kiến trong két</small><strong class="money" style="font-size:16px;color:#0f766e">${money(expected)}</strong></div>
                 </div>`

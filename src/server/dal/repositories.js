@@ -350,6 +350,8 @@ const {
   SupplierOpsRepository,
 } = require('./retailOpsRepositories.js');
 
+const { PosControlRepository } = require('./posControlRepository.js');
+
 function createRepositories(db) {
   return {
     users: new UserRepository(db),
@@ -374,6 +376,7 @@ function createRepositories(db) {
     writeoffs: new WriteOffRepository(db),
     vouchers: new VoucherRepository(db),
     shifts: new CashierShiftRepository(db),
+    posControl: new PosControlRepository(db),
     supplierOps: new SupplierOpsRepository(db),
   };
 }

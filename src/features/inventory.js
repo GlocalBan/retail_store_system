@@ -542,7 +542,8 @@ async function auditCountModal(auditId, isRecount = false) {
               ? `<tr data-scan-product-id="${e(i.productId)}" data-scan-sku="${e(i.sku)}">
                   <td class="name"><strong>${e(i.productName)}</strong><div class="sub"><code>${e(i.sku)}</code></div></td>
                   <td><strong>${i.round1Qty ?? '—'}</strong></td>
-                  <td><input type="number" min="0" step="1" required value="${i.actualQty ?? i.round1Qty ?? 0}" data-recount-qty="${e(i.productId)}" style="width:90px"></td>
+                  <td><input type="number" min="0" step="1" required value="${i.actualQty ?? i.round1Qty ?? 0}" data-recount-qty="${e(i.productId)}" style="width:90px">
+                    ${productQuantitySelect(apiState.products?.find((p) => p.id === i.productId), 'Đơn vị đếm', `unit-${i.productId}`, `data-audit-unit="${e(i.productId)}"`)}</td>
                   <td>
                     <select data-recount-reason-code="${e(i.productId)}">
                       ${AUDIT_REASON_OPTIONS.map(([val, lbl]) => `<option value="${val}" ${(i.reasonCode || '') === val ? 'selected' : ''}>${lbl}</option>`).join('')}
@@ -554,7 +555,8 @@ async function auditCountModal(auditId, isRecount = false) {
                   <td class="name"><strong>${e(i.productName)}</strong></td>
                   <td><code>${e(i.sku)}</code></td>
                   <td>${e(i.unitName)}</td>
-                  <td><input type="number" min="0" step="1" required value="${i.actualQty ?? 0}" data-count-qty="${e(i.productId)}" style="width:100px" aria-label="Số đếm thực tế ${e(i.productName)}"></td>
+                  <td><input type="number" min="0" step="1" required value="${i.actualQty ?? 0}" data-count-qty="${e(i.productId)}" style="width:100px" aria-label="Số đếm thực tế ${e(i.productName)}">
+                    ${productQuantitySelect(apiState.products?.find((p) => p.id === i.productId), 'Đơn vị đếm', `unit-${i.productId}`, `data-audit-unit="${e(i.productId)}"`)}</td>
                 </tr>`,
           ),
         )}

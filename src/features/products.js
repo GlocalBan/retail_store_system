@@ -1,6 +1,25 @@
 /* M2: Quản lý Hàng hóa, Danh mục, Đơn vị tính, Tra cứu đa tiêu chí & Thẻ kho (SQLite Backend). */
 'use strict';
 
+function productPackFields(unit) {
+  return `<fieldset class="grid two" data-pack-row>
+    ${field('Mã quy cách', 'packCode', unit.unitCode || '', 'text', 'required maxlength="24" pattern="[A-Za-z0-9_-]+" data-pack-field="unitCode"')}
+    ${field('Tên quy cách', 'packName', unit.unitName || '', 'text', 'required maxlength="80" data-pack-field="unitName"')}
+    ${field('Số lượng đơn vị cơ sở', 'packFactor', unit.conversionFactor ?? 1, 'number', 'required min="1" max="100000" step="1" data-pack-field="conversionFactor"')}
+    ${field('Giá bán theo quy cách (₫)', 'packPrice', unit.salePrice ?? 0, 'number', 'required min="0" step="1" data-pack-field="salePrice"')}
+    ${field('Mã vạch quy cách', 'packBarcode', unit.barcode || '', 'text', 'minlength="4" maxlength="64" data-pack-field="barcode"')}
+    <label><input type="checkbox" data-pack-field="active" ${unit.active === false ? '' : 'checked'}> Đang sử dụng</label>
+    <button type="button" class="btn small" data-pack-remove>Xóa quy cách</button>
+  </fieldset>`;
+}
+
+function productQuantitySelect(product, label, name, attrs = '') {
+  const packs = product?.productUnits?.filter((unit) => !unit.isBase && unit.active) || [];
+  if (!packs.length) return '';
+  const options = [['', product.unitName], ...packs.map((unit) => [unit.unitCode, `${unit.unitName} × ${unit.conversionFactor}`])];
+  return selectField(label, name, options, '', attrs);
+}
+
 function productsView() {
   if (!apiState.categoriesLoaded || !apiState.unitsLoaded || !apiState.productImagesLoaded) {
     loadCatalogMeta();
@@ -442,6 +461,7 @@ async function productApiModal(recordId = '') {
         ${selectField('Đơn vị tính (*)', 'unitCode', unitOptions, v.unitCode, 'required')}
         ${selectField('Nhà cung cấp (*)', 'supplierId', supOptions, v.supplierId, 'required', true)}
         ${field('Giá bán (₫) (*) (>= 0)', 'salePrice', v.salePrice, 'number', 'required min="0" step="1"')}
+        ${selectField('Thuế GTGT', 'taxRate', [['', 'Mặc định cửa hàng'], ['0', '0%'], ['5', '5%'], ['8', '8%'], ['10', '10%'], ['KCT', 'Không chịu thuế']], String(v.taxRate ?? ''))}
         ${field('Giá vốn (₫) (*) (>= 0)', 'costPrice', v.costPrice ?? 0, 'number', 'required min="0" step="1"')}
         ${field('Ngưỡng tồn tối thiểu (*) (BR-01)', 'minStock', v.minStock, 'number', 'required min="0" step="1"')}
         ${
@@ -450,6 +470,12 @@ async function productApiModal(recordId = '') {
             : `<div class="note">Tồn hiện tại: <strong>${number(v.stockQty)} ${e(v.unitName || '')}</strong>. Dùng nút "Điều chỉnh tồn" để cập nhật tồn kèm Thẻ kho.</div>`
         }
         ${selectField('Ảnh sản phẩm thật (*)', 'imageUrl', imageOptions, v.imageUrl, 'id="product-image-select" required', true)}
+        <div class="span2 stack" id="product-packs">
+          <strong>Quy cách bán và nhập hàng</strong>
+          <div class="stack" data-pack-list>${(v.productUnits || []).filter((unit) => !unit.isBase).map(productPackFields).join('')}</div>
+          <template>${productPackFields({})}</template>
+          <button type="button" class="btn" data-pack-add>Thêm quy cách</button>
+        </div>
         ${
           recordId
             ? selectField(
@@ -476,6 +502,14 @@ async function productApiModal(recordId = '') {
   );
 
   const imgSelect = $('#product-image-select');
+  const packs = $('#product-packs');
+  packs.addEventListener('click', (event) => {
+    const remove = event.target.closest('[data-pack-remove]');
+    if (remove) remove.closest('[data-pack-row]').remove();
+    if (event.target.closest('[data-pack-add]') && packs.querySelectorAll('[data-pack-row]').length < 12) {
+      packs.querySelector('[data-pack-list]').append(packs.querySelector('template').content.cloneNode(true));
+    }
+  });
   const previewImg = $('#product-modal-preview-img');
   imgSelect?.addEventListener('change', () => {
     if (previewImg && imgSelect.value) previewImg.src = imgSelect.value;
@@ -502,6 +536,7 @@ function stockAdjustModal(productId) {
           </div>
         </div>
         ${field('Số lượng tồn mới (*) (>= 0, BR-06)', 'newStock', prod.stockQty, 'number', 'required min="0" step="1"', true)}
+        ${productQuantitySelect(prod, 'Đơn vị số lượng mới', 'unitCode')}
         ${field('Mã chứng từ tham chiếu', 'docId', '', 'text', 'maxlength="40" placeholder="Để trống để hệ thống tự sinh ADJ-..."', true)}
         <label class="field full">
           <span>Lý do điều chỉnh (*) (lưu bất biến vào LichSuTonKho)</span>

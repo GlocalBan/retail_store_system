@@ -1,4 +1,5 @@
 'use strict';
+const { summarizeTax } = require('../../domain/retailPricing.js');
 const { assertRule } = require('./errors.js');
 
 const PAID_STATUSES = new Set(['DaThanhToan', 'TraMotPhan', 'DaHoanTra']);
@@ -7,6 +8,7 @@ const PAYMENT_METHOD_LABELS = {
   CASH: 'Tiền mặt',
   VIETQR: 'Chuyển khoản / VietQR',
   CARD: 'Thẻ ngân hàng',
+  SPLIT: 'Thanh toán kết hợp',
 };
 
 function isoDateKey(d = new Date()) {
@@ -152,7 +154,7 @@ function allocateOrderItemFinancials(orderItems = [], orderById = new Map()) {
       for (const item of items) {
         const lineNetBase = Math.max(
           0,
-          (Number(item.qty) || 0) * (Number(item.unit_price_snapshot) || 0) - (Number(item.line_discount) || 0),
+          (item.line_gross ?? (Number(item.qty) || 0) * (Number(item.unit_price_snapshot) || 0)) - (Number(item.line_discount) || 0),
         );
         const promoDiscount = Math.max(0, Number(item.promo_discount) || 0);
         const preTax = Math.max(0, Number(item.pre_tax_line_total) || 0);
@@ -175,7 +177,7 @@ function allocateOrderItemFinancials(orderItems = [], orderById = new Map()) {
     const orderInvoiceDisc = Math.max(0, Number(order?.invoice_discount ?? items[0].order_invoice_discount) || 0);
     const orderPointsDisc = Math.max(0, Number(order?.points_discount ?? items[0].order_points_discount) || 0);
     const bases = items.map((i) =>
-      Math.max(0, (Number(i.qty) || 0) * (Number(i.unit_price_snapshot) || 0) - (Number(i.line_discount) || 0)),
+      Math.max(0, (i.line_gross ?? (Number(i.qty) || 0) * (Number(i.unit_price_snapshot) || 0)) - (Number(i.line_discount) || 0)),
     );
     const baseSum = bases.reduce((s, v) => s + v, 0);
     let usedTotal = 0;
@@ -265,6 +267,12 @@ function allocateReturnFinancials(validReturns = [], validReturnItems = [], orde
   }
 
   for (const [returnId, items] of itemsByReturn.entries()) {
+    const hasTaxSnapshots = items.every((item) => item.tax_category && item.taxable_amount != null);
+    if (hasTaxSnapshots) {
+      const refundPreTax = items.reduce((sum, item) => sum + item.taxable_amount, 0);
+      const refundTax = items.reduce((sum, item) => sum + item.tax_amount, 0);
+      returnSplitMap.set(returnId, { refundPreTax, refundTax, refundTotal: refundPreTax + refundTax });
+    }
     const parentSplit = returnSplitMap.get(returnId);
     const parentAmt = parentSplit
       ? parentSplit.refundTotal
@@ -293,6 +301,7 @@ function allocateReturnFinancials(validReturns = [], validReturnItems = [], orde
         linePre = Math.round((parentPreTax * lineAmt) / parentAmt);
         lineShortfall = Math.floor((parentShortfall * lineAmt) / parentAmt);
       }
+      if (hasTaxSnapshots) linePre = ri.taxable_amount;
       usedPre += linePre;
       usedShortfall += lineShortfall;
       const key = ri.id ?? `${ri.return_id}:${ri.product_id}`;
@@ -360,6 +369,26 @@ function computeFinancialMetrics({
 
   const filteredOrderIds = new Set(filteredOrderItems.map((oi) => oi.order_id));
   const filteredReturnIds = new Set(filteredReturnItems.map((ri) => ri.return_id));
+  const taxBreakdown = summarizeTax([
+    ...filteredOrderItems.map((item) => {
+      const fin = itemFinMap.get(item.id ?? `${item.order_id}:${item.product_id}`);
+      return {
+        taxCategory: item.tax_category || 'TAXABLE',
+        taxRate: item.tax_category ? item.tax_rate : Number(item.order_tax_rate ?? orderById.get(item.order_id)?.tax_rate ?? 0),
+        taxableAmount: fin?.preTax ?? 0,
+        taxAmount: fin?.tax ?? 0,
+      };
+    }),
+    ...filteredReturnItems.map((item) => {
+      const fin = returnItemSplitMap.get(item.id ?? `${item.return_id}:${item.product_id}`);
+      return {
+        taxCategory: item.tax_category || 'TAXABLE',
+        taxRate: item.tax_category ? item.tax_rate : Number(item.order_tax_rate ?? orderById.get(item.order_id)?.tax_rate ?? 0),
+        taxableAmount: -(fin?.refundPreTax ?? 0),
+        taxAmount: -(fin?.refundTax ?? 0),
+      };
+    }),
+  ]);
 
   let grossRevenuePreTax = 0;
   let grossTax = 0;
@@ -409,7 +438,7 @@ function computeFinancialMetrics({
         pointsDiscount: 0,
       };
       const lineDisc = Number(oi.line_discount) || 0;
-      const lineNetBase = Math.max(0, (Number(oi.qty) || 0) * (Number(oi.unit_price_snapshot) || 0) - lineDisc);
+      const lineNetBase = Math.max(0, (oi.line_gross ?? (Number(oi.qty) || 0) * (Number(oi.unit_price_snapshot) || 0)) - lineDisc);
       grossRevenuePreTax += fin.preTax;
       grossTax += fin.tax;
       grossCollected += fin.collected;
@@ -685,7 +714,7 @@ function computeFinancialMetrics({
 
   // ── Payment Method Breakdown (Customer Cashflow incl. VAT + Pre-Tax breakdown) ──
   const payMap = new Map(
-    ['CASH', 'VIETQR', 'CARD'].map((code) => [
+    ['CASH', 'VIETQR', 'CARD', 'SPLIT'].map((code) => [
       code,
       {
         method: code,
@@ -847,6 +876,7 @@ function computeFinancialMetrics({
       // Standard accounting pre-tax / VAT / collected separation
       grossRevenuePreTax,
       grossTax,
+      taxBreakdown,
       grossCollected,
       refundPreTax,
       refundTax,

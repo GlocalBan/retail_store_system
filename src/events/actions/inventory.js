@@ -174,22 +174,23 @@ function handleInventoryAction(a) {
             return { ok: false, message: `Không tìm thấy sản phẩm khớp mã "${raw}".` };
           }
           const existing = auditLines.find((l) => l.productId === prod.id);
+          const addQuantity = findPackByScanCode(prod, raw)?.conversionFactor ?? 1;
           if (existing) {
-            existing.actualQty += 1;
+            existing.actualQty += addQuantity;
           } else {
             auditLines.push({
               productId: prod.id,
               sku: prod.sku,
               name: prod.name,
               systemQty: Number(prod.stockQty || 0),
-              actualQty: 1,
+              actualQty: addQuantity,
               reasonCode: '',
               reason: '',
             });
           }
           renderAuditLines();
           flashScannedRow($(`#audit-lines tr[data-scan-product-id="${prod.id}"]`));
-          const cur = existing ? existing.actualQty : 1;
+          const cur = existing ? existing.actualQty : addQuantity;
           return { ok: true, message: `${prod.name} (${prod.sku}): thực đếm = ${cur}.` };
         },
       });
@@ -466,18 +467,23 @@ function handleInventoryAction(a) {
           if (!inp) {
             return { ok: false, message: 'Không tìm thấy ô số lượng nhận của sản phẩm này.' };
           }
-          const cur = Math.max(0, Number(inp.value || 0));
-          const max = Math.max(0, Number(inp.max || 0));
-          if (cur >= max) {
+          const selector = $(`#grn-api-form [data-grn-unit="${pid}"]`);
+          const currentFactor = matchedProd?.productUnits?.find((unit) => unit.unitCode === selector?.value)?.conversionFactor ?? 1;
+          const cur = Math.max(0, Number(inp.value || 0)) * currentFactor;
+          const max = Math.max(0, Number(inp.dataset.baseMax ?? inp.max));
+          const addQuantity = findPackByScanCode(matchedProd, raw)?.conversionFactor ?? 1;
+          if (cur + addQuantity > max) {
             return {
               ok: false,
               message: `${tr.dataset.scanSku || pid} đã đạt tối đa ${max} đv còn lại của PO (bấm "Đặt SL về 0" để đếm lại từ đầu).`,
             };
           }
-          const nextQty = cur + 1;
+          const nextQty = cur + addQuantity;
+          if (selector) selector.value = '';
+          inp.max = max;
           inp.value = nextQty;
           flashScannedRow(tr);
-          return { ok: true, message: `${tr.dataset.scanSku || pid}: đã nhận +1 (${nextQty}/${max}).` };
+          return { ok: true, message: `${tr.dataset.scanSku || pid}: đã nhận +${addQuantity} (${nextQty}/${max}).` };
         },
       });
       break;

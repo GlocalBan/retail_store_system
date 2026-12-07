@@ -1,5 +1,5 @@
 'use strict';
-const { withTransaction } = require('../dal/database.js');
+const { backfillOrderPayments, backfillProductTaxRates, backfillProductUnits, withTransaction } = require('../dal/database.js');
 const { NghiepVuException, NotFoundException, assertRule } = require('./errors.js');
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -25,6 +25,7 @@ const BACKUP_TABLES = [
   { key: 'branchSuppliers', table: 'branch_suppliers', orderBy: 'branch_id, supplier_id' },
   { key: 'customers', table: 'customers', orderBy: 'id' },
   { key: 'products', table: 'products', orderBy: 'id' },
+  { key: 'productUnits', table: 'product_units', orderBy: 'id' },
   { key: 'productBatches', table: 'product_batches', orderBy: 'id' },
   { key: 'batchWriteoffs', table: 'batch_writeoffs', orderBy: 'id' },
   { key: 'batchWriteoffItems', table: 'batch_writeoff_items', orderBy: 'id' },
@@ -32,6 +33,7 @@ const BACKUP_TABLES = [
   { key: 'promotionProducts', table: 'promotion_products', orderBy: 'promotion_id, product_id' },
   { key: 'vouchers', table: 'vouchers', orderBy: 'id' },
   { key: 'cashierShifts', table: 'cashier_shifts', orderBy: 'id' },
+  { key: 'shiftCashMovements', table: 'shift_cash_movements', orderBy: 'id' },
   { key: 'purchases', table: 'purchases', orderBy: 'created_at DESC' },
   { key: 'purchaseItems', table: 'purchase_items', orderBy: 'id' },
   { key: 'purchaseNegotiations', table: 'purchase_negotiations', orderBy: 'id' },
@@ -43,11 +45,13 @@ const BACKUP_TABLES = [
   { key: 'supplierReturns', table: 'supplier_returns', orderBy: 'id' },
   { key: 'supplierReturnItems', table: 'supplier_return_items', orderBy: 'id' },
   { key: 'orders', table: 'orders', orderBy: 'created_at DESC' },
+  { key: 'orderPayments', table: 'order_payments', orderBy: 'id' },
   { key: 'orderItems', table: 'order_items', orderBy: 'id' },
   { key: 'orderItemBatches', table: 'order_item_batches', orderBy: 'id' },
   { key: 'voucherRedemptions', table: 'voucher_redemptions', orderBy: 'id' },
   { key: 'returns', table: 'returns', orderBy: 'created_at DESC' },
   { key: 'returnItems', table: 'return_items', orderBy: 'id' },
+  { key: 'posExceptionLogs', table: 'pos_exception_logs', orderBy: 'id' },
   { key: 'customerPointTransactions', table: 'customer_point_transactions', orderBy: 'created_at DESC, id DESC' },
   { key: 'stockAudits', table: 'stock_audits', orderBy: 'created_at DESC' },
   { key: 'stockAuditItems', table: 'stock_audit_items', orderBy: 'id' },
@@ -416,6 +420,10 @@ class SystemService {
         }
 
         // Recreate immutable triggers on stock_movements inside the same transaction
+        backfillProductTaxRates(this.db);
+        if (!Array.isArray(snapshot.data.orderPayments)) backfillOrderPayments(this.db);
+        if (!Array.isArray(snapshot.data.productUnits)) backfillProductUnits(this.db);
+        this.db.exec('DELETE FROM supervisor_overrides');
         this.db.exec(RECREATE_STOCK_MOVEMENT_TRIGGERS_SQL);
 
         // F-01B: Restore missing historical user stubs as LOCKED accounts so operational FKs never break on fresh DBs
@@ -481,6 +489,15 @@ class SystemService {
         }
 
         // Verify financial & stock invariants before committing (prevent tampered backups)
+        const paymentDrift = this.db.prepare(`SELECT o.id FROM orders o
+          LEFT JOIN order_payments p ON p.order_id = o.id WHERE o.status != 'DaHuy'
+          GROUP BY o.id HAVING COUNT(p.id) = 0 OR SUM(p.amount) != o.total_amount LIMIT 1`).get();
+        assertRule(!paymentDrift, `Số tiền thanh toán của hóa đơn ${paymentDrift?.id} không khớp.`, 400, 'INVALID_BACKUP_INVARIANT');
+        const unitDrift = this.db.prepare(`SELECT p.id FROM products p LEFT JOIN product_units pu
+          ON pu.product_id = p.id AND pu.is_base = 1 WHERE pu.id IS NULL OR pu.unit_code != p.unit_code
+          OR pu.sale_price != p.sale_price OR pu.barcode IS NOT p.barcode UNION ALL
+          SELECT p.id FROM products p JOIN product_units pu ON pu.barcode = p.barcode AND pu.is_base = 0 LIMIT 1`).get();
+        assertRule(!unitDrift, `Đơn vị tính của sản phẩm ${unitDrift?.id} không hợp lệ.`, 400, 'INVALID_BACKUP_INVARIANT');
         const negProducts = this.db
           .prepare('SELECT id, sku FROM products WHERE stock_qty < 0 OR sale_price < 0 OR cost_price < 0 LIMIT 1')
           .get();

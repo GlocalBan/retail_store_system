@@ -528,6 +528,11 @@ const api = {
   getCurrentShift: () => apiRequest('GET', '/api/shifts/current'),
   listShifts: (params = {}) => apiRequest('GET', `/api/shifts${buildQuery(params)}`),
   openShift: (data) => apiRequest('POST', '/api/shifts/open', data),
+  shiftCashMovement: (id, data) => apiRequest('POST', `/api/shifts/${encodeURIComponent(id)}/movements`, data),
+  setSupervisorPin: (data) => apiRequest('PUT', '/api/auth/supervisor-pin', data),
+  supervisorOverride: (data) => apiRequest('POST', '/api/auth/supervisor-override', data),
+  recordPosException: (data) => apiRequest('POST', '/api/pos/exceptions', data),
+  listPosExceptions: (params = {}) => apiRequest('GET', `/api/pos/exceptions${buildQuery(params)}`),
   closeShift: (id, data) => apiRequest('POST', `/api/shifts/${encodeURIComponent(id)}/close`, data),
 
   sendPurchaseToSupplier: (id, data = {}) =>

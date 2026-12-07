@@ -63,9 +63,14 @@ function findProductByScanCode(rawCode, { activeOnly = false } = {}) {
         (!activeOnly || item.status === 'DangKinhDoanh') &&
         (String(item.barcode || '').trim().toLowerCase() === code ||
           String(item.sku || '').trim().toLowerCase() === code ||
-          String(item.id || '').trim().toLowerCase() === code),
+          String(item.id || '').trim().toLowerCase() === code || findPackByScanCode(item, code)),
     ) || null
   );
+}
+
+function findPackByScanCode(product, rawCode) {
+  const code = String(rawCode || '').trim().toLowerCase();
+  return code ? product?.productUnits?.find((unit) => unit.active && !unit.isBase && unit.barcode?.toLowerCase() === code) : null;
 }
 
 function flashScannedRow(rowEl) {

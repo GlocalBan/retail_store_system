@@ -896,6 +896,38 @@ async function main() {
       screenshot,
       switchUser,
     });
+    await switchUser('quanly');
+    await evaluate(`navigate('pos'); resetPosCart(); Promise.all([
+      api.updateProduct('SP001', {taxRate: 5}), api.updateProduct('SP002', {taxRate: 10}),
+    ]).then(() => loadProductsData(true))`);
+    await check(`page==='pos' && apiState.products.some(p=>p.id==='SP001' && p.taxRate===5)`, 'Stage B mixed VAT fixtures loaded');
+    if (await evaluate(`!apiState.currentShift`)) {
+      await click('[data-action="shift-open"]');
+      await submit('shift-open-form');
+      await check(`!!apiState.currentShift && !document.querySelector('#shift-open-form')`, 'Stage B shift opened');
+    }
+    await click('[data-action="shift-cash-movement"]');
+    await fill('#shift-cash-movement-form [name="amount"]', 17000);
+    await fill('#shift-cash-movement-form [name="reason"]', 'Stage B paid in');
+    const paidInBefore = await evaluate(`apiState.currentShift.paidIn`);
+    await submit('shift-cash-movement-form');
+    await check(`apiState.currentShift.paidIn===${paidInBefore + 17000} && !document.querySelector('#shift-cash-movement-form')`,
+      'Stage B paid-in updates the shift');
+    await evaluate(`addCart('SP001'); addCart('SP002')`);
+    await click('[data-action="checkout"]');
+    await check(`document.querySelector('.payment-breakdown').textContent.includes('5%') &&
+      document.querySelector('.payment-breakdown').textContent.includes('10%')`, 'Stage B checkout shows both VAT rates');
+    await click('[data-method="SPLIT"]');
+    const stageBTotal = await evaluate(`computePosCartPricing().totalAmount`);
+    await fill('[name="CASH-amount"]', 1000);
+    await fill('[name="VIETQR-amount"]', stageBTotal - 1000);
+    await fill('[name="VIETQR-ref"]', 'STAGE-B-E2E');
+    await click('[name="receivedConfirm"]');
+    await check(`!document.querySelector('#checkout-form button[type="submit"]').disabled`, 'Stage B split amounts match total');
+    await submit('checkout-form');
+    await check(`modalContext.order?.paymentMethod==='SPLIT' && modalContext.order?.payments[0].amount===1000 &&
+      !document.querySelector('#checkout-form')`, 'Stage B receipt persists both split payments');
+    await click('[data-action="close-modal"]');
     await command('Emulation.setDeviceMetricsOverride', {
       width: 390,
       height: 844,

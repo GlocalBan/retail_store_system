@@ -125,3 +125,10 @@ function confirmation(title, body, onConfirm) {
     el?.focus();
   }, 30);
 }
+function taxBreakdownRows(buckets = []) {
+  if (buckets.length === 0) return '';
+  return buckets.map((bucket) => {
+    const label = bucket.taxCategory === 'KCT' ? 'KCT' : `${number(bucket.taxRate)}%`;
+    return `<div class="between" data-tax-bucket="${e(label)}"><span>Thuế VAT (${e(label)}) · Tiền hàng ${money(bucket.taxableAmount)}</span><span class="money">${money(bucket.taxAmount)}</span></div>`;
+  }).join('');
+}

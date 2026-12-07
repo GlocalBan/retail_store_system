@@ -1,6 +1,7 @@
 'use strict';
 const { createRepositories } = require('../dal/repositories.js');
 const { AuthService } = require('../bll/authService.js');
+const { PosControlService } = require('../bll/posControlService.js');
 const { StaffService } = require('../bll/staffService.js');
 const { SystemService } = require('../bll/systemService.js');
 const { CatalogService } = require('../bll/catalogService.js');
@@ -23,6 +24,7 @@ const MAX_RESTORE_BODY_BYTES = 10 * 1024 * 1024; // 10 MB
 function createApiRouter(db, options = {}) {
   const repos = createRepositories(db);
   const authService = new AuthService(db, repos);
+  const posControlService = new PosControlService(db, repos);
   const staffService = new StaffService(db, repos);
   const systemService = new SystemService(db, repos);
   const catalogService = new CatalogService(db, repos);
@@ -104,6 +106,17 @@ function createApiRouter(db, options = {}) {
         const body = await readJsonBody(req);
         const user = authService.updateOwnProfile(auth.user, body);
         return sendJson(res, 200, { user });
+      }
+
+      if (method === 'PUT' && pathname === '/api/auth/supervisor-pin') {
+        const auth = authorize(req, 'POS_SELL');
+        await posControlService.setPin(auth.user, await readJsonBody(req));
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (method === 'POST' && pathname === '/api/auth/supervisor-override') {
+        const auth = authorize(req, 'POS_SELL');
+        return sendJson(res, 201, await posControlService.issueOverride(auth.user, await readJsonBody(req)));
       }
 
       if (method === 'POST' && pathname === '/api/auth/logout') {
@@ -910,6 +923,7 @@ function createApiRouter(db, options = {}) {
           promotion: result.promotion,
           subtotal: result.subtotal,
           eligibleSubtotal: result.eligibleSubtotal,
+          eligibleByProduct: result.eligibleByProduct,
           discountAmount: result.discountAmount,
           afterDiscount: result.afterDiscount,
           taxRate: result.taxRate,
@@ -1121,6 +1135,13 @@ function createApiRouter(db, options = {}) {
         return sendJson(res, 201, { item });
       }
 
+      const shiftMovementMatch = /^\/api\/shifts\/([^/]+)\/movements$/.exec(pathname);
+      if (method === 'POST' && shiftMovementMatch) {
+        const auth = authorize(req, 'SHIFT_MANAGE');
+        const item = salesService.recordCashMovement(auth.user, decodeURIComponent(shiftMovementMatch[1]), await readJsonBody(req));
+        return sendJson(res, 201, { item });
+      }
+
       const shiftCloseMatch = /^\/api\/shifts\/([^/]+)\/close$/.exec(pathname);
       if (method === 'POST' && shiftCloseMatch) {
         const auth = authorize(req, 'SHIFT_MANAGE');
@@ -1210,6 +1231,19 @@ function createApiRouter(db, options = {}) {
       }
 
       // ─── M4: POS CHECKOUT & ORDERS (BR-03, BR-04, BR-05, F-08A) ────────────
+      if (pathname === '/api/pos/exceptions' && method === 'POST') {
+        const auth = authorize(req, 'POS_SELL');
+        return sendJson(res, 201, { item: salesService.recordPosException(auth.user, await readJsonBody(req)) });
+      }
+      if (pathname === '/api/pos/exceptions' && method === 'GET') {
+        const auth = authenticate(req);
+        const params = urlObj.searchParams;
+        return sendJson(res, 200, posControlService.listExceptions(auth.user, {
+          type: params.get('type') || '', actorId: params.get('actorId') || '',
+          from: params.get('from') || '', to: params.get('to') || '',
+        }));
+      }
+
       if (method === 'POST' && (pathname === '/api/pos/checkout' || pathname === '/api/orders')) {
         const auth = authorize(req, 'POS_SELL');
         const body = await readJsonBody(req);

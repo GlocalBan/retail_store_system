@@ -70,17 +70,19 @@ function handleSalesAction(a) {
 
     case 'remove-cart':
     case 'cart-remove':
-      posCart.items = posCart.items.filter((i) => i.productId !== a.id);
-      if (!posCart.items.length) {
-        posCart.appliedPromotion = null;
-        posCart.promoPreview = null;
-        posCart.promoError = '';
-        posCart.appliedVoucher = null;
-        posCart.voucherError = '';
-        posCart.redeemPoints = 0;
-      }
-      render();
-      if (typeof schedulePosDiscountRevalidation === 'function') schedulePosDiscountRevalidation();
+      api.recordPosException({ type: 'LINE_VOID', productId: a.id }).then(() => {
+        posCart.items = posCart.items.filter((i) => i.productId !== a.id);
+        if (!posCart.items.length) {
+          posCart.appliedPromotion = null;
+          posCart.promoPreview = null;
+          posCart.promoError = '';
+          posCart.appliedVoucher = null;
+          posCart.voucherError = '';
+          posCart.redeemPoints = 0;
+        }
+        render();
+        schedulePosDiscountRevalidation();
+      }).catch((err) => notify(err.message, true));
       break;
 
     case 'clear-cart':
@@ -88,9 +90,11 @@ function handleSalesAction(a) {
         'Xóa toàn bộ giỏ hàng?',
         `Giỏ hàng hiện tại (${posCart.items.length} dòng hàng) sẽ được làm trống.`,
         () => {
-          resetPosCart();
-          render();
-          notify('Đã làm trống giỏ hàng POS.');
+          api.recordPosException({ type: 'CART_CLEAR' }).then(() => {
+            resetPosCart();
+            render();
+            notify('Đã làm trống giỏ hàng POS.');
+          }).catch((err) => notify(err.message, true));
         },
       );
       break;
@@ -157,6 +161,19 @@ function handleSalesAction(a) {
       closeShiftModal();
       break;
 
+    case 'shift-cash-movement':
+      shiftCashMovementModal();
+      break;
+
+    case 'supervisor-pin':
+    case 'supervisor-override':
+      supervisorModal(a.action === 'supervisor-pin');
+      break;
+
+    case 'pos-exceptions':
+      posExceptionsModal();
+      break;
+
     case 'hold':
       holdCurrentPosOrder();
       notify('Đã lưu đơn tạm. Bạn có thể lập đơn hàng mới ngay.');
@@ -221,7 +238,8 @@ function handleSalesAction(a) {
 
     case 'checkout':
       if (!posCart.items.length) throw new Error('Vui lòng chọn ít nhất 1 sản phẩm trước khi thanh toán.');
-      checkoutModal('CASH');
+      if (computePosCartPricing().hasLineDiscountViolation && !activeDiscountOverride()) supervisorModal(false);
+      else checkoutModal('CASH');
       break;
 
     case 'payment-method':
@@ -262,7 +280,7 @@ function handleSalesAction(a) {
           if (!p) {
             return { ok: false, message: `Không tìm thấy sản phẩm đang kinh doanh với mã "${raw}".` };
           }
-          addCart(p.id, 1);
+          addCart(p.id, 1, findPackByScanCode(p, raw)?.unitCode || '');
           return { ok: true, message: `Đã thêm ${p.name} (${p.sku}) vào giỏ POS.` };
         },
       });

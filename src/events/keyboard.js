@@ -9,14 +9,8 @@ document.addEventListener('keydown', (event) => {
     const query = String(target.value || '').trim();
     if (!query) return;
     event.preventDefault();
-    const qLower = query.toLowerCase();
     const active = (apiState.products || []).filter((p) => p.status === 'DangKinhDoanh');
-    let found = active.find(
-      (p) =>
-        String(p.barcode || '').toLowerCase() === qLower ||
-        String(p.sku || '').toLowerCase() === qLower ||
-        String(p.id || '').toLowerCase() === qLower,
-    );
+    let found = findProductByScanCode(query, { activeOnly: true });
     if (!found) {
       const matched = active.filter((p) =>
         match(`${p.name} ${p.sku} ${p.barcode} ${p.brand || ''}`, query),
@@ -28,7 +22,7 @@ document.addEventListener('keydown', (event) => {
       return;
     }
     try {
-      addCart(found.id, 1);
+      addCart(found.id, 1, findPackByScanCode(found, query)?.unitCode || '');
       filters.pos = '';
       render();
       notify(`Đã quét thêm ${found.name} (${found.sku}).`);

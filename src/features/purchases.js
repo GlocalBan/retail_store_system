@@ -428,7 +428,8 @@ async function createGrnModal(prefillPurchaseId = '') {
             (i) => `<tr data-scan-product-id="${e(i.productId)}" data-scan-sku="${e(i.sku)}">
               <td class="name"><strong>${e(i.productName)}</strong><div class="sub"><code>${e(i.sku)}</code></div></td>
               <td>${number(i.qty)} / <strong>${number(i.receivedQty || 0)}</strong> (còn ${number(i.remainingQty)})</td>
-              <td><input type="number" min="0" max="${i.remainingQty}" step="1" value="${i.remainingQty}" data-grn-qty="${e(i.productId)}" style="width:82px"></td>
+              <td><input type="number" min="0" max="${i.remainingQty}" step="1" value="${i.remainingQty}" data-grn-qty="${e(i.productId)}" data-base-max="${i.remainingQty}" style="width:82px">
+                ${productQuantitySelect(apiState.products?.find((p) => p.id === i.productId), 'Đơn vị nhận', `unit-${i.productId}`, `data-grn-unit="${e(i.productId)}"`)}</td>
               <td><input type="number" min="0" step="1" value="${i.unitCost}" data-grn-cost="${e(i.productId)}" style="width:105px"></td>
               <td><input type="date" value="${e(i.expiryDate || defaultExp)}" data-grn-exp="${e(i.productId)}" ${i.hasExpiry !== false ? 'required' : ''}></td>
               <td><input type="text" value="${e(i.batchCode || '')}" data-grn-batch="${e(i.productId)}" placeholder="Tự sinh" style="width:105px"></td>

@@ -1,5 +1,6 @@
 'use strict';
 const { withTransaction } = require('../dal/database.js');
+const { resolveProductQuantity } = require('./productQuantities.js');
 const { ConflictException, ForbiddenException, NotFoundException, assertRule } = require('./errors.js');
 
 const PURCHASE_STATUS_LABELS = {
@@ -1142,10 +1143,11 @@ class WarehouseService {
       for (const item of existing.items) {
         const entry = countMap.get(item.product_id);
         assertRule(Boolean(entry), `Thiếu kết quả kiểm đếm thực tế cho sản phẩm "${item.product_name}" (${item.sku}).`, 400);
-        const actualQty = parseNonNegativeInt(
+        const counted = parseNonNegativeInt(
           entry.actualQty !== undefined ? entry.actualQty : entry.actual_qty,
           `Số lượng đếm vòng 1 của ${item.product_name}`,
         );
+        const actualQty = resolveProductQuantity(this.repos.products, item.product_id, counted, entry.unitCode).baseQuantity;
         const systemQty = Number(item.system_qty) || 0;
         const diffQty = actualQty - systemQty;
         const diffVal = Math.abs(diffQty) * (Number(item.cost_price) || 0);
@@ -1235,10 +1237,10 @@ class WarehouseService {
       for (const item of existing.items) {
         const entry = countMap.get(item.product_id);
         const actualQty = entry
-          ? parseNonNegativeInt(
+          ? resolveProductQuantity(this.repos.products, item.product_id, parseNonNegativeInt(
               entry.actualQty !== undefined ? entry.actualQty : entry.actual_qty,
               `Số lượng đếm vòng 2 của ${item.product_name}`,
-            )
+            ), entry.unitCode).baseQuantity
           : Number(item.actual_qty) || 0;
         const systemQty = Number(item.system_qty) || 0;
         const diffQty = actualQty - systemQty;
@@ -1993,8 +1995,10 @@ class WarehouseService {
         assertRule(Boolean(poItem), `Sản phẩm "${productId}" không thuộc đơn đặt hàng "${purchaseId}".`, 400);
         const product = this.repos.products.findById(productId);
 
-        const receivedQty = parseNonNegativeInt(raw?.receivedQty ?? raw?.received_qty, `SL nhận của ${poItem.product_name}`);
-        const rejectedQty = parseNonNegativeInt(raw?.rejectedQty ?? raw?.rejected_qty ?? 0, `SL từ chối QC của ${poItem.product_name}`);
+        const receivedQty = resolveProductQuantity(this.repos.products, productId,
+          parseNonNegativeInt(raw?.receivedQty ?? raw?.received_qty, `SL nhận của ${poItem.product_name}`), raw?.unitCode).baseQuantity;
+        const rejectedQty = resolveProductQuantity(this.repos.products, productId,
+          parseNonNegativeInt(raw?.rejectedQty ?? raw?.rejected_qty ?? 0, `SL từ chối QC của ${poItem.product_name}`), raw?.unitCode).baseQuantity;
         assertRule(receivedQty + rejectedQty > 0, `Dòng "${poItem.product_name}" phải có SL nhận hoặc SL từ chối > 0.`, 400);
 
         const alreadyReceived = alreadyMap.get(productId) || 0;

@@ -150,9 +150,12 @@ document.addEventListener('submit', async (event) => {
             unitCode: v.unitCode,
             supplierId: v.supplierId,
             salePrice: Number(v.salePrice),
+            ...(v.taxRate ? { taxRate: v.taxRate } : {}),
             costPrice: Number(v.costPrice),
             minStock: Number(v.minStock),
             imageUrl: v.imageUrl,
+            productUnits: $$('[data-pack-row]', form).map((row) => Object.fromEntries($$('[data-pack-field]', row)
+              .map((input) => [input.dataset.packField, input.type === 'checkbox' ? input.checked : input.value]))),
           };
           if (modalContext.id) {
             if (v.status) payload.status = v.status;
@@ -175,6 +178,7 @@ document.addEventListener('submit', async (event) => {
         try {
           const res = await api.adjustProductStock(modalContext.id, {
             newStock: Number(v.newStock),
+            unitCode: v.unitCode,
             docId: (v.docId || '').trim(),
             note: (v.note || '').trim(),
           });
@@ -277,12 +281,15 @@ document.addEventListener('submit', async (event) => {
             voucherCode: mode === 'VOUCHER' ? posCart.appliedVoucher?.code || '' : '',
             redeemPoints: Math.max(0, Math.floor(Number(posCart.redeemPoints || 0))),
             paymentMethod,
+            ...(paymentMethod === 'SPLIT' ? { payments: checkoutSplitPayments(form) } : {}),
             cashReceived: paymentMethod === 'CASH' ? Number(cashVal || 0) : 0,
             paymentRef: (v.paymentRef || '').trim(),
+            overrideToken: activeDiscountOverride() || undefined,
             note: (posCart.note || '').trim(),
             items: posCart.items.map((i) => ({
               productId: i.productId,
               qty: Number(i.qty),
+              unitCode: i.unitCode,
               lineDiscount: Math.max(0, Math.round(Number(i.lineDiscount || 0))),
             })),
           };
@@ -293,6 +300,7 @@ document.addEventListener('submit', async (event) => {
             redeemPoints: payload.redeemPoints,
             paymentMethod: payload.paymentMethod,
             paymentRef: payload.paymentRef,
+            payments: payload.payments,
             items: payload.items,
           });
           if (!posCart.checkoutAttempt || posCart.checkoutAttempt.fingerprint !== attemptFingerprint) {
@@ -319,6 +327,50 @@ document.addEventListener('submit', async (event) => {
           ]);
           await orderDetail(createdOrder.id);
         } finally {
+          setSubmitLoading(submitBtn, false);
+        }
+        break;
+      }
+      case 'pos-exceptions-form': {
+        setSubmitLoading(submitBtn, true);
+        try {
+          const { items } = await api.listPosExceptions({ type: v.type, actorId: v.actorId.trim(), from: v.from, to: v.to });
+          const list = form.querySelector('#pos-exceptions-list');
+          list.innerHTML = renderPosExceptions(items);
+        } finally {
+          setSubmitLoading(submitBtn, false);
+        }
+        break;
+      }
+      case 'supervisor-pin-form':
+      case 'supervisor-override-form':
+      case 'shift-cash-movement-form': {
+        setSubmitLoading(submitBtn, true);
+        try {
+          if (form.id === 'supervisor-pin-form') {
+            await api.setSupervisorPin({ pin: v.pin, currentPassword: v.currentPassword });
+            closeModal();
+            notify('Đã lưu PIN quản lý.');
+          } else if (form.id === 'supervisor-override-form') {
+            posCart.supervisorOverride = await api.supervisorOverride({
+              action: 'LINE_DISCOUNT', supervisorUsername: v.supervisorUsername, pin: v.pin,
+            });
+            closeModal();
+            checkoutModal('CASH');
+          } else {
+            const shiftId = modalContext.id;
+            const approval = v.type === 'PAID_IN' ? null : await api.supervisorOverride({
+              action: v.type, supervisorUsername: v.supervisorUsername, pin: v.pin,
+            });
+            await api.shiftCashMovement(shiftId, { type: v.type, amount: Number(v.amount), reason: v.reason,
+              overrideToken: approval?.token });
+            apiState.currentShift = (await api.getCurrentShift()).shift;
+            closeModal();
+            render();
+            notify('Đã ghi giao dịch két tiền.');
+          }
+        } finally {
+          if (form.elements.namedItem('pin')) form.elements.namedItem('pin').value = '';
           setSubmitLoading(submitBtn, false);
         }
         break;
@@ -590,6 +642,7 @@ document.addEventListener('submit', async (event) => {
               return {
                 productId: pid,
                 receivedQty: Number(el.value || 0),
+                unitCode: form.querySelector(`[data-grn-unit="${pid}"]`)?.value,
                 unitCost: Number(form.querySelector(`[data-grn-cost="${pid}"]`)?.value || 0),
                 expiryDate: String(form.querySelector(`[data-grn-exp="${pid}"]`)?.value || '').trim(),
                 batchCode: String(form.querySelector(`[data-grn-batch="${pid}"]`)?.value || '').trim(),
@@ -692,6 +745,7 @@ document.addEventListener('submit', async (event) => {
           const items = $$('[data-count-qty]', form).map((el) => ({
             productId: el.dataset.countQty,
             actualQty: Number(el.value),
+            unitCode: form.querySelector(`[data-audit-unit="${el.dataset.countQty}"]`)?.value,
           }));
           const res = await api.submitBlindCount(modalContext.id, {
             note: (v.note || '').trim(),
@@ -713,6 +767,7 @@ document.addEventListener('submit', async (event) => {
             return {
               productId: pid,
               actualQty: Number(el.value),
+              unitCode: form.querySelector(`[data-audit-unit="${pid}"]`)?.value,
               reasonCode: String(form.querySelector(`[data-recount-reason-code="${pid}"]`)?.value || '').trim(),
               reason: String(form.querySelector(`[data-recount-reason="${pid}"]`)?.value || '').trim(),
             };
