@@ -310,10 +310,8 @@ async function main() {
           if (savedCid) {
             const restoreCustomer = () => {
               const pc = (typeof posCart !== 'undefined') ? posCart : null;
-              const cs = (typeof customerSearchState !== 'undefined') ? customerSearchState : null;
               if (pc) {
                 pc.customerId = savedCid;
-                if (cs) cs.customerId = savedCid;
               }
             };
             window.addEventListener('DOMContentLoaded', restoreCustomer);
