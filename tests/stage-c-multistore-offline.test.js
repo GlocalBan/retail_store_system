@@ -479,3 +479,29 @@ test('Issues #15 and #16: a mixed return keeps expired stock separate in reports
   db.prepare('UPDATE return_items SET restocked_qty = NULL WHERE return_id = ?').run(result.id);
   assert.equal((await report(expiry_date)).summary.restockedReturnCogs, 40000);
 });
+
+test('Issue #7: independent device sequences and previously printed receipts can coexist', async (t) => {
+  const { request, login } = await setup(t);
+  const token = await login('thungan');
+  const { item: product } = await request('GET', '/api/products/SP001', { token });
+  const body = {
+    items: [{ productId: product.id, qty: 1 }], paymentMethod: 'CARD',
+    offlineQuote: { totalAmount: product.salePrice + Math.round(product.salePrice * product.taxRate / 100), shiftId: null,
+      lines: [{ productId: product.id, unitPrice: product.salePrice, taxRate: product.taxRate,
+        conversionFactor: 1, taxCategory: 'TAXABLE' }] },
+  };
+  const receipts = ['CN01-POS-01-000001', ...['a', 'b'].map((device) => 'CN01-POS-01-' + device.repeat(32) + '-000001')];
+  const ids = [];
+  for (const [index, offlineReceiptId] of receipts.entries()) {
+    const sale = { ...body, offlineReceiptId, paymentRef: 'DEVICE-7-' + index };
+    const key = 'device-key-7-' + index;
+    const { item } = await request('POST', '/api/pos/checkout', { token, key, status: 201, body: sale });
+    const retry = await request('POST', '/api/pos/checkout', { token, key, body: sale });
+    assert.equal(retry.item.id, item.id);
+    assert.equal(retry.item.offlineReceiptId, offlineReceiptId);
+    ids.push(item.id);
+  }
+  assert.equal(new Set(ids).size, receipts.length);
+  await request('POST', '/api/pos/checkout', { token, key: 'device-key-other', status: 400,
+    body: { ...body, offlineReceiptId: receipts[1].replace('CN01', 'CN02'), paymentRef: 'DEVICE-7-OTHER' } });
+});

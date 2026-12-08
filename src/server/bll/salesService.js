@@ -1905,8 +1905,9 @@ class SalesService {
     if (offlineReceiptId) {
       const register = this.repos.branches.listRegisters(currentBranch()).find((item) => item.id === currentRegister());
       const prefix = `${currentBranch()}-${register?.code}-`;
+      const serial = /^(?:[a-f0-9]{32}-)?(\d{6,15})$/.exec(offlineReceiptId.slice(prefix.length));
       assertRule(idempotencyKey && register && offlineReceiptId.startsWith(prefix) &&
-        /^\d{6,15}$/.test(offlineReceiptId.slice(prefix.length)) && Number(offlineReceiptId.slice(prefix.length)) > 0,
+        serial && Number(serial[1]) > 0,
       'Mã phiếu offline không khớp quầy hoặc thiếu khóa giao dịch.', 400, 'INVALID_OFFLINE_RECEIPT');
       assertRule(input.offlineQuote && Number.isSafeInteger(input.offlineQuote.totalAmount) &&
         Array.isArray(input.offlineQuote.lines) && input.offlineQuote.lines.length === rawItems.length,

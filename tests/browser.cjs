@@ -949,15 +949,17 @@ async function main() {
     await fill('[name="VIETQR-ref"]', 'STAGE-C-OFFLINE');
     await click('[name="receivedConfirm"]');
     await submit('checkout-form');
-    await check(`modalContext.type==='offline-receipt' && document.querySelector('#offline-provisional-receipt')?.textContent.includes('CN01-POS-01-000001')`,
+    await check(`modalContext.type==='offline-receipt' && /^CN01-POS-01-[a-f0-9]{32}-000001$/.test(modalContext.order.body.offlineReceiptId) &&
+      document.querySelector('#offline-provisional-receipt')?.textContent.includes(modalContext.order.body.offlineReceiptId)`,
       'Stage C offline split sale creates a provisional receipt');
+    const firstReceiptId = await evaluate('modalContext.order.body.offlineReceiptId');
     assert.equal(server.db.prepare("SELECT COUNT(*) AS qty FROM orders WHERE offline_receipt_id IS NOT NULL").get().qty, 0);
     await click('[data-action="close-modal"]');
     await command('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
-    await check(`offlineOrders.some(row=>row.result?.status==='SYNCED' && row.body.offlineReceiptId==='CN01-POS-01-000001')`,
+    await check(`offlineOrders.some(row=>row.result?.status==='SYNCED' && row.body.offlineReceiptId===${JSON.stringify(firstReceiptId)})`,
       'Stage C connectivity resumes and replays the queued sale');
     await evaluate(`syncOfflineOrders()`);
-    assert.equal(server.db.prepare("SELECT COUNT(*) AS qty FROM orders WHERE offline_receipt_id = 'CN01-POS-01-000001'").get().qty, 1);
+    assert.equal(server.db.prepare('SELECT COUNT(*) AS qty FROM orders WHERE offline_receipt_id = ?').get(firstReceiptId).qty, 1);
 
     const stockBeforeInterruption = await evaluate(`apiState.products.find(p=>p.id==='SP001').stockQty`);
     await evaluate(`(async()=>{ window.checkoutCheckpoint = await offlinePosStore.catalogCheckpoint(store.user.id, activeBranchContext); })()`);
@@ -972,7 +974,8 @@ async function main() {
       await fill('[name="VIETQR-ref"]', 'P0-INTERRUPTED-' + n);
       await click('[name="receivedConfirm"]');
       await submit('checkout-form');
-      await check(`modalContext.order?.body?.offlineReceiptId==='CN01-POS-01-00000${n}'`, 'P0-3 creates offline receipt ' + n);
+      const numberedReceipt = firstReceiptId.slice(0, -6) + String(n).padStart(6, '0');
+      await check(`modalContext.order?.body?.offlineReceiptId===${JSON.stringify(numberedReceipt)}`, 'P0-3 creates offline receipt ' + n);
       await click('[data-action="close-modal"]');
     }
     await evaluate(`(async()=>{
@@ -982,7 +985,7 @@ async function main() {
       if (!current.products.some(p=>p.id==='SP001')) throw Error('Outdated catalog replaced reserved stock');
       const submit = api.checkoutPos;
       api.checkoutPos = async (...args) => {
-        if (args[0].offlineReceiptId === 'CN01-POS-01-000003') {
+        if (args[0].paymentRef === 'P0-INTERRUPTED-3' || args[0].payments?.some(leg=>leg.paymentRef==='P0-INTERRUPTED-3')) {
           await new Promise(resolve=>{ window.releaseInterruptedReceipt = resolve; });
         }
         return submit(...args);
@@ -1004,6 +1007,28 @@ async function main() {
     await evaluate(`syncOfflineOrders()`);
     assert.equal(countSyncedReceipts(), 3);
     assert.equal(server.db.prepare("SELECT stock_qty FROM products WHERE id='SP001'").get().stock_qty, stockBeforeInterruption - 2);
+
+    // Use an empty IndexedDB store to simulate a newly installed browser profile.
+    const resetReceipt = await evaluate(`(async()=>{
+      const fresh = RetailOfflinePos.createStore({open:(_,version)=>indexedDB.open('retailflow-test-new-profile',version)});
+      const userId = store.user.id;
+      const scope = activeBranchContext;
+      const original = offlineOrders.find(row=>row.seq===1);
+      const body = {items:original.body.items, offlineQuote:original.body.offlineQuote,
+        paymentMethod:'CARD', paymentRef:'RESET-REGISTER-7'};
+      const key = genIdempotencyKey('offline-reset');
+      const row = await fresh.enqueue({userId,scope,key,body,receipt:original.receipt});
+      const retry = await fresh.enqueue({userId,scope,key,body,receipt:original.receipt});
+      if (row.body.offlineReceiptId !== retry.body.offlineReceiptId) throw Error('Receipt changed on retry');
+      const result = await RetailOfflinePos.replayOrders(await fresh.list(userId,scope),
+        async entry=>(await api.checkoutPos(entry.body,entry.key,scope)).item, entry=>fresh.saveResult(entry));
+      return {id:row.body.offlineReceiptId, synced:result.synced};
+    })()`);
+    assert.match(resetReceipt.id, /^CN01-POS-01-[a-f0-9]{32}-000001$/);
+    assert.notEqual(resetReceipt.id, firstReceiptId);
+    assert.equal(resetReceipt.synced, 1);
+    assert.equal(countSyncedReceipts(), 4);
+    console.log('PASS Issue #7 a new browser profile syncs receipt 000001 without a collision');
 
     await command('Emulation.setDeviceMetricsOverride', {
       width: 390,

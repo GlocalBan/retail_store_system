@@ -134,11 +134,14 @@
           }
           const sequence = sequences.get(registerKey);
           sequence.onsuccess = () => {
-            const seq = (sequence.result || 0) + 1;
-            const receiptId = `${scope.branchCode}-${scope.registerCode}-${String(seq).padStart(6, '0')}`;
+            const previous = sequence.result;
+            const seq = (typeof previous === 'number' ? previous : previous?.seq ?? 0) + 1;
+            const deviceId = previous?.deviceId ?? Array.from(root.crypto.getRandomValues(new Uint8Array(16)),
+              (byte) => byte.toString(16).padStart(2, '0')).join('');
+            const receiptId = `${scope.branchCode}-${scope.registerCode}-${deviceId}-${String(seq).padStart(6, '0')}`;
             row = { userId, scope, key, scopeKey: scopeKey(userId, scope), seq, createdAt: new Date().toISOString(),
               body: { ...body, offlineReceiptId: receiptId }, receipt };
-            sequences.put(seq, registerKey);
+            sequences.put({ deviceId, seq }, registerKey);
             outbox.add(row);
           };
         };
