@@ -139,8 +139,9 @@
             const deviceId = previous?.deviceId ?? Array.from(root.crypto.getRandomValues(new Uint8Array(16)),
               (byte) => byte.toString(16).padStart(2, '0')).join('');
             const receiptId = `${scope.branchCode}-${scope.registerCode}-${deviceId}-${String(seq).padStart(6, '0')}`;
-            row = { userId, scope, key, scopeKey: scopeKey(userId, scope), seq, createdAt: new Date().toISOString(),
-              body: { ...body, offlineReceiptId: receiptId }, receipt };
+            const createdAt = new Date().toISOString();
+            row = { userId, scope, key, scopeKey: scopeKey(userId, scope), seq, createdAt,
+              body: { ...body, offlineReceiptId: receiptId, offlineSoldAt: createdAt }, receipt };
             sequences.put({ deviceId, seq }, registerKey);
             outbox.add(row);
           };

@@ -204,7 +204,8 @@ function syncOfflineOrders() {
     if (store.user?.id !== userId || activeBranchContext !== scope) return;
     const result = await RetailOfflinePos.replayOrders(offlineOrders, async (row) => {
       if (store.user?.id !== userId || activeBranchContext !== scope) throw Object.assign(new Error('Phiên POS đã thay đổi.'), { status: 401 });
-      return (await api.checkoutPos(row.body, row.key, scope)).item;
+      const body = { ...row.body, offlineSoldAt: row.body.offlineSoldAt ?? row.createdAt };
+      return (await api.checkoutPos(body, row.key, scope)).item;
     }, (row) => offlinePosStore.saveResult(row));
     const exceptions = await offlinePosStore.listExceptions(userId, scope);
     for (const row of exceptions) {

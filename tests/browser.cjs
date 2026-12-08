@@ -953,13 +953,17 @@ async function main() {
       document.querySelector('#offline-provisional-receipt')?.textContent.includes(modalContext.order.body.offlineReceiptId)`,
       'Stage C offline split sale creates a provisional receipt');
     const firstReceiptId = await evaluate('modalContext.order.body.offlineReceiptId');
+    const firstSoldAt = await evaluate('modalContext.order.createdAt');
     assert.equal(server.db.prepare("SELECT COUNT(*) AS qty FROM orders WHERE offline_receipt_id IS NOT NULL").get().qty, 0);
     await click('[data-action="close-modal"]');
     await command('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
     await check(`offlineOrders.some(row=>row.result?.status==='SYNCED' && row.body.offlineReceiptId===${JSON.stringify(firstReceiptId)})`,
       'Stage C connectivity resumes and replays the queued sale');
     await evaluate(`syncOfflineOrders()`);
-    assert.equal(server.db.prepare('SELECT COUNT(*) AS qty FROM orders WHERE offline_receipt_id = ?').get(firstReceiptId).qty, 1);
+    const syncedReceipt = server.db.prepare('SELECT offline_sold_at, created_at FROM orders WHERE offline_receipt_id = ?').all(firstReceiptId);
+    assert.equal(syncedReceipt.length, 1);
+    assert.equal(syncedReceipt[0].offline_sold_at, firstSoldAt);
+    assert.ok(syncedReceipt[0].created_at >= firstSoldAt);
 
     const stockBeforeInterruption = await evaluate(`apiState.products.find(p=>p.id==='SP001').stockQty`);
     await evaluate(`(async()=>{ window.checkoutCheckpoint = await offlinePosStore.catalogCheckpoint(store.user.id, activeBranchContext); })()`);

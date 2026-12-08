@@ -555,8 +555,8 @@ class OrderRepository {
            subtotal, invoice_discount, points_redeemed, points_discount, points_earned, point_value_snapshot,
            tax_rate, tax_amount, total_amount,
            payment_method, cash_received, cash_change, payment_ref, idempotency_key,
-           status, note, created_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           status, note, offline_sold_at, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         id,
@@ -582,6 +582,7 @@ class OrderRepository {
         header.idempotency_key || null,
         header.status || 'DaThanhToan',
         header.note || '',
+        header.offline_sold_at ?? null,
         nowIso,
       );
 

@@ -1106,6 +1106,7 @@ function runSafeMigrations(db) {
   ensureColumn('orders', 'einvoice_status', "TEXT CHECK (einvoice_status IN ('PENDING_ISSUE','ISSUED','ADJUSTED','CANCELLED'))");
   ensureColumn('orders', 'einvoice_issued_at', 'TEXT');
   ensureColumn('orders', 'offline_receipt_id', 'TEXT');
+  ensureColumn('orders', 'offline_sold_at', 'TEXT CHECK (offline_sold_at IS NULL OR offline_sold_at <= created_at)');
   ensureColumn('returns', 'adjustment_einvoice_code', 'TEXT');
   ensureColumn('returns', 'cash_refund_amount', 'INTEGER CHECK (cash_refund_amount >= 0)');
   ensureColumn('return_items', 'tax_rate', 'INTEGER');

@@ -13,6 +13,10 @@ class BranchRepository {
     return this.db.prepare(`SELECT id, code, name FROM branches WHERE status = 'HoatDong' AND id = ?`).get(id) || null;
   }
 
+  activeSince(id) {
+    return this.db.prepare("SELECT created_at FROM branches WHERE status = 'HoatDong' AND id = ?").get(id)?.created_at;
+  }
+
   listRegisters(branchId) {
     return this.db.prepare('SELECT id, branch_id, code, name FROM registers WHERE active = 1 AND branch_id = ? ORDER BY code')
       .all(branchId);

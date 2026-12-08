@@ -483,6 +483,7 @@ function toOrderSummaryDto(row) {
       issuedAt: row.einvoice_issued_at,
     } : null,
     offlineReceiptId: row.offline_receipt_id || null,
+    soldAt: row.offline_sold_at || row.created_at,
     totalAmount: Number(row.total_amount) || 0,
     refundedAmount: Number(row.refunded_amount) || 0,
     pointShortfallDeduction: Number(row.point_shortfall_total) || 0,
@@ -1902,6 +1903,14 @@ class SalesService {
     const paymentRef = paymentLegs ? paymentLegs[0].paymentRef : String(input?.paymentRef || '').trim();
     const idempotencyKey = String(input?.idempotencyKey ?? options?.idempotencyKey ?? '').trim().slice(0, 128) || null;
     const offlineReceiptId = String(input?.offlineReceiptId || '').trim();
+    const offlineSoldAt = input?.offlineSoldAt ?? null;
+    if (offlineSoldAt !== null) {
+      const soldMs = typeof offlineSoldAt === 'string' ? Date.parse(offlineSoldAt) : NaN;
+      const branchOpenedAt = Date.parse(this.repos.branches.activeSince(currentBranch()));
+      assertRule(offlineReceiptId && Number.isFinite(soldMs) && new Date(soldMs).toISOString() === offlineSoldAt &&
+        soldMs <= Date.now() && (!Number.isFinite(branchOpenedAt) || soldMs >= branchOpenedAt),
+      'Thời điểm bán trên phiếu offline không hợp lệ.', 400, 'INVALID_OFFLINE_SOLD_AT');
+    }
     if (offlineReceiptId) {
       const register = this.repos.branches.listRegisters(currentBranch()).find((item) => item.id === currentRegister());
       const prefix = `${currentBranch()}-${register?.code}-`;
@@ -1982,7 +1991,8 @@ class SalesService {
             promoMatches &&
             voucherMatches &&
             refMatches &&
-            redeemMatches;
+            redeemMatches &&
+            (!offlineSoldAt || !existingOrder.offline_sold_at || offlineSoldAt === existingOrder.offline_sold_at);
           assertRule(
             compatible,
             `Khóa chống trùng lặp (Idempotency-Key: "${idempotencyKey}") đã được dùng cho hóa đơn "${existingOrder.id}" với nội dung giỏ hàng hoặc phương thức thanh toán khác (F-08A).`,
@@ -2287,6 +2297,8 @@ class SalesService {
       if (offlineReceiptId && paymentMethod === 'CASH') {
         assertRule(openShift && input.offlineQuote.shiftId === openShift.id,
           'Ca đang mở khác ca đã thu tiền trên phiếu offline.', 409, 'OFFLINE_SHIFT_CONFLICT');
+        assertRule(!offlineSoldAt || offlineSoldAt >= openShift.opened_at,
+          'Thời điểm bán trên phiếu offline trước lúc mở ca.', 400, 'INVALID_OFFLINE_SOLD_AT');
       }
       if (paymentMethod === 'CASH') {
         assertRule(
@@ -2320,6 +2332,7 @@ class SalesService {
           cash_change: cashChange,
           payment_ref: paymentRef,
           idempotency_key: idempotencyKey,
+          offline_sold_at: offlineSoldAt,
           status: 'DaThanhToan',
           note,
           created_at: options._createdAtOverride || undefined,

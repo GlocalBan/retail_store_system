@@ -505,3 +505,40 @@ test('Issue #7: independent device sequences and previously printed receipts can
   await request('POST', '/api/pos/checkout', { token, key: 'device-key-other', status: 400,
     body: { ...body, offlineReceiptId: receipts[1].replace('CN01', 'CN02'), paymentRef: 'DEVICE-7-OTHER' } });
 });
+
+test('Issue #18: an offline sale retains its Vietnamese business day on replay after midnight', async (t) => {
+  const { db, request, login } = await setup(t);
+  const nextDay = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+  const localMidnight = Date.parse(nextDay + 'T00:00:00+07:00');
+  const offlineSoldAt = new Date(localMidnight - 120000).toISOString();
+  const postedAt = new Date(localMidnight + 120000).toISOString();
+  const priorDay = new Date(localMidnight - 120000 + 7 * 3600000).toISOString().slice(0, 10);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(postedAt) });
+  const [cashier, manager] = await Promise.all(['thungan', 'quanly'].map(login));
+  const { item: product } = await request('GET', '/api/products/SP001', { token: manager });
+  const totalAmount = product.salePrice + Math.round(product.salePrice * product.taxRate / 100);
+  const body = { items: [{ productId: product.id, qty: 1 }], paymentMethod: 'CARD', paymentRef: 'BUSINESS-DAY-18',
+    offlineReceiptId: 'CN01-POS-01-000091', offlineSoldAt,
+    offlineQuote: { totalAmount, shiftId: null, lines: [{ productId: product.id, unitPrice: product.salePrice,
+      taxRate: product.taxRate, conversionFactor: 1, taxCategory: 'TAXABLE' }] } };
+  const revenue = async (day) => (await request('GET', `/api/reports/sales?fromDate=${day}&toDate=${day}`,
+    { token: manager })).summary.grossCollected;
+  const [previousRevenue, nextRevenue] = await Promise.all([revenue(priorDay), revenue(nextDay)]);
+  const key = 'business-day-18';
+  const future = await request('POST', '/api/pos/checkout', { token: cashier, key, status: 400,
+    body: { ...body, offlineSoldAt: new Date(localMidnight + 180000).toISOString() } });
+  assert.equal(future.error.code, 'INVALID_OFFLINE_SOLD_AT');
+  const { item } = await request('POST', '/api/pos/checkout', { token: cashier, key, status: 201, body });
+  assert.equal(item.soldAt, offlineSoldAt);
+  assert.equal(item.createdAt, postedAt);
+  const replay = await request('POST', '/api/pos/checkout', { token: cashier, key, body });
+  assert.equal(replay.item.id, item.id);
+  assert.equal(replay.item.soldAt, offlineSoldAt);
+  const differentDate = await request('POST', '/api/pos/checkout', { token: cashier, key, status: 409,
+    body: { ...body, offlineSoldAt: postedAt } });
+  assert.equal(differentDate.error.code, 'IDEMPOTENCY_KEY_CONFLICT');
+  const stamps = db.prepare('SELECT offline_sold_at, created_at, einvoice_issued_at FROM orders WHERE id = ?').get(item.id);
+  assert.deepEqual(Object.values(stamps), [offlineSoldAt, postedAt, null]);
+  assert.equal(await revenue(priorDay), previousRevenue + totalAmount);
+  assert.equal(await revenue(nextDay), nextRevenue);
+});

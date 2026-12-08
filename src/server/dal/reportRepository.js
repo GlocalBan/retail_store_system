@@ -4,6 +4,7 @@ const ORDER_TENDER_SQL = `(CASE WHEN (SELECT COUNT(*) FROM order_payments op WHE
   THEN 'SPLIT' ELSE o.payment_method END) AS payment_method`;
 
 const PAID_ORDER_STATUSES_SQL = "('DaThanhToan', 'TraMotPhan', 'DaHoanTra')";
+const SOLD_AT_SQL = 'COALESCE(o.offline_sold_at, o.created_at)';
 
 const { vnSqlDate: vnDateExpr } = require('./dbAdapter.js');
 
@@ -15,7 +16,7 @@ class ReportRepository {
   getPaidOrdersInRange({ fromDate = '', toDate = '' } = {}) {
     const clauses = [`o.status IN ${PAID_ORDER_STATUSES_SQL}`];
     const params = [];
-    const dateExpr = vnDateExpr('o.created_at');
+    const dateExpr = vnDateExpr(SOLD_AT_SQL);
     if (fromDate) {
       clauses.push(`${dateExpr} >= ?`);
       params.push(fromDate);
@@ -30,7 +31,7 @@ class ReportRepository {
         `SELECT o.id, o.customer_id, o.cashier_id, o.promotion_id,
                 o.subtotal, o.invoice_discount, o.points_redeemed, o.points_discount, o.points_earned,
                 o.tax_rate, o.tax_amount, o.total_amount,
-                ${ORDER_TENDER_SQL}, o.status, o.created_at,
+                ${ORDER_TENDER_SQL}, o.status, o.created_at, ${SOLD_AT_SQL} AS sold_at,
                 COALESCE(c.name, 'Khách lẻ') AS customer_name,
                 u.full_name AS cashier_name,
                 (SELECT COALESCE(SUM(r.refund_amount), 0)
@@ -40,7 +41,7 @@ class ReportRepository {
          LEFT JOIN customers c ON c.id = o.customer_id
          JOIN users u ON u.id = o.cashier_id
          ${where}
-         ORDER BY o.created_at DESC, o.id DESC`,
+         ORDER BY sold_at DESC, o.id DESC`,
       )
       .all(...params);
   }
@@ -48,7 +49,7 @@ class ReportRepository {
   getPaidOrderItemsInRange({ fromDate = '', toDate = '' } = {}) {
     const clauses = [`o.status IN ${PAID_ORDER_STATUSES_SQL}`];
     const params = [];
-    const dateExpr = vnDateExpr('o.created_at');
+    const dateExpr = vnDateExpr(SOLD_AT_SQL);
     if (fromDate) {
       clauses.push(`${dateExpr} >= ?`);
       params.push(fromDate);
@@ -65,7 +66,7 @@ class ReportRepository {
                 COALESCE(oi.sale_unit_qty * oi.sale_unit_price, oi.qty * oi.unit_price_snapshot) AS line_gross,
                 oi.promo_discount, oi.pre_tax_line_total, oi.paid_line_total, oi.returned_qty,
                 oi.tax_rate, oi.tax_category, oi.taxable_amount, oi.tax_amount,
-                o.created_at AS order_created_at,
+                ${SOLD_AT_SQL} AS order_created_at,
                 ${ORDER_TENDER_SQL},
                 o.subtotal AS order_subtotal,
                 o.invoice_discount AS order_invoice_discount,

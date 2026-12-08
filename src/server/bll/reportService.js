@@ -553,7 +553,7 @@ function computeFinancialMetrics({
 
   if (!cleanCat) {
     for (const o of paidOrders) {
-      const b = ensureBucket(bucketKeyOf(o.created_at));
+      const b = ensureBucket(bucketKeyOf(o.sold_at ?? o.created_at));
       b.orderIds.add(o.id);
       b.grossRevenuePreTax += getOrderPreTax(o);
       b.grossTax += Number(o.tax_amount) || 0;
@@ -959,7 +959,7 @@ class ReportService {
       groupBy: 'day',
     });
 
-    const todayOrders = periodOrders.filter((o) => toVnYmd(o.created_at) === today);
+    const todayOrders = periodOrders.filter((o) => toVnYmd(o.sold_at ?? o.created_at) === today);
     const todayOrderIds = new Set(todayOrders.map((o) => o.id));
     const todayOrderItems = periodOrderItems.filter((oi) => todayOrderIds.has(oi.order_id));
     const todayReturns = periodReturns.filter((r) => toVnYmd(r.effective_at) === today);
