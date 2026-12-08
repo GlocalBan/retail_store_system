@@ -139,6 +139,13 @@ class ReportRepository {
       .prepare(
         `SELECT ri.id, ri.return_id, ri.product_id, ri.qty, ri.refund_line_amount,
                 ri.tax_rate, ri.tax_category, ri.taxable_amount, ri.tax_amount,
+                COALESCE(ri.restocked_qty, (
+                  SELECT SUM(CASE WHEN sm.doc_type = 'TRA_HANG' THEN sm.delta ELSE 0 END)
+                    FROM stock_movements sm
+                   WHERE sm.doc_id = ri.return_id AND sm.product_id = ri.product_id
+                     AND sm.branch_id = r.branch_id
+                     AND sm.doc_type IN ('TRA_HANG', 'TRA_HANG_HET_HAN', 'TRA_HANG_KHONG_RO_HSD')
+                )) AS restocked_qty,
                 r.order_id, r.restock, r.status, r.point_shortfall_deduction,
                 COALESCE(r.resolved_at, r.created_at) AS effective_at,
                 ${ORDER_TENDER_SQL},

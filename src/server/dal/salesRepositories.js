@@ -842,6 +842,10 @@ class ReturnRepository {
       WHERE id = ?`).run(taxRate, taxCategory, taxableAmount, taxAmount, returnItemId);
   }
 
+  setItemRestockedQuantity(returnItemId, quantity) {
+    this.db.prepare('UPDATE return_items SET restocked_qty = ? WHERE id = ?').run(quantity, returnItemId);
+  }
+
   getRefundedLineAmountMap(orderId, { includePending = true, excludeReturnId = '' } = {}) {
     const statusClause = includePending ? "r.status IN ('DaXacNhan', 'ChoDuyet')" : "r.status = 'DaXacNhan'";
     const rows = this.db
@@ -941,7 +945,9 @@ class ReturnRepository {
     const row = this.db
       .prepare(
         `SELECT COALESCE(SUM(points_restored), 0) AS restored_total,
-                COALESCE(SUM(points_clawback), 0) AS clawed_total
+                COALESCE(SUM(points_clawback), 0) AS clawed_total,
+                COALESCE(SUM(point_shortfall_deduction), 0) AS shortfall_total,
+                COALESCE(SUM(refund_amount + point_shortfall_deduction), 0) AS gross_refund_total
          FROM returns
          WHERE order_id = ? AND status = 'DaXacNhan'`,
       )
@@ -949,6 +955,8 @@ class ReturnRepository {
     return {
       restoredTotal: Number(row?.restored_total) || 0,
       clawedTotal: Number(row?.clawed_total) || 0,
+      shortfallTotal: Number(row?.shortfall_total) || 0,
+      grossRefundTotal: Number(row?.gross_refund_total) || 0,
     };
   }
 }

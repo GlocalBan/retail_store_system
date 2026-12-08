@@ -396,3 +396,86 @@ test('P0-5: full and short transfers use the source carrying cost through receip
   assert.equal(restoredDestination.stockQty, 14);
   assert.equal(restoredDestination.costPrice, Math.round((destination.inventoryValue + legacy.items[0].batches[0].unit_cost) / 14));
 });
+
+async function returnFixture(t, sku, overrides = {}) {
+  const { db, request, login } = await setup(t);
+  let [manager, cashier] = await Promise.all(['quanly', 'thungan'].map(login));
+  const warehouse = await login('kho');
+  const refreshAuth = async () => {
+    [manager, cashier] = await Promise.all(['quanly', 'thungan'].map(login));
+  };
+  const dayFromNow = (days) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+  const { item: product } = await request('POST', '/api/products', { token: manager, status: 201,
+    body: { name: 'Return fixture ' + sku, sku, barcode: sku, categoryCode: 'DM01', unitCode: 'DVT01',
+      supplierId: 'NCC001', salePrice: 100000, costPrice: 40000, taxRate: 0, stockQty: 10,
+      expiryDate: dayFromNow(2), ...overrides } });
+  const sell = async (qty, extras = {}) => (await request('POST', '/api/pos/checkout', { token: cashier, status: 201,
+    body: { paymentMethod: 'CARD', paymentRef: sku + '-SALE', items: [{ productId: product.id, qty }], ...extras } })).item;
+  const approve = async (orderId, qty) => {
+    const { item } = await request('POST', '/api/returns', { token: cashier, status: 201,
+      body: { orderId, reason: 'Return fixture', restock: true, items: [{ productId: product.id, qty }] } });
+    return (await request('POST', `/api/returns/${item.id}/approve`, { token: manager })).item;
+  };
+  const purchase = async (qty, cost) => {
+    const { item } = await request('POST', '/api/purchases', { token: warehouse, status: 201,
+      body: { supplierId: product.supplierId, items: [{ productId: product.id, qty, unitCost: cost, expiryDate: dayFromNow(32) }] } });
+    await request('POST', `/api/purchases/${item.id}/confirm`, { token: manager });
+  };
+  const getProduct = async () => (await request('GET', '/api/products/' + product.id, { token: manager })).item;
+  const report = (day) => request('GET', `/api/reports/sales?categoryCode=DM01&fromDate=${day}&toDate=${day}`, { token: manager });
+  return { db, request, manager, cashier, product, sell, approve, purchase, getProduct, report, refreshAuth };
+}
+
+test('Issue #12: split refunds account for loyalty already recovered in cash', async (t) => {
+  const { request, manager, cashier, sell, approve } = await returnFixture(t, 'RF-LOYALTY-12');
+  const { item: customer } = await request('POST', '/api/customers', { token: cashier, status: 201,
+    body: { name: 'Refund points fixture', phone: '0917000012' } });
+  const sale = await sell(2, { customerId: customer.id });
+  assert.equal(sale.pointsEarned, 10);
+  await request('POST', `/api/customers/${customer.id}/points/adjust`, { token: manager, status: 201,
+    body: { delta: -sale.pointsEarned, reason: 'Spent earned points prior to return' } });
+  const first = await approve(sale.id, 1);
+  const last = await approve(sale.id, 1);
+  assert.deepEqual([first.pointShortfallDeduction, last.pointShortfallDeduction], [5000, 5000]);
+  assert.equal(first.refundAmount + last.refundAmount, 190000);
+});
+
+test('Issue #14: returns restore original sale cost after a higher-priced purchase', async (t) => {
+  const { sell, approve, purchase, getProduct } = await returnFixture(t, 'RF-VALUE-14');
+  const sale = await sell(10);
+  await purchase(10, 80000);
+  assert.equal((await getProduct()).inventoryValue, 800000);
+  await approve(sale.id, 10);
+  const after = await getProduct();
+  assert.equal(after.stockQty, 20);
+  assert.equal(after.costPrice, 60000);
+  assert.equal(after.inventoryValue, 1200000);
+});
+
+test('Issues #15 and #16: a mixed return keeps expired stock separate in reports and on the stock card', async (t) => {
+  const { db, product, sell, approve, purchase, report, getProduct, refreshAuth } = await returnFixture(t, 'RF-EXPIRY-15', { stockQty: 2 });
+  await purchase(4, 40000);
+  const sale = await sell(3);
+  const allocations = db.prepare('SELECT batch_id, qty FROM order_item_batches WHERE order_id = ? ORDER BY id').all(sale.id);
+  assert.deepEqual(allocations.map((row) => row.qty), [2, 1]);
+  // Return one unit while its original lot is still sellable.
+  await approve(sale.id, 1);
+  const { expiry_date } = db.prepare('SELECT expiry_date FROM product_batches WHERE id = ?').get(allocations[0].batch_id);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(expiry_date + 'T00:01:00+07:00') });
+  await refreshAuth();
+  const result = await approve(sale.id, 2);
+  const rows = db.prepare(`SELECT doc_type, stock_before, delta, stock_after FROM stock_movements
+    WHERE product_id = ? AND (doc_id = ? OR doc_type = 'HET_HAN_KHOA_LO') ORDER BY rowid`).all(product.id, result.id);
+  assert.deepEqual(rows.map((row) => [row.doc_type, row.stock_before, row.delta, row.stock_after]), [
+    ['HET_HAN_KHOA_LO', 4, -1, 3], ['TRA_HANG_HET_HAN', 3, 0, 3], ['TRA_HANG', 3, 1, 4],
+  ]);
+  assert.equal((await getProduct()).stockQty, 4);
+  const salesReport = await report(expiry_date);
+  assert.equal(salesReport.summary.restockedQtyTotal, 1);
+  assert.equal(salesReport.summary.nonRestockedQtyTotal, 1);
+  assert.equal(salesReport.summary.restockedReturnCogs, 40000);
+  assert.equal(salesReport.summary.nonRestockedReturnCogs, 40000);
+  // A restored legacy return predates the new column but still has its original stock card.
+  db.prepare('UPDATE return_items SET restocked_qty = NULL WHERE return_id = ?').run(result.id);
+  assert.equal((await report(expiry_date)).summary.restockedReturnCogs, 40000);
+});

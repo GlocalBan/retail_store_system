@@ -84,8 +84,13 @@ function formatMonthLabel(ym) {
   return `Th${m}/${y}`;
 }
 
-function isRestockedFlag(val) {
-  return val === 1 || val === true || val === '1';
+function returnedStockAmounts(item) {
+  const qty = Number(item.qty) || 0;
+  const unitCost = Number(item.unit_cost_snapshot) || 0;
+  const legacyRestock = item.restock === true || Number(item.restock) === 1;
+  const restockedQty = Math.max(0, Math.min(qty, Number(item.restocked_qty ?? (legacyRestock ? qty : 0))));
+  const nonRestockedQty = qty - restockedQty;
+  return { qty, restockedQty, nonRestockedQty, restockedCost: restockedQty * unitCost, nonRestockedCost: nonRestockedQty * unitCost };
 }
 
 function getOrderPreTax(orderLike) {
@@ -328,8 +333,7 @@ function allocateReturnFinancials(validReturns = [], validReturnItems = [], orde
  *    - netCollected = grossCollected - refundTotal (Tổng thu ròng gồm VAT).
  * 2. Giá vốn hàng bán (COGS) theo trạng thái nhập lại kho:
  *    - grossCogs = SUM(order_items.qty * unit_cost_snapshot).
- *    - restockedReturnCogs = SUM(return_items.qty * unit_cost_snapshot) CHỈ với restock = 1.
- *    - nonRestockedReturnCogs = SUM(return_items.qty * unit_cost_snapshot) với restock = 0 (hao hụt hàng lỗi — KHÔNG trừ khỏi COGS).
+ *    - Return COGS follows the actual restocked and quarantined quantities of each line.
  *    - netCogs = grossCogs - restockedReturnCogs.
  * 3. Lợi nhuận gộp:
  *    - grossProfit = netRevenuePreTax - netCogs (strictly trước VAT).
@@ -477,16 +481,12 @@ function computeFinancialMetrics({
   let restockedQtyTotal = 0;
   let nonRestockedQtyTotal = 0;
   for (const ri of filteredReturnItems) {
-    const qty = Number(ri.qty) || 0;
-    const cost = Number(ri.unit_cost_snapshot) || 0;
-    returnedQtyTotal += qty;
-    if (isRestockedFlag(ri.restock)) {
-      restockedReturnCogs += qty * cost;
-      restockedQtyTotal += qty;
-    } else {
-      nonRestockedReturnCogs += qty * cost;
-      nonRestockedQtyTotal += qty;
-    }
+    const stock = returnedStockAmounts(ri);
+    returnedQtyTotal += stock.qty;
+    restockedReturnCogs += stock.restockedCost;
+    restockedQtyTotal += stock.restockedQty;
+    nonRestockedReturnCogs += stock.nonRestockedCost;
+    nonRestockedQtyTotal += stock.nonRestockedQty;
   }
 
   const netRevenuePreTax = grossRevenuePreTax - refundPreTax;
@@ -572,9 +572,9 @@ function computeFinancialMetrics({
     }
     for (const ri of validReturnItems) {
       const b = ensureBucket(bucketKeyOf(ri.effective_at));
-      const costVal = (Number(ri.qty) || 0) * (Number(ri.unit_cost_snapshot) || 0);
-      if (isRestockedFlag(ri.restock)) b.restockedReturnCogs += costVal;
-      else b.nonRestockedReturnCogs += costVal;
+      const stock = returnedStockAmounts(ri);
+      b.restockedReturnCogs += stock.restockedCost;
+      b.nonRestockedReturnCogs += stock.nonRestockedCost;
     }
   } else {
     for (const oi of filteredOrderItems) {
@@ -594,9 +594,9 @@ function computeFinancialMetrics({
       b.refundTotal += sp.refundTotal;
       b.refundPreTax += sp.refundPreTax;
       b.refundTax += sp.refundTax;
-      const costVal = (Number(ri.qty) || 0) * (Number(ri.unit_cost_snapshot) || 0);
-      if (isRestockedFlag(ri.restock)) b.restockedReturnCogs += costVal;
-      else b.nonRestockedReturnCogs += costVal;
+      const stock = returnedStockAmounts(ri);
+      b.restockedReturnCogs += stock.restockedCost;
+      b.nonRestockedReturnCogs += stock.nonRestockedCost;
     }
   }
 
@@ -666,19 +666,15 @@ function computeFinancialMetrics({
     const c = ensureCat(ri.category_code, ri.category_name);
     const key = ri.id ?? `${ri.return_id}:${ri.product_id}`;
     const sp = returnItemSplitMap.get(key) || { refundTotal: 0, refundPreTax: 0, refundTax: 0 };
-    const qty = Number(ri.qty) || 0;
-    const costVal = qty * (Number(ri.unit_cost_snapshot) || 0);
-    c.returnedQty += qty;
+    const stock = returnedStockAmounts(ri);
+    c.returnedQty += stock.qty;
     c.refundTotal += sp.refundTotal;
     c.refundPreTax += sp.refundPreTax;
     c.refundTax += sp.refundTax;
-    if (isRestockedFlag(ri.restock)) {
-      c.restockedQty += qty;
-      c.restockedReturnCogs += costVal;
-    } else {
-      c.nonRestockedQty += qty;
-      c.nonRestockedReturnCogs += costVal;
-    }
+    c.restockedQty += stock.restockedQty;
+    c.restockedReturnCogs += stock.restockedCost;
+    c.nonRestockedQty += stock.nonRestockedQty;
+    c.nonRestockedReturnCogs += stock.nonRestockedCost;
   }
 
   const categoryBreakdown = [...catMap.values()]
@@ -821,13 +817,12 @@ function computeFinancialMetrics({
     const p = ensureProd(ri);
     const key = ri.id ?? `${ri.return_id}:${ri.product_id}`;
     const sp = returnItemSplitMap.get(key) || { refundTotal: 0, refundPreTax: 0, refundTax: 0 };
-    const qty = Number(ri.qty) || 0;
-    const costVal = qty * (Number(ri.unit_cost_snapshot) || 0);
-    p.returnedQty += qty;
+    const stock = returnedStockAmounts(ri);
+    p.returnedQty += stock.qty;
     p.refundPreTax += sp.refundPreTax;
     p.refundTotal += sp.refundTotal;
-    if (isRestockedFlag(ri.restock)) p.restockedReturnCogs += costVal;
-    else p.nonRestockedReturnCogs += costVal;
+    p.restockedReturnCogs += stock.restockedCost;
+    p.nonRestockedReturnCogs += stock.nonRestockedCost;
   }
 
   const topProducts = [...prodMap.values()]

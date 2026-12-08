@@ -1112,6 +1112,7 @@ function runSafeMigrations(db) {
   ensureColumn('return_items', 'tax_category', "TEXT CHECK (tax_category IN ('TAXABLE','KCT'))");
   ensureColumn('return_items', 'taxable_amount', 'INTEGER CHECK (taxable_amount >= 0)');
   ensureColumn('return_items', 'tax_amount', 'INTEGER CHECK (tax_amount >= 0)');
+  ensureColumn('return_items', 'restocked_qty', 'INTEGER CHECK (restocked_qty BETWEEN 0 AND qty)');
   ensureColumn('order_items', 'sale_unit_code', 'TEXT');
   ensureColumn('order_items', 'sale_unit_name', 'TEXT');
   ensureColumn('order_items', 'sale_unit_qty', 'INTEGER CHECK (sale_unit_qty > 0)');

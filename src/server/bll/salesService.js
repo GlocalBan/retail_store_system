@@ -2693,6 +2693,7 @@ class SalesService {
 
       const orderItemMap = new Map((order.items || []).map((i) => [i.product_id, i]));
       const restockChanges = [];
+      const today = todayYmdVn();
 
       for (const item of existing.items) {
         const orderItem = orderItemMap.get(item.product_id);
@@ -2708,10 +2709,11 @@ class SalesService {
 
         this.repos.orders.incrementItemReturnedQty(order.id, item.product_id, qty);
 
+        let restockedQty = 0;
         if (existing.restock) {
+          this.repos.batches?.sweepExpiredBatches(today, item.product_id);
           const product = this.repos.products.findById(item.product_id);
           assertRule(Boolean(product), `Sản phẩm "${item.product_id}" không tồn tại.`, 400);
-          const today = todayYmdVn();
           const warnDays = Number(this.repos.thamSo?.findByCode?.('SoNgayCanhBaoCanDate')?.gia_tri) || 14;
           const allocations =
             typeof this.repos.orders.findItemBatches === 'function'
@@ -2784,6 +2786,7 @@ class SalesService {
                 });
                 runningStock = syncedStock;
               } else {
+                restockedQty += restoreQty;
                 const daysLeft = effExpiry ? diffDaysYmd(today, effExpiry) : null;
                 const nextStatus = daysLeft !== null && daysLeft <= warnDays ? 'CanDate' : 'ConHan';
                 if (origBatch) {
@@ -2883,6 +2886,7 @@ class SalesService {
               this.repos.products.updateStock(product.id, oldStock + qty);
             }
             const newStock = Number(this.repos.products.findById(product.id)?.stock_qty) || 0;
+            restockedQty = quarantinedLegacy ? 0 : qty;
             this.repos.stockMovements.append({
               productId: product.id,
               stockBefore: oldStock,
@@ -2906,12 +2910,21 @@ class SalesService {
               newStock,
             });
           }
+          if (restockedQty > 0) {
+            const stockBefore = Number(product.stock_qty) || 0;
+            const costBefore = Number(product.cost_price) || 0;
+            const returnedUnitCost = Number(orderItem.unit_cost_snapshot ?? costBefore);
+            this.repos.products.update(product.id, {
+              cost_price: Math.round((stockBefore * costBefore + restockedQty * returnedUnitCost) / (stockBefore + restockedQty)),
+            });
+          }
         } else {
           // Hàng lỗi/hư hỏng không nhập lại kho bán được -> cộng vào kho hàng lỗi (damaged_stock_qty)
           if (typeof this.repos.products.addDamagedStock === 'function') {
             this.repos.products.addDamagedStock(item.product_id, qty);
           }
         }
+        this.repos.returns.setItemRestockedQuantity(item.id, restockedQty);
       }
 
       const refreshedOrder = this.repos.orders.findById(order.id);
@@ -2941,36 +2954,25 @@ class SalesService {
       if (order.customer_id && (orderPointsRedeemed > 0 || orderPointsEarned > 0)) {
         const cust = this.repos.customers.findById(order.customer_id);
         if (cust) {
-          const prevTotals =
-            typeof this.repos.returns.getApprovedPointReturnTotals === 'function'
-              ? this.repos.returns.getApprovedPointReturnTotals(order.id)
-              : { restoredTotal: 0, clawedTotal: 0 };
+          const prevTotals = this.repos.returns.getApprovedPointReturnTotals(order.id);
           const prevRestored = Number(prevTotals.restoredTotal) || 0;
           const prevClawed = Number(prevTotals.clawedTotal) || 0;
 
           const orderTotal = Number(order.total_amount) || 0;
-          let returnRatio = orderTotal > 0 ? Math.min(1, baseRefund / orderTotal) : 0;
+          let returnRatio = orderTotal > 0 ? Math.min(1, (prevTotals.grossRefundTotal + baseRefund) / orderTotal) : 0;
           if (orderTotal <= 0 && !allReturned) {
             const totalQtyOrdered = (refreshedOrder.items || []).reduce((s, i) => s + (Number(i.qty) || 0), 0);
-            const returnQtyHere = (existing.items || []).reduce((s, i) => s + (Number(i.qty) || 0), 0);
-            returnRatio = totalQtyOrdered > 0 ? Math.min(1, returnQtyHere / totalQtyOrdered) : 0;
+            const returnedQty = (refreshedOrder.items || []).reduce((s, i) => s + (Number(i.returned_qty) || 0), 0);
+            returnRatio = totalQtyOrdered > 0 ? Math.min(1, returnedQty / totalQtyOrdered) : 0;
           }
 
-          if (allReturned) {
-            pointsRestored = Math.max(0, orderPointsRedeemed - prevRestored);
-          } else {
-            pointsRestored = Math.min(
-              Math.max(0, orderPointsRedeemed - prevRestored),
-              Math.floor(orderPointsRedeemed * returnRatio),
-            );
-          }
-
-          const pointsClawbackTarget = allReturned
-            ? Math.max(0, orderPointsEarned - prevClawed)
-            : Math.min(
-                Math.max(0, orderPointsEarned - prevClawed),
-                Math.floor(orderPointsEarned * returnRatio),
-              );
+          const settledRatio = allReturned ? 1 : returnRatio;
+          pointsRestored = Math.max(0, Math.floor(orderPointsRedeemed * settledRatio) - prevRestored);
+          const unitPointVal = Number(order.point_value_snapshot) > 0
+            ? Number(order.point_value_snapshot) : this._getLoyaltyConfig().pointValue;
+          const remainingRecovery = Math.max(0, (Math.floor(orderPointsEarned * settledRatio) - prevClawed) *
+            unitPointVal - prevTotals.shortfallTotal);
+          const pointsClawbackTarget = Math.floor(remainingRecovery / unitPointVal);
 
           let runningBalance = Number(cust.loyalty_points) || 0;
           if (pointsRestored > 0) {
@@ -2989,12 +2991,7 @@ class SalesService {
           }
 
           actualClawback = Math.min(runningBalance, pointsClawbackTarget);
-          const shortfallPts = Math.max(0, pointsClawbackTarget - actualClawback);
-          const unitPointVal =
-            Number(order.point_value_snapshot) > 0
-              ? Number(order.point_value_snapshot)
-              : this._getLoyaltyConfig().pointValue;
-          pointShortfallDeduction = Math.min(baseRefund, shortfallPts * unitPointVal);
+          pointShortfallDeduction = Math.min(baseRefund, remainingRecovery - actualClawback * unitPointVal);
           finalRefundAmount = Math.max(0, baseRefund - pointShortfallDeduction);
 
           if (actualClawback > 0) {
