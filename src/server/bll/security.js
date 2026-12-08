@@ -4,6 +4,8 @@ const crypto = require('node:crypto');
 const SCRYPT_KEYLEN = 64;
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1 };
 const MIN_PRODUCTION_SECRET_LEN = 32;
+const OLD_JWT_PLACEHOLDER = 'change-this-secret-to-at-least-32-random-chars-in-production';
+const JWT_PLACEHOLDER_TOKEN = /(?:^|[^a-z0-9])(?:change[-_ ]?me|replace[-_ ]?with|your[-_ ]?secret|example|placeholder|default|secret[-_ ]?key)(?=$|[^a-z0-9])/i;
 const DEV_FALLBACK_SECRET = 'retailflow-ood-841111-dev-fallback-secret-key';
 const DEFAULT_TTL_SEC = Number(process.env.JWT_EXPIRES_SECONDS || 28800); // 8 hours
 
@@ -18,6 +20,10 @@ function resolveJwtSecret(env = process.env, { warn = true } = {}) {
       throw new Error(
         `[Security] Biến môi trường JWT_SECRET là bắt buộc ở môi trường production và phải dài tối thiểu ${MIN_PRODUCTION_SECRET_LEN} ký tự.`,
       );
+    }
+    const normalized = rawSecret.toLowerCase();
+    if (normalized === OLD_JWT_PLACEHOLDER || JWT_PLACEHOLDER_TOKEN.test(rawSecret) || /^(.)\1+$/su.test(normalized)) {
+      throw new Error('[Security] JWT_SECRET ở môi trường production phải là khóa ngẫu nhiên riêng, không dùng giá trị mẫu hoặc chuỗi lặp.');
     }
     return rawSecret;
   }

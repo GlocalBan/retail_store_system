@@ -28,6 +28,8 @@ Stack mặc định gồm Nginx `frontend` ở host 8080, Node.js `backend` ở 
 
 CD phát hành target `standalone` cho các triển khai dùng một image, giữ cả giao diện và API trên cổng 3000. Compose dùng target `backend` dành cho API. [Dockerfile backend](../docker/backend/Dockerfile)
 
+Startup production xác thực JWT secret trước khi mở DB và tạo lược đồ cùng cấu hình hệ thống. Tài khoản quản trị đầu tiên được tạo qua CLI trong một transaction SQLite. Seed tài khoản và giao dịch demo chỉ chạy ở dev/test. Hai verifier Compose chọn chế độ test chỉ cho backend thuộc project cô lập. [Bootstrap](../README.md#tạo-quản-trị-viên-production) · [Database startup](../src/server/dal/database.js)
+
 ## Follow a sale
 
 1. [index.html](../index.html) loads the scripts and [app.js](../app.js) starts the browser session. The [shell](../src/layout/shell.js) selects the view from the route and the user's permissions.

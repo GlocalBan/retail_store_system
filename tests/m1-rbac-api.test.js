@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
+const { randomBytes } = require('node:crypto');
 const path = require('node:path');
 const { createServer } = require('../server.js');
 const { withTransaction } = require('../src/server/dal/database.js');
@@ -362,7 +363,7 @@ test('M1-7: JWT_SECRET policy rejects missing/weak secret in production and allo
   );
 
   // Valid >= 32 chars in production succeeds
-  const prodSecret = 'prod-retailflow-super-secure-secret-key-2026';
+  const prodSecret = randomBytes(32).toString('hex');
   assert.equal(resolveJwtSecret({ NODE_ENV: 'production', JWT_SECRET: prodSecret }, { warn: false }), prodSecret);
   const signed = signToken({ sub: 'NV001', role: 'ADMIN' }, prodSecret);
   const verified = verifyToken(signed.token, prodSecret);

@@ -5,6 +5,7 @@ const { openStorage, tableColumns, withTransaction } = require('./dbAdapter.js')
 const { BRANCH_TABLES, REGISTER_TABLES } = require('./branchScope.js');
 const { migrateErpB2b } = require('../b2b/erpSchema.js');
 const { hashPassword } = require('../bll/security.js');
+const { UserRepository, AuditLogRepository } = require('./repositories.js');
 
 const ROLE_DEFINITIONS = [
   {
@@ -1325,14 +1326,41 @@ function openDatabase(dbPath) {
   db.exec(SCHEMA_SQL);
   runSafeMigrations(db);
   withTransaction(db, () => normalizeBranchCatalog(db));
-  seedCoreData(db);
+  const seedDemoAccounts = String(process.env.NODE_ENV || '').trim().toLowerCase() !== 'production';
+  seedCoreData(db, seedDemoAccounts);
   backfillProductTaxRates(db);
   backfillOrderPayments(db);
   backfillProductUnits(db);
   return db;
 }
 
-function seedCoreData(db) {
+function bootstrapFirstAdmin(db, { username, displayName, passwordHash }) {
+  return withTransaction(db, () => {
+    if (db.prepare("SELECT 1 FROM users WHERE role_code = 'ADMIN' AND status = 'ACTIVE' LIMIT 1").get()) {
+      return false;
+    }
+    const users = new UserRepository(db);
+    if (users.findByUsername(username)) {
+      throw new Error('Tên đăng nhập đã tồn tại. Hãy chọn tên khác cho tài khoản quản trị.');
+    }
+    const user = users.create({
+      username,
+      full_name: displayName,
+      password_hash: passwordHash,
+      role_code: 'ADMIN',
+    });
+    db.prepare('UPDATE users SET is_hq = 1 WHERE id = ?').run(user.id);
+    new AuditLogRepository(db).append({
+      action: 'ADMIN_BOOTSTRAP',
+      entityType: 'User',
+      entityId: user.id,
+      detail: 'Khởi tạo quản trị viên production qua CLI.',
+    });
+    return true;
+  });
+}
+
+function seedCoreData(db, seedDemoAccounts) {
   const nowMs = Date.now();
   const dayMs = 86400000;
   const nowIso = new Date(nowMs).toISOString();
@@ -1446,8 +1474,7 @@ function seedCoreData(db) {
       }
     }
 
-    const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users').get().cnt;
-    if (userCount === 0) {
+    if (seedDemoAccounts && !db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
       const insertUser = db.prepare(`
         INSERT INTO users (id, username, password_hash, full_name, email, phone, role_code, supplier_id, status, must_change_password, is_hq, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', 0, ?, ?, ?)
@@ -1463,7 +1490,7 @@ function seedCoreData(db) {
         insertUser.run(uid, username, hashPassword('123456'), fullName, email, phone, roleCode, supplierId,
           Number(['ADMIN', 'MANAGER'].includes(roleCode)), nowIso, nowIso);
       }
-    } else {
+    } else if (seedDemoAccounts) {
       // Đảm bảo tài khoản cổng NCC (ncc01) tồn tại trên CSDL đã nâng cấp
       db.prepare(`
         INSERT OR IGNORE INTO users (id, username, password_hash, full_name, email, phone, role_code, supplier_id, status, must_change_password, created_at, updated_at)
@@ -1499,7 +1526,7 @@ function seedCoreData(db) {
           INSERT OR IGNORE INTO stock_movements (
             id, product_id, stock_before, delta, stock_after,
             doc_type, doc_id, batch_code, actor_id, actor_name, note, created_at
-          ) VALUES (?, ?, 0, ?, ?, 'KHOI_TAO_TON', ?, ?, 'NV001', 'Hệ thống', ?, ?)
+          ) VALUES (?, ?, 0, ?, ?, 'KHOI_TAO_TON', ?, ?, ?, 'Hệ thống', ?, ?)
         `);
 
         const ymdOffset = (days) => new Date(nowMs + days * dayMs).toISOString().slice(0, 10);
@@ -1636,6 +1663,7 @@ function seedCoreData(db) {
               stockQty,
               `INIT-${prod.id}`,
               mainBatchCode,
+              seedDemoAccounts ? 'NV001' : null,
               `Khởi tạo tồn kho đầu kỳ cho ${prod.name}`,
               openingIso,
             );
@@ -1745,7 +1773,7 @@ function seedCoreData(db) {
     // Seed realistic historical paid orders & 1 approved partial return across the last 7 days
     // (Does NOT mutate stock_movements or promotions.used_count so opening KHOI_TAO_TON = 93 and promo counters stay clean)
     const orderCount = db.prepare('SELECT COUNT(*) AS cnt FROM orders').get().cnt;
-    if (orderCount === 0) {
+    if (seedDemoAccounts && orderCount === 0) {
       const prods = db.prepare("SELECT id, name, sale_price, cost_price FROM products WHERE status = 'DangKinhDoanh' ORDER BY id ASC").all();
       const prodById = new Map(prods.map((p) => [p.id, p]));
       const pick = (id, fallbackIdx) => prodById.get(id) || prods[fallbackIdx % prods.length];
@@ -1942,8 +1970,13 @@ function seedCoreData(db) {
     if (logCount === 0) {
       db.prepare(`
         INSERT INTO audit_logs (id, actor_id, actor_username, actor_name, actor_role, action, entity_type, entity_id, detail, created_at)
-        VALUES ('AUD-SEED-001', NULL, 'system', 'Hệ thống', 'SYSTEM', 'SYSTEM_INIT', 'Database', 'retailflow.db', 'Khởi tạo CSDL chuẩn 9 quy tắc, 4 vai trò RBAC, 4 tài khoản mẫu, bảng THAM_SO và danh mục 93 SKU.', ?)
-      `).run(nowIso);
+        VALUES ('AUD-SEED-001', NULL, 'system', 'Hệ thống', 'SYSTEM', 'SYSTEM_INIT', 'Database', 'retailflow.db', ?, ?)
+      `).run(
+        seedDemoAccounts
+          ? 'Khởi tạo CSDL chuẩn 9 quy tắc, 4 vai trò RBAC, 4 tài khoản mẫu, bảng THAM_SO và danh mục 93 SKU.'
+          : 'Khởi tạo CSDL production và cấu hình hệ thống.',
+        nowIso,
+      );
     }
   });
 }
@@ -1953,6 +1986,7 @@ module.exports = {
   backfillOrderPayments,
   backfillProductUnits,
   backfillProductTaxRates,
+  bootstrapFirstAdmin,
   openDatabase,
   withTransaction,
   ROLE_DEFINITIONS,

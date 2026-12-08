@@ -857,6 +857,15 @@ async function main() {
     await submit('entity-form');
     await delay(200);
     await check(`store.data.customers.some(c=>c.name==='Khách kiểm thử')`, 'customer create form');
+    const literalName = 'Khách <rf-audit-marker> & kiểm thử';
+    await click('[data-action="entity-new"]');
+    await fill('[name="name"]', literalName);
+    await fill('[name="phone"]', '0709900303');
+    await submit('entity-form');
+    await check(`[...document.querySelectorAll('tbody tr')].some(row =>
+      row.textContent.includes(${JSON.stringify(literalName)}) && !row.querySelector('rf-audit-marker'))`,
+    'stored customer name renders markup characters as literal text');
+    assert.equal(server.db.prepare('SELECT name FROM customers WHERE phone = ?').get('0709900303').name, literalName);
     await click('[data-action="customer-points"][data-id="KH001"]');
     await check(
       `!!document.querySelector('#customer-points-adjust-form') && document.querySelector('#modal').textContent.includes('50 điểm') && document.querySelector('#modal').textContent.includes('Khởi tạo điểm')`,
