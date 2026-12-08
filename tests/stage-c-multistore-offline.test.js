@@ -2,6 +2,8 @@
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const { readFileSync } = require('node:fs');
+const vm = require('node:vm');
 const { createServer } = require('../server.js');
 const { replayOrders } = require('../src/core/offline-pos.js');
 
@@ -156,4 +158,241 @@ test('C2: the offline outbox replays in sequence, preserves conflicts and never 
   down.offline = true;
   await assert.rejects(replayOrders([second], () => Promise.reject(down), record), down);
   assert.equal(results.get(second.key).status, 'SYNCED');
+});
+
+test('P0-1: concurrent branch expiry sweeps are isolated, repeatable and atomic', async (t) => {
+  const { db, request, login } = await setup(t);
+  const [admin, manager, warehouse] = await Promise.all(['admin', 'quanly', 'kho'].map(login));
+  await request('POST', '/api/branches', { token: admin, status: 201, body: { code: 'CN02', name: 'Expiry branch' } });
+
+  const expiryDate = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+  const { item: product } = await request('POST', '/api/products', { token: manager, status: 201,
+    body: { name: 'Expiry fixture', sku: 'P0-EXPIRY', barcode: 'P0-EXPIRY', categoryCode: 'DM01', unitCode: 'DVT01',
+      supplierId: 'NCC001', salePrice: 20000, costPrice: 10000, stockQty: 10, expiryDate } });
+  const { item: transfer } = await request('POST', '/api/stock-transfers', { token: warehouse, status: 201,
+    body: { destinationBranchId: 'CN02', items: [{ productId: product.id, quantity: 4 }] } });
+  await request('POST', `/api/stock-transfers/${transfer.id}/dispatch`, { token: warehouse });
+  await request('POST', `/api/stock-transfers/${transfer.id}/receive`, { token: manager, branch: 'CN02',
+    body: { items: [{ productId: product.id, quantity: 4 }] } });
+
+  const lotState = () => db.prepare('SELECT branch_id, qty_remaining, status FROM product_batches WHERE product_id = ? ORDER BY branch_id')
+    .all(product.id).map((lot) => [lot.branch_id, lot.qty_remaining, lot.status]);
+  const stockState = () => [
+    db.prepare('SELECT stock_qty FROM products WHERE id = ?').get(product.id).stock_qty,
+    db.prepare("SELECT stock_qty FROM branch_inventory WHERE branch_id = 'CN02' AND product_id = ?").get(product.id).stock_qty,
+  ];
+  const expiryLedger = () => db.prepare(`SELECT branch_id, stock_before, delta, stock_after FROM stock_movements
+    WHERE product_id = ? AND doc_type = 'HET_HAN_KHOA_LO' ORDER BY branch_id`).all(product.id)
+    .map((row) => [row.branch_id, row.stock_before, row.delta, row.stock_after]);
+  const originalLots = lotState();
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(expiryDate + 'T00:01:00+07:00') });
+  const token = await login('quanly');
+  const detail = '/api/products/' + product.id;
+
+  db.exec(`CREATE TEMP TRIGGER reject_expiry_movement BEFORE INSERT ON stock_movements
+    WHEN NEW.doc_type = 'HET_HAN_KHOA_LO' BEGIN SELECT RAISE(ABORT, 'Fixture movement rejected'); END;`);
+  await request('GET', detail, { token, status: 500 });
+  assert.deepEqual(lotState(), originalLots);
+  assert.deepEqual(stockState(), [6, 4]);
+  assert.deepEqual(expiryLedger(), []);
+  db.exec('DROP TRIGGER reject_expiry_movement');
+
+  const requests = ['CN01', 'CN02'].flatMap((branch) => [detail, '/api/reports/inventory']
+    .map((path) => [path, { token, branch }]));
+  for (let run = 0; run < 2; run += 1) {
+    await Promise.all(requests.map(([path, scope]) => request('GET', path, scope)));
+    assert.deepEqual(lotState(), [['CN01', 6, 'HetHan'], ['CN02', 4, 'HetHan']]);
+    assert.deepEqual(stockState(), [0, 0]);
+    assert.deepEqual(expiryLedger(), [['CN01', 6, -6, 0], ['CN02', 4, -4, 0]]);
+  }
+});
+
+test('P0-2: a fresh backup after Vietnam midnight restores with reconciled branch balances', async (t) => {
+  const source = await setup(t);
+  const target = await setup(t);
+  const [admin, manager, warehouse, targetAdmin] = await Promise.all([
+    source.login('admin'), source.login('quanly'), source.login('kho'), target.login('admin'),
+  ]);
+  await source.request('POST', '/api/branches', { token: admin, status: 201,
+    body: { code: 'CN02', name: 'Backup branch' } });
+  const expiryDate = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+  const { item: product } = await source.request('POST', '/api/products', { token: manager, status: 201,
+    body: { name: 'Backup fixture', sku: 'P0-BACKUP', barcode: 'P0-BACKUP', categoryCode: 'DM01', unitCode: 'DVT01',
+      supplierId: 'NCC001', salePrice: 20000, costPrice: 10000, stockQty: 10, expiryDate } });
+  const { item: transfer } = await source.request('POST', '/api/stock-transfers', { token: warehouse, status: 201,
+    body: { destinationBranchId: 'CN02', items: [{ productId: product.id, quantity: 4 }] } });
+  await source.request('POST', `/api/stock-transfers/${transfer.id}/dispatch`, { token: warehouse });
+  await source.request('POST', `/api/stock-transfers/${transfer.id}/receive`, { token: manager, branch: 'CN02',
+    body: { items: [{ productId: product.id, quantity: 4 }] } });
+
+  const midnight = Date.parse(expiryDate + 'T00:01:00+07:00');
+  t.mock.timers.enable({ apis: ['Date'], now: midnight });
+  const backup = await source.request('GET', '/api/system/backup', { token: await source.login('admin') });
+  const token = await target.login('admin');
+  await target.request('POST', '/api/system/restore', { token, body: backup });
+  assert.equal(backup.exportedAt, new Date(midnight).toISOString());
+
+  const snapshotProduct = backup.data.products.find((row) => row.id === product.id);
+  const snapshotBranch = backup.data.branchInventory.find((row) => row.product_id === product.id && row.branch_id === 'CN02');
+  assert.equal(snapshotProduct.stock_qty, 0);
+  assert.equal(snapshotBranch.stock_qty, 0);
+  for (const fixture of [source, target]) {
+    assert.deepEqual(fixture.db.prepare(`SELECT branch_id, status, qty_remaining FROM product_batches
+      WHERE product_id = ? ORDER BY branch_id`).all(product.id).map((row) => [row.branch_id, row.status, row.qty_remaining]),
+    [['CN01', 'HetHan', 6], ['CN02', 'HetHan', 4]]);
+    assert.equal(fixture.db.prepare('SELECT COUNT(*) AS count FROM stock_movements WHERE product_id = ? AND doc_type = ?')
+      .get(product.id, 'HET_HAN_KHOA_LO').count, 2);
+  }
+  assert.deepEqual(target.db.prepare('PRAGMA foreign_key_check').all(), []);
+  snapshotProduct.stock_qty = 1;
+  const rejected = await target.request('POST', '/api/system/restore', { token, body: backup, status: 400 });
+  assert.equal(rejected.error.code, 'INVALID_BACKUP_INVARIANT');
+  assert.equal(target.db.prepare('SELECT stock_qty FROM products WHERE id = ?').get(product.id).stock_qty, 0);
+});
+
+test('P0-3: POS reload reserves acknowledged orders until a fresh catalog covers them', async (t) => {
+  const { db, request, login } = await setup(t);
+  const token = await login('thungan');
+  const { item: product } = await request('GET', '/api/products/SP001', { token });
+  const { id: productId, stockQty, salePrice: unitPrice, taxRate } = product;
+  const orders = [1, 2].map((seq) => ({
+    seq, key: 'p0-interruption-' + seq,
+    body: { items: [{ productId, qty: 1 }], paymentMethod: 'CARD', paymentRef: 'P0-INTERRUPT-' + seq,
+      offlineReceiptId: 'CN01-POS-01-00000' + seq, offlineQuote: {
+        totalAmount: unitPrice + Math.round(unitPrice * taxRate / 100), shiftId: null,
+        lines: [{ productId, unitPrice, taxRate, conversionFactor: 1, taxCategory: 'TAXABLE' }],
+      } },
+  }));
+  const results = new Map();
+  const list = async () => orders.map((row) => ({ ...row, result: results.get(row.key) }));
+  const loadCatalog = async () => catalog;
+  let catalog = { products: [{ id: productId, stockQty }], customers: [], settledThrough: 0 };
+  const browserCode = readFileSync(require.resolve('../src/features/offline-checkout.js'), 'utf8');
+  const reload = async () => {
+    const context = vm.createContext({
+      RetailOfflinePos: { createStore: () => ({ list, loadCatalog, loadCatalogState: async () => ({ catalog, orders: await list() }) }) },
+      getAuthToken: () => token, atob, indexedDB: {}, store: { user: { id: 'NV003' } },
+      activeBranchContext: { branchId: 'CN01', registerId: 'POS-01' }, apiState: {},
+      window: { addEventListener() {} }, setInterval() {},
+    });
+    assert.equal(await vm.runInContext(browserCode + '\nrestoreOfflineCatalog()', context), true);
+    return context.apiState.products[0].stockQty;
+  };
+  const submit = async (row, status = 201) => (await request('POST', '/api/pos/checkout',
+    { token, body: row.body, key: row.key, status })).item;
+  const save = (result) => results.set(result.key, result);
+  const disconnected = Object.assign(new Error('Network lost before the second submit'), { offline: true });
+  assert.equal(await reload(), stockQty - 2);
+  await assert.rejects(replayOrders(await list(), (row) => row.seq === 1 ? submit(row) : Promise.reject(disconnected), save), disconnected);
+  assert.equal(db.prepare('SELECT stock_qty FROM products WHERE id = ?').get(productId).stock_qty, stockQty - 1);
+  assert.equal(await reload(), stockQty - 2);
+  await submit(orders[0], 200);
+  await replayOrders(await list(), (row) => submit(row), save);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM orders WHERE offline_receipt_id IS NOT NULL').get().count, 2);
+  assert.equal(db.prepare('SELECT stock_qty FROM products WHERE id = ?').get(productId).stock_qty, stockQty - 2);
+  assert.equal(await reload(), stockQty - 2);
+  catalog = { ...catalog, products: [{ id: productId, stockQty: stockQty - 2 }], settledThrough: 2 };
+  assert.equal(await reload(), stockQty - 2);
+});
+
+test('P0-4: live and closed shifts exclude card sales from other registers', async (t) => {
+  const { request, login } = await setup(t);
+  const [admin, cashier, manager] = await Promise.all(['admin', 'thungan', 'quanly'].map(login));
+  const { item: terminal } = await request('POST', '/api/branches/CN01/registers', { token: admin, status: 201,
+    body: { code: 'POS-02', name: 'Second till' } });
+  const { item: shift } = await request('POST', '/api/shifts/open', { token: cashier, status: 201,
+    body: { openingCash: 10000 } });
+  const sale = async (paymentRef, register) => (await request('POST', '/api/pos/checkout', {
+    token: cashier, register, status: 201,
+    body: { items: [{ productId: 'SP001', qty: 1 }], paymentMethod: 'CARD', paymentRef },
+  })).item;
+  const local = await sale('P0-REGISTER-01', shift.registerId);
+  const remote = await sale('P0-REGISTER-02', terminal.id);
+  assert.equal(local.shiftId, shift.id);
+  assert.equal(remote.shiftId, null);
+  assert.equal(remote.registerId, terminal.id);
+
+  const list = await request('GET', '/api/shifts', { token: manager, register: terminal.id });
+  const live = list.items.find((row) => row.id === shift.id);
+  assert.equal(live.nonCashSales, local.totalAmount);
+  assert.equal(live.orderCount, 1);
+  const { item: closed } = await request('POST', `/api/shifts/${shift.id}/close`, {
+    token: cashier, register: shift.registerId, body: { actualCash: 10000 },
+  });
+  assert.equal(closed.nonCashSales, local.totalAmount);
+  assert.equal(closed.orderCount, 1);
+  assert.equal(closed.expectedCash, 10000);
+  assert.equal(closed.variance, 0);
+});
+
+test('P0-5: full and short transfers use the source carrying cost through receipt', async (t) => {
+  const { db, request, login } = await setup(t);
+  const [admin, manager, warehouse] = await Promise.all(['admin', 'quanly', 'kho'].map(login));
+  await request('POST', '/api/branches', { token: admin, status: 201,
+    body: { code: 'CN02', name: 'Valuation branch' } });
+  const expiryDate = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+  const { item: product } = await request('POST', '/api/products', { token: manager, status: 201,
+    body: { name: 'Valuation fixture', sku: 'P0-CARRY', barcode: 'P0-CARRY', categoryCode: 'DM01', unitCode: 'DVT01',
+      supplierId: 'NCC001', salePrice: 100000, costPrice: 40000, stockQty: 10, expiryDate } });
+  const addExpensiveLot = async () => {
+    const { item: purchase } = await request('POST', '/api/purchases', { token: warehouse, status: 201,
+      body: { supplierId: product.supplierId, items: [{ productId: product.id, qty: 10, unitCost: 80000,
+        expiryDate: new Date(Date.now() + 180 * 86400000).toISOString().slice(0, 10) }] } });
+    await request('POST', `/api/purchases/${purchase.id}/confirm`, { token: manager });
+  };
+  const balances = async () => Promise.all(['CN01', 'CN02'].map(async (branch) =>
+    (await request('GET', '/api/products/' + product.id, { token: manager, branch })).item));
+  const totalValue = (rows) => rows.reduce((sum, row) => sum + row.inventoryValue, 0);
+  const dispatch = async (quantity) => {
+    const { item: draft } = await request('POST', '/api/stock-transfers', { token: warehouse, status: 201,
+      body: { destinationBranchId: 'CN02', items: [{ productId: product.id, quantity }] } });
+    return (await request('POST', `/api/stock-transfers/${draft.id}/dispatch`, { token: warehouse })).item;
+  };
+  const receive = (transfer, quantity, varianceReason) => request('POST', `/api/stock-transfers/${transfer.id}/receive`, {
+    token: manager, branch: 'CN02', body: { items: [{ productId: product.id, quantity }], varianceReason },
+  });
+
+  await addExpensiveLot();
+  const initial = totalValue(await balances());
+  assert.equal(initial, 1200000);
+  const full = await dispatch(10);
+  assert.equal(full.status, 'InTransit');
+  const afterDispatch = totalValue(await balances());
+  assert.equal(afterDispatch, 600000);
+  await receive(full, 10);
+  assert.equal(totalValue(await balances()), initial);
+
+  const fullBasis = db.prepare('SELECT unit_cost, carrying_unit_cost FROM stock_transfer_items WHERE transfer_id = ?').get(full.id);
+  assert.equal(afterDispatch + fullBasis.carrying_unit_cost * full.items[0].quantity, initial);
+  assert.equal(fullBasis.unit_cost, 40000);
+  assert.equal(full.items[0].batches[0].unit_cost, 40000);
+
+  await addExpensiveLot();
+  const short = await dispatch(4);
+  // Reprice the source after dispatch to verify that receiving uses the original carrying cost.
+  await addExpensiveLot();
+  const beforeReceive = await balances();
+  const destinationValue = beforeReceive[1].inventoryValue;
+  assert.notEqual(beforeReceive[0].costPrice, 70000);
+  const { item: shortReceipt } = await receive(short, 3, 'One unit missing');
+  assert.equal(shortReceipt.status, 'ReceivedWithDiscrepancy');
+  assert.equal(shortReceipt.items[0].variance_quantity, -1);
+  const [source, destination] = await balances();
+  assert.equal(destination.stockQty, 13);
+  assert.equal(destination.costPrice, Math.round((destinationValue + 3 * 70000) / destination.stockQty));
+  assert.ok(Math.abs(destination.inventoryValue - (destinationValue + 3 * 70000)) <= destination.stockQty / 2);
+  assert.equal(source.inventoryValue, beforeReceive[0].inventoryValue);
+  await request('POST', `/api/stock-transfers/${short.id}/receive`, { token: manager, branch: 'CN02', status: 409,
+    body: { items: [{ productId: product.id, quantity: 3 }], varianceReason: 'One unit missing' } });
+  assert.equal((await balances())[1].stockQty, 13);
+
+  const legacy = await dispatch(1);
+  const snapshot = await request('GET', '/api/system/backup', { token: admin });
+  for (const item of snapshot.data.stockTransferItems) delete item.carrying_unit_cost;
+  await request('POST', '/api/system/restore', { token: admin, body: snapshot });
+  assert.equal(db.prepare('SELECT carrying_unit_cost FROM stock_transfer_items WHERE transfer_id = ?').get(legacy.id).carrying_unit_cost, null);
+  await receive(legacy, 1);
+  const restoredDestination = (await balances())[1];
+  assert.equal(restoredDestination.stockQty, 14);
+  assert.equal(restoredDestination.costPrice, Math.round((destination.inventoryValue + legacy.items[0].batches[0].unit_cost) / 14));
 });

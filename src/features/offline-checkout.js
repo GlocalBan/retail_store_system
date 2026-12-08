@@ -25,19 +25,20 @@ function markPosOffline() {
   if (page === 'pos' && $('#content')) render();
 }
 
-async function cacheOfflinePos() {
+async function cacheOfflinePos(checkpoint) {
   if (!offlinePosStore || !activeBranchContext || !store.hasPermission('POS_SELL') || !posSessionIdentity()) return;
   const { user, data } = store;
   const scope = activeBranchContext;
   sessionStorage.setItem(BRANCH_SELECTION_KEY, JSON.stringify({ branchId: scope.branchId, registerId: scope.registerId }));
-  await offlinePosStore.saveSession(user, data.settings, scope);
-  await offlinePosStore.saveCatalog(user.id, scope, {
+  const catalog = {
     products: apiState.products.map(({ costPrice, inventoryValue, ...saleProduct }) => saleProduct),
     activePromotions: apiState.activePromotions,
     activeVouchers: apiState.activeVouchers,
     customers: apiState.customers.filter((customer) => customer.status === 'HoatDong'),
     shift: apiState.currentShift,
-  });
+  };
+  await offlinePosStore.saveSession(user, data.settings, scope);
+  await offlinePosStore.saveCatalog(user.id, scope, catalog, checkpoint);
   await loadOfflineOrders();
 }
 
@@ -63,21 +64,23 @@ async function restoreOfflineCatalog() {
   const userId = posSessionIdentity();
   const scope = activeBranchContext;
   if (userId !== store.user.id) return false;
-  const catalog = await offlinePosStore.loadCatalog(userId, scope);
+  const { catalog, orders } = await offlinePosStore.loadCatalogState(userId, scope);
   if (!catalog || userId !== store.user?.id || scope !== activeBranchContext) return false;
-  await loadOfflineOrders();
-  if (userId !== store.user?.id || scope !== activeBranchContext) return false;
+  offlineOrders = orders;
   const reservedQty = new Map();
   const reservedPoints = new Map();
-  for (const order of offlineOrders) {
-    if (order.result?.status === 'SYNCED') continue;
+  for (const order of orders) {
+    const covered = catalog.settledThrough === undefined
+      ? Date.parse(order.result?.updatedAt) <= catalog.savedAt
+      : order.seq <= catalog.settledThrough;
+    if (order.result?.status === 'SYNCED' && covered) continue;
     for (const line of order.body.items) {
       const quoted = order.body.offlineQuote.lines.find((entry) => entry.productId === line.productId);
       reservedQty.set(line.productId, (reservedQty.get(line.productId) || 0) + line.qty * quoted.conversionFactor);
     }
     if (order.body.customerId) {
       const id = order.body.customerId;
-      reservedPoints.set(id, (reservedPoints.get(id) || 0) + order.body.redeemPoints);
+      reservedPoints.set(id, (reservedPoints.get(id) || 0) + (Number(order.body.redeemPoints) || 0));
     }
   }
   apiState.products = catalog.products.map((product) => ({ ...product,

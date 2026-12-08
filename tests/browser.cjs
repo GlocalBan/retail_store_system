@@ -958,6 +958,53 @@ async function main() {
       'Stage C connectivity resumes and replays the queued sale');
     await evaluate(`syncOfflineOrders()`);
     assert.equal(server.db.prepare("SELECT COUNT(*) AS qty FROM orders WHERE offline_receipt_id = 'CN01-POS-01-000001'").get().qty, 1);
+
+    const stockBeforeInterruption = await evaluate(`apiState.products.find(p=>p.id==='SP001').stockQty`);
+    await evaluate(`(async()=>{ window.checkoutCheckpoint = await offlinePosStore.catalogCheckpoint(store.user.id, activeBranchContext); })()`);
+    await command('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    for (const n of [2, 3]) {
+      await evaluate(`addCart('SP001')`);
+      await click('[data-action="checkout"]');
+      await click('[data-method="SPLIT"]');
+      const total = await evaluate(`computePosCartPricing().totalAmount`);
+      await fill('[name="CASH-amount"]', 1000);
+      await fill('[name="VIETQR-amount"]', total - 1000);
+      await fill('[name="VIETQR-ref"]', 'P0-INTERRUPTED-' + n);
+      await click('[name="receivedConfirm"]');
+      await submit('checkout-form');
+      await check(`modalContext.order?.body?.offlineReceiptId==='CN01-POS-01-00000${n}'`, 'P0-3 creates offline receipt ' + n);
+      await click('[data-action="close-modal"]');
+    }
+    await evaluate(`(async()=>{
+      const cached = await offlinePosStore.loadCatalog(store.user.id, activeBranchContext);
+      await offlinePosStore.saveCatalog(store.user.id, activeBranchContext, {...cached, products:[]}, window.checkoutCheckpoint);
+      const current = await offlinePosStore.loadCatalog(store.user.id, activeBranchContext);
+      if (!current.products.some(p=>p.id==='SP001')) throw Error('Outdated catalog replaced reserved stock');
+      const submit = api.checkoutPos;
+      api.checkoutPos = async (...args) => {
+        if (args[0].offlineReceiptId === 'CN01-POS-01-000003') {
+          await new Promise(resolve=>{ window.releaseInterruptedReceipt = resolve; });
+        }
+        return submit(...args);
+      };
+    })()`);
+    await command('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await check(`typeof window.releaseInterruptedReceipt === 'function'`, 'P0-3 first receipt commits before second request');
+    await command('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    await evaluate(`window.releaseInterruptedReceipt(); offlineSyncPromise.catch(()=>{});`);
+    const interruptedPage = await evaluate('performance.timeOrigin');
+    await command('Page.reload');
+    await check(`performance.timeOrigin!==${interruptedPage} && page==='pos' && posIsOffline() &&
+      apiState.products.find(p=>p.id==='SP001')?.stockQty===${stockBeforeInterruption - 2}`,
+    'P0-3 reload retains both stock deductions during interrupted synchronization');
+    const countSyncedReceipts = () => server.db.prepare('SELECT COUNT(*) AS qty FROM orders WHERE offline_receipt_id IS NOT NULL').get().qty;
+    assert.equal(countSyncedReceipts(), 2);
+    await command('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await check(`offlineOrders.filter(row=>row.result?.status==='SYNCED').length===3`, 'P0-3 reconnect settles the last receipt');
+    await evaluate(`syncOfflineOrders()`);
+    assert.equal(countSyncedReceipts(), 3);
+    assert.equal(server.db.prepare("SELECT stock_qty FROM products WHERE id='SP001'").get().stock_qty, stockBeforeInterruption - 2);
+
     await command('Emulation.setDeviceMetricsOverride', {
       width: 390,
       height: 844,

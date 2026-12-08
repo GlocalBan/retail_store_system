@@ -75,17 +75,17 @@ class StockTransferService {
         assertRule(product.stock_qty >= item.quantity, `Tồn khả dụng của ${item.product_name} không đủ để điều chuyển.`, 409, 'INSUFFICIENT_STOCK');
         const allocations = [];
         let remaining = item.quantity;
-        let totalCost = 0;
+        let totalLotCost = 0;
         for (const batch of this.repos.batches.findSalableFefo(item.product_id, today)) {
           if (remaining === 0) break;
           const qty = Math.min(remaining, batch.qty_remaining);
           this.repos.batches.updateQtyAndStatus(batch.id, batch.qty_remaining - qty, batch.qty_remaining === qty ? 'DaHet' : batch.status);
           allocations.push({ batch, qty });
           remaining -= qty;
-          totalCost += qty * batch.unit_cost;
+          totalLotCost += qty * batch.unit_cost;
         }
         assertRule(!remaining, `Số lượng lô khả dụng của ${item.product_name} không đủ.`, 409, 'INSUFFICIENT_STOCK');
-        this.repos.transfers.saveDispatchLine(item.id, Math.round(totalCost / item.quantity), allocations);
+        this.repos.transfers.saveDispatchLine(item.id, Math.round(totalLotCost / item.quantity), product.cost_price, allocations);
         this.repos.products.updateStock(product.id, product.stock_qty - item.quantity);
         this.movement(actor, transfer, product, -item.quantity, 'CHUYEN_KHO_XUAT');
       }
@@ -128,7 +128,8 @@ class StockTransferService {
           if (expired) quarantined += qty;
           else {
             salableQty += qty;
-            salableValue += qty * allocation.unit_cost;
+            // Old dispatches only recorded lot cost. New dispatches also freeze the source WAC.
+            salableValue += qty * (item.carrying_unit_cost ?? allocation.unit_cost);
           }
           remaining -= qty;
         }
@@ -138,10 +139,11 @@ class StockTransferService {
           assertRule(!product.has_expiry || (/^\d{4}-\d{2}-\d{2}$/.test(expiryDate) && expiryDate > today &&
             Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === expiryDate),
           'Hàng dư có hạn sử dụng cần ghi nhận hạn còn hiệu lực.', 400);
+          const surplusUnitCost = item.carrying_unit_cost ?? item.unit_cost;
           this.repos.batches.create({ productId: product.id, batchCode: `${id}-${item.id}-DU`, initialQty: remaining,
-            expiryDate: product.has_expiry ? expiryDate : '', unitCost: item.unit_cost });
+            expiryDate: product.has_expiry ? expiryDate : '', unitCost: surplusUnitCost });
           salableQty += remaining;
-          salableValue += remaining * item.unit_cost;
+          salableValue += remaining * surplusUnitCost;
         }
         if (quarantined) this.repos.products.addDamagedStock(product.id, quarantined);
         if (salableQty) {

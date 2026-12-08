@@ -882,6 +882,9 @@ async function loadPosData(force = false) {
       }
       return;
     }
+    const checkpoint = offlinePosStore && activeBranchContext && posSessionIdentity() === store.user?.id
+      ? await offlinePosStore.catalogCheckpoint(store.user.id, activeBranchContext).catch(() => null)
+      : null;
     const jobs = [
       api.listProducts({ status: 'DangKinhDoanh' }).then((res) => {
         apiState.products = res.items || [];
@@ -917,7 +920,7 @@ async function loadPosData(force = false) {
       );
     }
     await Promise.all(jobs);
-    await cacheOfflinePos().catch(() => {});
+    await cacheOfflinePos(checkpoint).catch(() => {});
     const firstPending = offlineOrders.find((order) => order.result?.status !== 'SYNCED');
     if (!offlineSyncPromise && firstPending && !firstPending.result) syncOfflineOrders().catch(() => {});
   } catch (err) {

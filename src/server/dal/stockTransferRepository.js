@@ -32,8 +32,9 @@ class StockTransferRepository {
     for (const item of items) insert.run(id, item.productId, item.quantity);
   }
 
-  saveDispatchLine(itemId, cost, allocations) {
-    this.db.prepare('UPDATE stock_transfer_items SET unit_cost = ? WHERE id = ?').run(cost, itemId);
+  saveDispatchLine(itemId, lotUnitCost, carryingUnitCost, allocations) {
+    this.db.prepare('UPDATE stock_transfer_items SET unit_cost = ?, carrying_unit_cost = ? WHERE id = ?')
+      .run(lotUnitCost, carryingUnitCost, itemId);
     const insert = this.db.prepare(`INSERT INTO stock_transfer_batches
       (transfer_item_id, source_batch_id, batch_code, expiry_date, mfg_date, quantity, unit_cost) VALUES (?, ?, ?, ?, ?, ?, ?)`);
     for (const { batch, qty } of allocations) {

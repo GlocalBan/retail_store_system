@@ -1,6 +1,6 @@
 'use strict';
 
-const CACHE = 'retailflow-pos-shell-v1';
+const CACHE = 'retailflow-pos-shell-v2';
 
 function localStatic(url) {
   return url.origin === self.location.origin && /^\/(?:assets\/|src\/(?!server\/)|app\.js$|styles\.css$|favicon\.ico$)/.test(url.pathname);

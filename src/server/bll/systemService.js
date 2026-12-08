@@ -6,6 +6,10 @@ const { NghiepVuException, NotFoundException, assertRule } = require('./errors.j
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
+function vietnamDay(timestamp) {
+  return new Date(timestamp + 7 * 3600000).toISOString().slice(0, 10);
+}
+
 function isValidCalendarYmd(str) {
   if (!DATE_REGEX.test(str)) return false;
   const [y, m, d] = str.split('-').map(Number);
@@ -265,38 +269,46 @@ class SystemService {
   }
 
   exportBackupSnapshot(actor) {
-    const exportedAt = new Date().toISOString();
-    const data = {};
-    const counts = {};
-    for (const def of BACKUP_TABLES) {
-      const rows = this.db.prepare(`SELECT * FROM "${def.table}" ORDER BY ${def.orderBy}`).all();
-      data[def.key] = rows;
-      counts[def.key] = rows.length;
-    }
-    const userStubs = this.db
-      .prepare(
-        `SELECT id, username, full_name, email, phone, role_code, supplier_id, branch_id, created_at, updated_at
-         FROM users
-         ORDER BY id ASC`,
-      )
-      .all();
-    const snapshot = {
-      schemaVersion: 'retailflow-sqlite-v2',
-      exportedAt,
-      exportedBy: actor.username,
-      storeConfig: this.getPublicStoreConfig(),
-      userStubs,
-      counts,
-      data,
-    };
-    this.repos.auditLogs.append({
-      actor,
-      action: 'SYSTEM_BACKUP',
-      entityType: 'Database',
-      entityId: 'retailflow.db',
-      detail: `Xuất bản sao lưu SQLite JSON (${snapshot.counts.products} sản phẩm, ${snapshot.counts.orders} hóa đơn, ${snapshot.counts.returns} phiếu trả).`,
+    return withTransaction(this.db, () => {
+      const exportedAt = new Date();
+      this._sweepBranchExpiry(vietnamDay(exportedAt.getTime()));
+      const data = {};
+      const counts = {};
+      for (const def of BACKUP_TABLES) {
+        const rows = this.db.prepare(`SELECT * FROM "${def.table}" ORDER BY ${def.orderBy}`).all();
+        data[def.key] = rows;
+        counts[def.key] = rows.length;
+      }
+      const userStubs = this.db
+        .prepare(
+          `SELECT id, username, full_name, email, phone, role_code, supplier_id, branch_id, created_at, updated_at
+           FROM users
+           ORDER BY id ASC`,
+        )
+        .all();
+      this.repos.auditLogs.append({
+        actor,
+        action: 'SYSTEM_BACKUP',
+        entityType: 'Database',
+        entityId: 'retailflow.db',
+        detail: `Xuất bản sao lưu SQLite JSON (${counts.products} sản phẩm, ${counts.orders} hóa đơn, ${counts.returns} phiếu trả).`,
+      });
+      return {
+        schemaVersion: 'retailflow-sqlite-v2',
+        exportedAt: exportedAt.toISOString(),
+        exportedBy: actor.username,
+        storeConfig: this.getPublicStoreConfig(),
+        userStubs,
+        counts,
+        data,
+      };
     });
-    return snapshot;
+  }
+
+  _sweepBranchExpiry(day) {
+    for (const branch of this.db.prepare('SELECT id FROM branches').all()) {
+      withBranchScope({ branchId: branch.id }, () => this.repos.batches.sweepExpiredBatches(day));
+    }
   }
 
   restoreBackupSnapshot(actor, snapshot) {
@@ -542,10 +554,10 @@ class SystemService {
             'INVALID_BACKUP_INVARIANT',
           );
         }
-        const todayVn = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
+        const todayVn = vietnamDay(Date.now());
         const exportedMs = snapshot.exportedAt ? Date.parse(String(snapshot.exportedAt)) : NaN;
         const snapshotDateVn = Number.isFinite(exportedMs)
-          ? new Date(exportedMs + 7 * 3600000).toISOString().slice(0, 10)
+          ? vietnamDay(exportedMs)
           : '';
         // F-01A: Validate internal snapshot consistency at export time, then sweep newly-expired batches to 'HetHan'
         const stockDrift = snapshotDateVn
@@ -607,9 +619,7 @@ class SystemService {
             UNION ALL SELECT 1 FROM branch_inventory i LEFT JOIN batched b ON i.branch_id = b.branch_id AND i.product_id = b.product_id
               WHERE i.branch_id != 'CN01' AND i.stock_qty != COALESCE(b.qty, 0) LIMIT 1`).get(snapshotDateVn, snapshotDateVn);
           assertRule(!branchDrift, 'Tồn khả dụng theo chi nhánh không khớp với các lô hàng.', 400, 'INVALID_BACKUP_INVARIANT');
-          for (const branch of this.db.prepare('SELECT id FROM branches').all()) {
-            withBranchScope({ branchId: branch.id }, () => this.repos.batches.sweepExpiredBatches(todayVn));
-          }
+          this._sweepBranchExpiry(todayVn);
         }
         const negCustomers = this.db
           .prepare('SELECT id, name, loyalty_points FROM customers WHERE loyalty_points < 0 LIMIT 1')

@@ -1237,6 +1237,7 @@ function runSafeMigrations(db) {
       product_id TEXT NOT NULL REFERENCES products(id),
       quantity INTEGER NOT NULL CHECK (quantity > 0),
       unit_cost INTEGER CHECK (unit_cost >= 0),
+      carrying_unit_cost INTEGER CHECK (carrying_unit_cost >= 0),
       received_quantity INTEGER CHECK (received_quantity >= 0),
       variance_quantity INTEGER,
       UNIQUE (transfer_id, product_id),
@@ -1254,6 +1255,7 @@ function runSafeMigrations(db) {
       received_quantity INTEGER CHECK (received_quantity BETWEEN 0 AND quantity)
     );
   `);
+  ensureColumn('stock_transfer_items', 'carrying_unit_cost', 'INTEGER CHECK (carrying_unit_cost >= 0)');
   db.exec('CREATE INDEX IF NOT EXISTS idx_returns_refund_shift ON returns(refund_shift_id)');
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency_key ON orders(idempotency_key) WHERE idempotency_key IS NOT NULL',

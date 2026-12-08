@@ -63,13 +63,59 @@
       await finished;
     }
 
+    async function listOrders(tx, key) {
+      const rows = await requestResult(tx.objectStore('pending_orders').index('scope').getAll(key));
+      const receipts = tx.objectStore('receipts');
+      return Promise.all(rows.sort((a, b) => a.seq - b.seq).map(async (row) =>
+        ({ ...row, result: await requestResult(receipts.get(row.key)) })));
+    }
+
+    async function catalogCheckpoint(tx, key) {
+      const [catalog, orders] = await Promise.all([
+        requestResult(tx.objectStore('catalog').get(key)), listOrders(tx, key),
+      ]);
+      if (orders.some((row) => row.result?.status !== 'SYNCED')) return null;
+      return { key, savedAt: catalog?.savedAt, settledThrough: orders.at(-1)?.seq ?? 0 };
+    }
+
+    const catalogStores = ['catalog', 'pending_orders', 'receipts'];
+    const isFresh = (catalog) => catalog && Date.now() - catalog.savedAt <= MAX_CACHE_AGE_MS;
+
     return {
       saveSession: (user, settings, scope) => put('sessions', { user, settings, scope }, scopeKey(user.id, scope)),
       async loadSession(userId, scope) { return read('sessions', scopeKey(userId, scope)); },
-      saveCatalog: (userId, scope, catalog) => put('catalog', { ...catalog, savedAt: Date.now() }, scopeKey(userId, scope)),
+      async catalogCheckpoint(userId, scope) {
+        const db = await open();
+        return catalogCheckpoint(db.transaction(catalogStores), scopeKey(userId, scope));
+      },
+      async saveCatalog(userId, scope, catalog, checkpoint) {
+        const key = scopeKey(userId, scope);
+        if (!checkpoint || checkpoint.key !== key) return;
+        const db = await open();
+        const tx = db.transaction(catalogStores, 'readwrite');
+        const finished = transactionResult(tx);
+        const current = await catalogCheckpoint(tx, key);
+        // The server snapshot must follow all settled orders and precede any new outbox entry.
+        if (current && current.settledThrough === checkpoint.settledThrough && current.savedAt === checkpoint.savedAt) {
+          tx.objectStore('catalog').put({
+            ...catalog, settledThrough: current.settledThrough,
+            savedAt: Math.max(Date.now(), (current.savedAt ?? 0) + 1),
+          }, key);
+        }
+        await finished;
+      },
       async loadCatalog(userId, scope) {
         const catalog = await read('catalog', scopeKey(userId, scope));
-        return catalog && Date.now() - catalog.savedAt <= MAX_CACHE_AGE_MS ? catalog : null;
+        return isFresh(catalog) ? catalog : null;
+      },
+      async loadCatalogState(userId, scope) {
+        const db = await open();
+        const tx = db.transaction(catalogStores);
+        const key = scopeKey(userId, scope);
+        const [catalog, orders] = await Promise.all([
+          requestResult(tx.objectStore('catalog').get(key)), listOrders(tx, key),
+        ]);
+        return { catalog: isFresh(catalog) ? catalog : null, orders };
       },
       async enqueue({ userId, scope, key, body, receipt }) {
         const db = await open();
@@ -101,13 +147,17 @@
       },
       async list(userId, scope) {
         const db = await open();
-        const tx = db.transaction(['pending_orders', 'receipts']);
-        const rows = await requestResult(tx.objectStore('pending_orders').index('scope').getAll(scopeKey(userId, scope)));
-        const receipts = tx.objectStore('receipts');
-        return Promise.all(rows.sort((a, b) => a.seq - b.seq).map(async (row) =>
-          ({ ...row, result: await requestResult(receipts.get(row.key)) })));
+        return listOrders(db.transaction(['pending_orders', 'receipts']), scopeKey(userId, scope));
       },
-      saveResult: (result) => put('receipts', result),
+      async saveResult(result) {
+        const db = await open();
+        const tx = db.transaction('receipts', 'readwrite');
+        const finished = transactionResult(tx);
+        const receipts = tx.objectStore('receipts');
+        const previous = await requestResult(receipts.get(result.key));
+        if (previous?.status !== 'SYNCED') receipts.put(result);
+        await finished;
+      },
       saveException: (userId, scope, body) => put('exceptions', { key: body.eventKey, scopeKey: scopeKey(userId, scope), body }),
       async listExceptions(userId, scope) {
         const db = await open();
@@ -127,16 +177,17 @@
     let synced = 0;
     for (const row of rows) {
       if (row.result?.status === 'SYNCED') continue;
+      let order;
       try {
-        const order = await submit(row);
-        await saveResult({ key: row.key, status: 'SYNCED', orderId: order.id, updatedAt: new Date().toISOString() });
-        synced += 1;
+        order = await submit(row);
       } catch (error) {
         if (error.offline || error.status === 401) throw error;
         await saveResult({ key: row.key, status: 'CONFLICT', code: error.code || 'REPLAY_REJECTED',
           message: error.message, updatedAt: new Date().toISOString() });
         return { synced, conflict: row.key };
       }
+      await saveResult({ key: row.key, status: 'SYNCED', orderId: order.id, updatedAt: new Date().toISOString() });
+      synced += 1;
     }
     return { synced, conflict: null };
   }

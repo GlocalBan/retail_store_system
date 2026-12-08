@@ -101,6 +101,9 @@ function branchDatabase(db) {
   const projection = `SELECT ${products} FROM main.products p LEFT JOIN main.branch_inventory balance
     ON balance.product_id = p.id AND balance.branch_id = rf_branch()`;
   return {
+    get isTransaction() {
+      return db.isTransaction;
+    },
     prepare(sql) {
       return db.prepare(branchContext.getStore() ? scopedStatement(sql, projection) : sql);
     },

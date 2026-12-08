@@ -1,6 +1,6 @@
 'use strict';
-const { vnSqlDate } = require('./dbAdapter.js');
-const { globalStatement, currentRegister } = require('./branchScope.js');
+const { vnSqlDate, withTransaction } = require('./dbAdapter.js');
+const { globalStatement, currentBranch, currentRegister } = require('./branchScope.js');
 const { saveInventoryField } = require('./branchInventory.js');
 const crypto = require('node:crypto');
 
@@ -190,50 +190,22 @@ class BatchRepository {
    * tính vào tồn khả dụng trên danh mục, báo cáo tồn kho hay POS.
    */
   sweepExpiredBatches(refDate = todayYmd(), productId = '') {
+    const sweep = () => this._sweepExpiredBatches(refDate, productId);
+    return this.db.isTransaction ? sweep() : withTransaction(this.db, sweep);
+  }
+
+  _sweepExpiredBatches(refDate, productId) {
     const cleanPid = String(productId || '').trim();
-    const expiredCandidates = cleanPid
-      ? this.db
-          .prepare(
-            `SELECT DISTINCT b.product_id
-             FROM product_batches b
-             WHERE b.product_id = ?
-               AND b.expiry_date != ''
-               AND b.expiry_date <= ?
-               AND b.status NOT IN ('DaHuy', 'DaHet')`,
-          )
-          .all(cleanPid, refDate)
-      : this.db
-          .prepare(
-            `SELECT DISTINCT b.product_id
-             FROM product_batches b
-             WHERE b.expiry_date != ''
-               AND b.expiry_date <= ?
-               AND b.status NOT IN ('DaHuy', 'DaHet')`,
-          )
-          .all(refDate);
+    const where = `branch_id = ? AND expiry_date != '' AND expiry_date <= ?
+      ${cleanPid ? 'AND product_id = ?' : ''}`;
+    const params = [currentBranch(), refDate, ...(cleanPid ? [cleanPid] : [])];
+    const expiredCandidates = this.db.prepare(`SELECT DISTINCT product_id FROM product_batches
+      WHERE ${where} AND status NOT IN ('DaHuy', 'DaHet')`).all(...params);
 
     if (expiredCandidates.length === 0) return { transitionedBatches: 0, syncedProducts: 0 };
 
-    const updateRes = cleanPid
-      ? this.db
-          .prepare(
-            `UPDATE product_batches
-             SET status = 'HetHan'
-             WHERE product_id = ?
-               AND expiry_date != ''
-               AND expiry_date <= ?
-               AND status NOT IN ('HetHan', 'DaHuy', 'DaHet')`,
-          )
-          .run(cleanPid, refDate)
-      : this.db
-          .prepare(
-            `UPDATE product_batches
-             SET status = 'HetHan'
-             WHERE expiry_date != ''
-               AND expiry_date <= ?
-               AND status NOT IN ('HetHan', 'DaHuy', 'DaHet')`,
-          )
-          .run(refDate);
+    const updateRes = this.db.prepare(`UPDATE product_batches SET status = 'HetHan'
+      WHERE ${where} AND status NOT IN ('HetHan', 'DaHuy', 'DaHet')`).run(...params);
 
     let syncedProducts = 0;
     const getProdStock = this.db.prepare('SELECT stock_qty FROM products WHERE id = ?');
@@ -245,7 +217,8 @@ class BatchRepository {
     );
     const getExpiredCodes = this.db.prepare(
       `SELECT batch_code FROM product_batches
-       WHERE product_id = ? AND status = 'HetHan' AND qty_remaining > 0 AND expiry_date != '' AND expiry_date <= ?`,
+       WHERE branch_id = ? AND product_id = ? AND status = 'HetHan'
+         AND qty_remaining > 0 AND expiry_date != '' AND expiry_date <= ?`,
     );
     const nowIso = new Date().toISOString();
     for (const row of expiredCandidates) {
@@ -255,7 +228,7 @@ class BatchRepository {
       const salable = this.sumSalableQty(row.product_id, refDate);
       if (beforeStock !== salable) {
         this.syncProductSalableStock(row.product_id, refDate);
-        const expiredCodes = getExpiredCodes.all(row.product_id, refDate).map((b) => b.batch_code);
+        const expiredCodes = getExpiredCodes.all(currentBranch(), row.product_id, refDate).map((b) => b.batch_code);
         const delta = salable - beforeStock;
         insertMovement.run(
           genId('TK'),
@@ -719,13 +692,15 @@ class CashierShiftRepository {
       .prepare(
         `WITH shift_sales AS (
            SELECT o.total_amount, COALESCE(p.amount, CASE WHEN o.payment_method = 'CASH' THEN o.total_amount ELSE 0 END) AS cash_amount
-           FROM orders o LEFT JOIN order_payments p ON p.order_id = o.id AND p.method = 'CASH'
-           WHERE (o.shift_id = ? OR (o.shift_id IS NULL AND o.cashier_id = ? AND o.created_at >= ?))
+           FROM orders o
+           JOIN cashier_shifts cs ON cs.id = ? AND cs.branch_id = o.branch_id AND cs.register_id = o.register_id
+           LEFT JOIN order_payments p ON p.order_id = o.id AND p.method = 'CASH'
+           WHERE (o.shift_id = cs.id OR (o.shift_id IS NULL AND o.cashier_id = cs.cashier_id AND o.created_at >= cs.opened_at))
              AND o.status IN ('DaThanhToan', 'TraMotPhan', 'DaHoanTra')
          ) SELECT COUNT(*) AS order_count, COALESCE(SUM(cash_amount), 0) AS cash_sales,
                   COALESCE(SUM(total_amount - cash_amount), 0) AS non_cash_sales FROM shift_sales`,
       )
-      .get(shiftId, cashierId, openedAt);
+      .get(shiftId);
     const refundRow = this.db
       .prepare(
         `SELECT COALESCE(SUM(COALESCE(r.cash_refund_amount,
