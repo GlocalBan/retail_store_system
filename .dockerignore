@@ -7,9 +7,8 @@ tests
 docs
 graphify-out
 scripts
-.env
-.env.*
 **/.env*
+**/.git
 **/data
 **/*.sqlite*
 **/*.db
@@ -17,7 +16,10 @@ scripts
 **/*.db-shm
 **/node_modules
 **/preview
+**/coverage
 **/test-results
+**/tmp
+*.tmp
 *.log
 RetailFlow-backup-*.json
 bun.lock
