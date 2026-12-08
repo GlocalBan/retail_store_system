@@ -50,8 +50,27 @@ class PosControlService {
 
   async issueOverride(actor, input) {
     const action = String(input?.action || '');
-    const login = String(input?.supervisorUsername || '').trim().toLowerCase();
     assertRule(OVERRIDE_ACTIONS.has(action), 'Hành động phê duyệt không hợp lệ.', 400);
+    const { currentActor, current } = await this.verifySupervisor(actor, action, input);
+    const token = randomBytes(32).toString('hex');
+    const expiresAt = new Date(Date.now() + TOKEN_TTL_MS).toISOString();
+    withTransaction(this.db, () => {
+      this.repos.posControl.issueOverride(hashToken(token), action, currentActor, current, expiresAt, new Date().toISOString());
+      this.repos.auditLogs.append({ actor, action: 'SUPERVISOR_OVERRIDE_GRANTED', entityType: 'User',
+        entityId: current.id, detail: action });
+    });
+    return { token, expiresAt, action };
+  }
+
+  async authorizeOfflineReconciliation(actor, input) {
+    const reason = typeof input?.reason === 'string' ? input.reason.trim() : '';
+    assertRule(reason.length >= 3 && reason.length <= 300, 'Lý do đối chiếu cần có 3–300 ký tự.', 400);
+    const { current } = await this.verifySupervisor(actor, 'OFFLINE_RECONCILE', input);
+    return { approvedBy: current.id, reason };
+  }
+
+  async verifySupervisor(actor, action, input) {
+    const login = String(input?.supervisorUsername || '').trim().toLowerCase();
     assertRule(['CASHIER', 'MANAGER'].includes(actor.role_code), 'Tài khoản không có quyền yêu cầu phê duyệt tại POS.', 403);
     const now = Date.now();
     for (const [key, value] of this.attempts) if (value.until <= now) this.attempts.delete(key);
@@ -78,20 +97,14 @@ class PosControlService {
       });
       assertRule(false, 'Không thể xác nhận PIN của quản lý.', 403, 'SUPERVISOR_PIN_INVALID');
     }
-    const token = randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + TOKEN_TTL_MS).toISOString();
-    withTransaction(this.db, () => {
-      const currentActor = this.repos.users.findById(actor.id);
-      const current = this.repos.users.findById(supervisor.id);
-      assertRule(current?.supervisor_pin_hash === supervisor.supervisor_pin_hash && current.token_version === supervisor.token_version &&
-        current.status === 'ACTIVE' && current.role_code === 'MANAGER' && !current.must_change_password &&
-        currentActor?.status === 'ACTIVE' && currentActor.token_version === actor.token_version,
-        'Phiên xác nhận đã thay đổi.', 403);
-      this.repos.posControl.issueOverride(hashToken(token), action, currentActor, current, expiresAt, new Date().toISOString());
-      this.repos.auditLogs.append({ actor, action: 'SUPERVISOR_OVERRIDE_GRANTED', entityType: 'User',
-        entityId: supervisor.id, detail: action });
-    });
-    return { token, expiresAt, action };
+    const currentActor = this.repos.users.findById(actor.id);
+    const current = this.repos.users.findById(supervisor.id);
+    assertRule(current?.supervisor_pin_hash === supervisor.supervisor_pin_hash && current.token_version === supervisor.token_version &&
+      current.status === 'ACTIVE' && current.role_code === 'MANAGER' && !current.must_change_password &&
+      (current.is_hq || current.branch_id === currentBranch()) && currentActor?.status === 'ACTIVE' &&
+      !currentActor.must_change_password && currentActor.token_version === actor.token_version,
+      'Phiên xác nhận đã thay đổi.', 403);
+    return { currentActor, current };
   }
 
   listExceptions(actor, filters) {

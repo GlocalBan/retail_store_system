@@ -36,6 +36,18 @@ class PosControlRepository {
       .get(shiftId, type, amount, reason, actorId, approvedBy, createdAt);
   }
 
+  addOfflineAdjustment({ orderId, shiftId, amount, approvedBy, reason, createdAt }) {
+    this.db.prepare(`INSERT INTO shift_offline_adjustments (order_id, shift_id, amount, approved_by, reason, created_at)
+      VALUES (?, ?, ?, ?, ?, ?)`).run(orderId, shiftId, amount, approvedBy, reason, createdAt);
+  }
+
+  listOfflineAdjustments(shiftId) {
+    return this.db.prepare(`SELECT a.order_id AS orderId, o.offline_receipt_id AS receiptId, a.amount,
+      a.approved_by AS approvedBy, a.reason, a.created_at AS createdAt
+      FROM shift_offline_adjustments a JOIN orders o ON o.id = a.order_id AND o.shift_id = a.shift_id
+      WHERE a.shift_id = ? ORDER BY a.created_at, a.order_id`).all(shiftId);
+  }
+
   addException({ type, actorId, shiftId = null, productId = null, orderId = null, action = '', createdAt, eventKey = null }) {
     const inserted = this.db.prepare(`INSERT INTO pos_exception_logs
       (type, actor_id, shift_id, product_id, order_id, action, created_at, event_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)

@@ -28,6 +28,7 @@ const CHILD_TABLES = {
   supplier_payments: ['supplier_payables', 'payable_id'],
   supplier_return_items: ['supplier_returns', 'return_id'],
   shift_cash_movements: ['cashier_shifts', 'shift_id'],
+  shift_offline_adjustments: ['cashier_shifts', 'shift_id'],
 };
 
 // Parent rows have an explicit owner. Detail rows inherit the owner's branch from their parent.

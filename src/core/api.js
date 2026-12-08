@@ -509,6 +509,8 @@ const api = {
 
   checkoutPos: (data, idempotencyKey = genIdempotencyKey('pos'), scope) =>
     apiRequest('POST', '/api/pos/checkout', data, { idempotencyKey, scope }),
+  reconcileOfflineCheckout: (checkout, approval, idempotencyKey, scope) =>
+    apiRequest('POST', '/api/pos/offline-reconcile', { checkout, approval }, { idempotencyKey, scope }),
   listOrders: (params = {}) => apiRequest('GET', `/api/orders${buildQuery(params)}`),
   getOrder: (id) => apiRequest('GET', `/api/orders/${encodeURIComponent(id)}`),
 

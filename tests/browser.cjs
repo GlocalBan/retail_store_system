@@ -904,6 +904,7 @@ async function main() {
       api.updateProduct('SP001', {taxRate: 5}), api.updateProduct('SP002', {taxRate: 10}),
     ]).then(() => loadProductsData(true))`);
     await check(`page==='pos' && apiState.products.some(p=>p.id==='SP001' && p.taxRate===5)`, 'Stage B mixed VAT fixtures loaded');
+    await check(`apiState.currentShiftLoaded && !apiState.loading.pos`, 'Stage B current shift has loaded');
     if (await evaluate(`!apiState.currentShift`)) {
       await click('[data-action="shift-open"]');
       await submit('shift-open-form');
@@ -1033,6 +1034,68 @@ async function main() {
     assert.equal(resetReceipt.synced, 1);
     assert.equal(countSyncedReceipts(), 4);
     console.log('PASS Issue #7 a new browser profile syncs receipt 000001 without a collision');
+
+    const fixtureRequest = async (method, route, body, token) => {
+      const response = await fetch(`http://127.0.0.1:${port}${route}`, { method, headers: {
+        'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      }, body: JSON.stringify(body) });
+      assert.ok(response.ok, `${method} ${route} returned ${response.status}`);
+      return response.json();
+    };
+    const supervisor = await fixtureRequest('POST', '/api/auth/login', { username: 'quanly2', password: '123456' });
+    await fixtureRequest('PUT', '/api/auth/supervisor-pin', { pin: '2468', currentPassword: '123456' }, supervisor.token);
+    const originalShift = await evaluate('apiState.currentShift');
+    await evaluate('cacheOfflinePos()');
+    await command('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+    const reconciliationReceipts = [];
+    for (const method of ['CASH', 'CARD']) {
+      await evaluate(`addCart('SP001')`);
+      await click('[data-action="checkout"]');
+      await click(`[data-method="${method}"]`);
+      if (method === 'CARD') {
+        await fill('[name="paymentRef"]', 'E2E-8-LATER');
+        await click('[name="confirmed"]');
+      }
+      await submit('checkout-form');
+      await check(`modalContext?.type==='offline-receipt'`, `Issue #8 queues the ${method} receipt`);
+      reconciliationReceipts.push(await evaluate('modalContext.order.body.offlineReceiptId'));
+      await click('[data-action="close-modal"]');
+    }
+    const { item: closedShift } = await fixtureRequest('POST', `/api/shifts/${originalShift.id}/close`,
+      { actualCash: originalShift.expectedCash, note: 'Kiểm thử đối chiếu offline' }, supervisor.token);
+    const readClosing = () => server.db.prepare('SELECT * FROM cashier_shifts WHERE id = ?').get(closedShift.id);
+    const closingSnapshot = readClosing();
+    await command('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+    await check(`offlineOrders.find(row=>row.body.offlineReceiptId===${JSON.stringify(reconciliationReceipts[0])})
+      ?.result?.code==='OFFLINE_SHIFT_CONFLICT'`, 'Issue #8 a closed shift blocks the first queued cash receipt');
+    assert.equal(countSyncedReceipts(), 4);
+    await click('[data-action="offline-orders"]');
+    const cashKey = await evaluate(`offlineOrders.find(row=>row.body.offlineReceiptId===${JSON.stringify(reconciliationReceipts[0])}).key`);
+    await click(`[data-action="offline-receipt"][data-id="${cashKey}"]`);
+    await check(`document.querySelector('#offline-provisional-receipt').textContent.includes(${JSON.stringify(closedShift.id)}) &&
+      document.querySelector('#offline-provisional-receipt').textContent.includes('Lý do cần đối chiếu') &&
+      document.querySelector('#offline-provisional-receipt').textContent.includes('Đơn giá') &&
+      document.querySelector('#offline-provisional-receipt').textContent.includes('Tổng thanh toán')`,
+      'Issue #8 the provisional receipt shows its shift, reason, price and amount');
+    await click('[data-action="close-modal"]');
+    await click('[data-action="offline-orders"]');
+    await click('[data-action="offline-reconcile"]');
+    await check(`document.querySelector('#offline-reconcile-form [name="supervisorUsername"]') &&
+      document.querySelector('#offline-reconcile-form [name="pin"]')`, 'Issue #8 opens the manager approval form');
+    await fill('#offline-reconcile-form [name="reason"]', 'Đối chiếu tiền đã thu tại quầy');
+    await fill('#offline-reconcile-form [name="supervisorUsername"]', 'quanly2');
+    await fill('#offline-reconcile-form [name="pin"]', '2468');
+    await submit('offline-reconcile-form');
+    await check(`document.querySelector('#offline-order-list')?.textContent.match(/Đã đồng bộ/g)?.length===5`,
+      'Issue #8 manager approval unblocks the next receipt automatically');
+    const adjustment = server.db.prepare(`SELECT a.*, o.offline_receipt_id, o.total_amount FROM shift_offline_adjustments a
+      JOIN orders o ON o.id = a.order_id WHERE a.shift_id = ?`).get(closedShift.id);
+    assert.equal(adjustment.offline_receipt_id, reconciliationReceipts[0]);
+    assert.equal(adjustment.approved_by, 'NV098');
+    assert.equal(adjustment.amount, adjustment.total_amount);
+    assert.deepEqual(readClosing(), closingSnapshot);
+    assert.equal(countSyncedReceipts(), 6);
+    await click('[data-action="close-modal"]');
 
     await command('Emulation.setDeviceMetricsOverride', {
       width: 390,

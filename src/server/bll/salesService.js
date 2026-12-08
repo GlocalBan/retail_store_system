@@ -1402,7 +1402,10 @@ class SalesService {
         const metrics = this.repos.shifts.computeShiftMetrics(r.id, r.cashier_id, r.opened_at);
         return toShiftDto(r, metrics, { blind: isBlind });
       }
-      return toShiftDto(r, this.repos.shifts.cashMovements(r.id));
+      return {
+        ...toShiftDto(r, this.repos.shifts.cashMovements(r.id)),
+        offlineAdjustments: this.repos.posControl.listOfflineAdjustments(r.id),
+      };
     });
     return {
       items,
@@ -1904,6 +1907,11 @@ class SalesService {
     const idempotencyKey = String(input?.idempotencyKey ?? options?.idempotencyKey ?? '').trim().slice(0, 128) || null;
     const offlineReceiptId = String(input?.offlineReceiptId || '').trim();
     const offlineSoldAt = input?.offlineSoldAt ?? null;
+    const reconciliation = options.offlineReconciliation;
+    if (reconciliation) {
+      assertRule(offlineReceiptId && offlineSoldAt && paymentMethod === 'CASH',
+        'Cần phiếu offline có thu tiền mặt và có thời điểm bán để đối chiếu.', 400, 'INVALID_OFFLINE_RECONCILIATION');
+    }
     if (offlineSoldAt !== null) {
       const soldMs = typeof offlineSoldAt === 'string' ? Date.parse(offlineSoldAt) : NaN;
       const branchOpenedAt = Date.parse(this.repos.branches.activeSince(currentBranch()));
@@ -1999,6 +2007,11 @@ class SalesService {
             409,
             'IDEMPOTENCY_KEY_CONFLICT',
           );
+          if (reconciliation) {
+            assertRule(existingOrder.offline_receipt_id === offlineReceiptId && existingOrder.offline_sold_at === offlineSoldAt &&
+              existingOrder.shift_id === input.offlineQuote.shiftId,
+            'Dữ liệu phiếu không khớp hóa đơn đã đồng bộ.', 409, 'OFFLINE_RECEIPT_CONFLICT');
+          }
           if (offlineReceiptId) {
             assertRule(this.repos.orders.attachOfflineReceipt(existingOrder.id, offlineReceiptId),
               'Mã phiếu offline đã được liên kết với giao dịch khác.', 409, 'OFFLINE_RECEIPT_CONFLICT');
@@ -2292,17 +2305,28 @@ class SalesService {
           409, 'DUPLICATE_PAYMENT_REF');
       }
 
-      // F-05C: Bắt buộc có ca thu ngân đang mở khi thanh toán Tiền mặt (CASH); VIETQR/CARD tự gắn vào ca nếu đang mở
-      const openShift = this.repos.shifts ? this.repos.shifts.findOpenByCashier(actor.id) : null;
+      // F-05C: Dùng ca đang mở, hoặc ca gốc đã chốt khi quản lý xác nhận đối chiếu phiếu offline.
+      const openShift = this.repos.shifts?.findOpenByCashier(actor.id);
+      let saleShift = openShift;
+      let offlineCashAmount = 0;
+      if (reconciliation) {
+        saleShift = this.repos.shifts.findById(String(input.offlineQuote.shiftId || ''));
+        assertRule(saleShift?.status === 'DaDong' && saleShift.cashier_id === actor.id && saleShift.register_id === currentRegister(),
+          'Ca gốc phải là ca đã chốt của thu ngân tại quầy này.', 409, 'INVALID_OFFLINE_RECONCILIATION_SHIFT');
+        assertRule(saleShift.closed_at && offlineSoldAt <= saleShift.closed_at,
+          'Thời điểm bán trên phiếu offline sau lúc chốt ca.', 400, 'INVALID_OFFLINE_SOLD_AT');
+        offlineCashAmount = payments.find((leg) => leg.method === 'CASH').amount;
+        assertRule(offlineCashAmount > 0, 'Phiếu không có tiền mặt cần đối chiếu.', 400, 'INVALID_OFFLINE_RECONCILIATION');
+      }
       if (offlineReceiptId && paymentMethod === 'CASH') {
-        assertRule(openShift && input.offlineQuote.shiftId === openShift.id,
-          'Ca đang mở khác ca đã thu tiền trên phiếu offline.', 409, 'OFFLINE_SHIFT_CONFLICT');
-        assertRule(!offlineSoldAt || offlineSoldAt >= openShift.opened_at,
+        assertRule(saleShift && input.offlineQuote.shiftId === saleShift.id,
+          'Phiếu thu tiền mặt thuộc ca khác hoặc ca gốc đã chốt.', 409, 'OFFLINE_SHIFT_CONFLICT');
+        assertRule(!offlineSoldAt || offlineSoldAt >= saleShift.opened_at,
           'Thời điểm bán trên phiếu offline trước lúc mở ca.', 400, 'INVALID_OFFLINE_SOLD_AT');
       }
       if (paymentMethod === 'CASH') {
         assertRule(
-          Boolean(openShift),
+          Boolean(saleShift),
           'Chưa mở ca bán hàng — bắt buộc mở ca trước khi thu Tiền mặt (CASH) để đối soát két tiền (F-05C).',
           409,
           'OPEN_SHIFT_REQUIRED',
@@ -2314,7 +2338,7 @@ class SalesService {
         {
           customer_id: customerId,
           cashier_id: actor.id,
-          shift_id: openShift ? openShift.id : null,
+          shift_id: saleShift?.id || null,
           discount_mode: discountMode,
           promotion_id: appliedPromo ? appliedPromo.id : null,
           voucher_id: appliedVoucher ? appliedVoucher.id : null,
@@ -2359,6 +2383,13 @@ class SalesService {
         assertRule(this.repos.orders.attachOfflineReceipt(order.id, offlineReceiptId),
           'Mã phiếu offline đã được liên kết với giao dịch khác.', 409, 'OFFLINE_RECEIPT_CONFLICT');
         order.offline_receipt_id = offlineReceiptId;
+      }
+      if (reconciliation) {
+        const adjustment = { orderId: order.id, shiftId: saleShift.id, amount: offlineCashAmount,
+          approvedBy: reconciliation.approvedBy, reason: reconciliation.reason, createdAt: order.created_at };
+        this.repos.posControl.addOfflineAdjustment(adjustment);
+        this.repos.auditLogs.append({ actor, action: 'OFFLINE_CASH_RECONCILED', entityType: 'CashierShift',
+          entityId: saleShift.id, detail: offlineReceiptId, after: { ...adjustment, offlineReceiptId } });
       }
 
       // Bước 5 & 6: Trừ tồn kho theo FEFO (mỗi lô 1 dòng Thẻ kho BAN_HANG kèm mã lô) + lưu truy xuất lô order_item_batches (F-04)
@@ -2476,7 +2507,7 @@ class SalesService {
         detail: `Thanh toán POS ${order.id}: ${resolvedLines.length} mặt hàng, tổng ${pricing.totalAmount.toLocaleString('vi-VN')} ₫ (${PAYMENT_METHOD_LABELS[paymentMethod]}${appliedVoucher ? `, Voucher ${appliedVoucher.code}` : appliedPromo ? `, KM ${appliedPromo.code}` : ''}${redeemPoints > 0 ? `, đổi ${redeemPoints}đ (-${pricing.pointsDiscount.toLocaleString('vi-VN')} ₫)` : ''}${pointsEarned > 0 ? `, +${pointsEarned}đ` : ''}${totalLineDiscount > 0 ? `, giảm dòng hàng ${totalLineDiscount.toLocaleString('vi-VN')} ₫` : ''})`,
         after: {
           orderId: order.id,
-          shiftId: openShift?.id || null,
+          shiftId: saleShift?.id || null,
           discountMode,
           subtotal: pricing.subtotal,
           totalLineDiscount,

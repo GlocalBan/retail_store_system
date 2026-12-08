@@ -402,6 +402,26 @@ document.addEventListener('submit', async (event) => {
         }
         break;
       }
+      case 'offline-reconcile-form': {
+        const key = modalContext.key;
+        setSubmitLoading(submitBtn, true);
+        try {
+          const result = await syncOfflineOrders({ key, approval: {
+            reason: v.reason, supervisorUsername: v.supervisorUsername, pin: v.pin,
+          } });
+          if (!result) throw new Error('Phiên POS đã thay đổi. Vui lòng mở lại hàng chờ.');
+          if (modalContext?.type === 'offline-reconcile' && modalContext.key === key) await offlineOrdersModal();
+          notify('Đã đồng bộ phiếu thu tiền mặt.');
+          syncOfflineOrders().then(async () => {
+            await loadPosData(true);
+            if (page === 'pos') render();
+          }).catch((error) => notify(error.message, true));
+        } finally {
+          form.elements.namedItem('pin').value = '';
+          setSubmitLoading(submitBtn, false);
+        }
+        break;
+      }
       case 'supervisor-pin-form':
       case 'supervisor-override-form':
       case 'shift-cash-movement-form': {

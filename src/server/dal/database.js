@@ -1167,6 +1167,15 @@ function runSafeMigrations(db) {
     CHECK (type = 'PAID_IN' OR (approved_by IS NOT NULL AND approved_by != created_by))
   );
   CREATE INDEX IF NOT EXISTS idx_shift_cash_movements_shift ON shift_cash_movements(shift_id, type);
+  CREATE TABLE IF NOT EXISTS shift_offline_adjustments (
+    order_id TEXT PRIMARY KEY NOT NULL REFERENCES orders(id),
+    shift_id TEXT NOT NULL REFERENCES cashier_shifts(id),
+    amount INTEGER NOT NULL CHECK (amount > 0),
+    approved_by TEXT NOT NULL REFERENCES users(id),
+    reason TEXT NOT NULL CHECK (length(trim(reason)) BETWEEN 3 AND 300),
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_shift_offline_adjustments_shift ON shift_offline_adjustments(shift_id);
   CREATE TABLE IF NOT EXISTS pos_exception_logs (
     id INTEGER PRIMARY KEY,
     type TEXT NOT NULL CHECK (type IN ('LINE_VOID', 'CART_CLEAR', 'RECEIPT_REPRINT', 'OVERRIDE_DENIED')),

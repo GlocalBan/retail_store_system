@@ -542,3 +542,63 @@ test('Issue #18: an offline sale retains its Vietnamese business day on replay a
   assert.equal(await revenue(priorDay), previousRevenue + totalAmount);
   assert.equal(await revenue(nextDay), nextRevenue);
 });
+
+test('Issue #8: a closed shift keeps its closing figures when a supervisor posts offline cash', async (t) => {
+  const { db, request, login } = await setup(t);
+  const [cashier, manager, admin] = await Promise.all(['thungan', 'quanly', 'admin'].map(login));
+  const product = (await request('GET', '/api/products/SP001', { token: manager })).item;
+  const open = async () => (await request('POST', '/api/shifts/open', { token: cashier, status: 201,
+    body: { openingCash: 10000 } })).item;
+  const originalShift = await open();
+  const offlineSoldAt = new Date().toISOString();
+  const totalAmount = product.salePrice + Math.round(product.salePrice * product.taxRate / 100);
+  const checkout = { items: [{ productId: product.id, qty: 1 }], offlineReceiptId: 'CN01-POS-01-000081', offlineSoldAt,
+    payments: [{ method: 'CARD', amount: totalAmount - 1000, paymentRef: 'CASH-RECON-8' },
+      { method: 'CASH', amount: 1000, receivedAmount: 2000 }],
+    offlineQuote: { totalAmount, shiftId: originalShift.id, lines: [{ productId: product.id, unitPrice: product.salePrice,
+      taxRate: product.taxRate, conversionFactor: 1, taxCategory: 'TAXABLE' }] } };
+  const approval = { supervisorUsername: 'quanly', pin: '2468', reason: 'Khớp phiếu thu tại quầy' };
+  await request('PUT', '/api/auth/supervisor-pin', { token: manager, body: { pin: approval.pin, currentPassword: '123456' } });
+  const key = 'closed-shift-8';
+  const reconcile = (status, sale = checkout, proof = approval) => request('POST', '/api/pos/offline-reconcile', {
+    token: cashier, key, status, body: { checkout: sale, approval: proof },
+  });
+  assert.equal((await reconcile(409)).error.code, 'INVALID_OFFLINE_RECONCILIATION_SHIFT');
+  await request('POST', `/api/shifts/${originalShift.id}/close`, { token: cashier, body: { actualCash: 10000 } });
+  const activeShift = await open();
+  const readShift = (id) => db.prepare('SELECT * FROM cashier_shifts WHERE id = ?').get(id);
+  const closedSnapshot = readShift(originalShift.id);
+  const currentSnapshot = readShift(activeShift.id);
+  assert.equal((await request('POST', '/api/pos/checkout', { token: cashier, key, status: 409,
+    body: { ...checkout, offlineReconciliation: { approvedBy: 'NV002' } } })).error.code, 'OFFLINE_SHIFT_CONFLICT');
+  assert.equal((await reconcile(403, checkout, { ...approval, pin: '1111' })).error.code, 'SUPERVISOR_PIN_INVALID');
+  assert.equal((await reconcile(409, { ...checkout, offlineQuote: { ...checkout.offlineQuote,
+    totalAmount: totalAmount + 100 } })).error.code, 'OFFLINE_PRICE_CONFLICT');
+  assert.equal((await reconcile(400, { ...checkout, items: [{ productId: product.id, qty: 99999 }] })).error.code, 'INSUFFICIENT_STOCK');
+  assert.equal(db.prepare('SELECT count(*) AS qty FROM shift_offline_adjustments').get().qty, 0);
+
+  const { item } = await reconcile(201);
+  assert.equal(item.offlineReceiptId, checkout.offlineReceiptId);
+  assert.equal(item.soldAt, offlineSoldAt);
+  assert.equal(item.shiftId, originalShift.id);
+  const retry = await request('POST', '/api/pos/checkout', { token: cashier, key, body: checkout });
+  assert.equal(retry.item.id, item.id);
+  assert.equal(retry.idempotentReplay, true);
+  assert.equal(db.prepare('SELECT stock_qty AS qty FROM products WHERE id = ?').get(product.id).qty, product.stockQty - 1);
+  assert.deepEqual(readShift(originalShift.id), closedSnapshot);
+  assert.deepEqual(readShift(activeShift.id), currentSnapshot);
+  assert.equal((await request('GET', '/api/shifts/current', { token: cashier })).shift.orderCount, 0);
+  const listAdjustments = async () => (await request('GET', '/api/shifts?status=DaDong', { token: manager }))
+    .items.find((row) => row.id === originalShift.id).offlineAdjustments;
+  const approvedBy = db.prepare("SELECT id FROM users WHERE username = 'quanly'").get().id;
+  const [adjustment] = await listAdjustments();
+  assert.deepEqual(adjustment, { orderId: item.id, receiptId: checkout.offlineReceiptId, amount: 1000,
+    approvedBy, reason: approval.reason, createdAt: item.createdAt });
+  const audit = db.prepare("SELECT detail FROM audit_logs WHERE action = 'OFFLINE_CASH_RECONCILED' AND entity_id = ?").all(originalShift.id);
+  assert.deepEqual(audit.map((row) => row.detail), [checkout.offlineReceiptId]);
+  const backup = await request('GET', '/api/system/backup', { token: admin });
+  assert.equal(backup.data.shiftOfflineAdjustments.length, 1);
+  await request('POST', '/api/system/restore', { token: admin, body: backup });
+  assert.deepEqual(await listAdjustments(), [adjustment]);
+  assert.deepEqual(readShift(originalShift.id), closedSnapshot);
+});

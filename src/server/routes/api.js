@@ -1290,9 +1290,11 @@ function createApiRouter(storage, options = {}) {
         }));
       }
 
-      if (method === 'POST' && (pathname === '/api/pos/checkout' || pathname === '/api/orders')) {
+      if (method === 'POST' && ['/api/pos/checkout', '/api/pos/offline-reconcile', '/api/orders'].includes(pathname)) {
         const auth = authorize(req, 'POS_SELL');
-        const body = await readJsonBody(req);
+        const data = await readJsonBody(req);
+        const reconcile = pathname === '/api/pos/offline-reconcile';
+        const body = reconcile ? data?.checkout : data;
         const requestedRedeem = Number(body?.redeemPoints ?? body?.pointsRedeemed ?? 0);
         if (Number.isFinite(requestedRedeem) && requestedRedeem > 0 && !auth.permissions.includes('LOYALTY_VIEW')) {
           try {
@@ -1309,8 +1311,12 @@ function createApiRouter(storage, options = {}) {
           throw new ForbiddenException('Bạn không có quyền sử dụng tính năng quy đổi điểm khách hàng.');
         }
         const headerKey = String(req.headers['idempotency-key'] || '').trim();
+        const offlineReconciliation = reconcile
+          ? await posControlService.authorizeOfflineReconciliation(auth.user, data?.approval)
+          : null;
         const result = salesService.checkout(auth.user, body, {
-          idempotencyKey: headerKey || body.idempotencyKey || '',
+          idempotencyKey: headerKey || body?.idempotencyKey || '',
+          offlineReconciliation,
         });
         if (result && result.idempotentReplay) {
           const { idempotentReplay, ...item } = result;

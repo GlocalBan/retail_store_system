@@ -162,7 +162,11 @@ function showOfflineReceipt(order) {
   modalContext = { type: 'offline-receipt', order };
   showModal('Phiếu thanh toán tạm', `<article class="modal-content stack" id="offline-provisional-receipt">
     <strong>${e(order.body.offlineReceiptId)}</strong><p>${date(order.createdAt)} · ${e(order.scope.branchCode)} · ${e(order.scope.registerCode)}</p>
-    <p class="note yellow">Phiếu tạm chờ đồng bộ. Hóa đơn được cấp sau khi máy chủ xác nhận giao dịch.</p>
+    ${order.result?.status === 'SYNCED'
+      ? `<p class="note green">Đã đồng bộ · Hóa đơn ${e(order.result.orderId)}</p>`
+      : '<p class="note yellow">Phiếu tạm chờ đồng bộ. Hóa đơn được cấp sau khi máy chủ xác nhận giao dịch.</p>'}
+    ${order.body.offlineQuote?.shiftId ? `<p>Ca gốc <strong>${e(order.body.offlineQuote.shiftId)}</strong></p>` : ''}
+    ${order.result?.status === 'CONFLICT' ? `<p class="note yellow">Lý do cần đối chiếu · ${e(order.result.message)}</p>` : ''}
     ${table(['Sản phẩm', 'Số lượng', 'Đơn giá'], receipt.lines.map((line) => `<tr><td>${e(line.name)}</td>
       <td>${number(line.qty)} ${e(line.unitName || '')}</td><td>${money(line.unitPrice)}</td></tr>`))}
     <div class="between"><span>Tạm tính</span><strong>${money(receipt.subtotal)}</strong></div>
@@ -178,20 +182,46 @@ function offlinePosControls() {
     ${posIsOffline() || pending ? action('offline-orders', `Hàng chờ đồng bộ${pending ? ` (${pending})` : ''}`, 'clock', 'small') : ''}</div>`;
 }
 
-async function offlineOrdersModal() {
+async function offlineOrdersModal(expectedContext = null) {
   await loadOfflineOrders();
+  if (expectedContext && modalContext !== expectedContext) return;
   modalContext = { type: 'offline-orders' };
+  const firstPending = offlineOrders.find((row) => row.result?.status !== 'SYNCED');
   showModal('Hàng chờ POS offline', `<div class="modal-content stack" id="offline-order-list">
     ${table(['Phiếu tạm', 'Tổng thanh toán', 'Trạng thái'], offlineOrders.map((row) => `<tr>
       <td><button type="button" class="text-link" data-action="offline-receipt" data-id="${e(row.key)}">${e(row.body.offlineReceiptId)}</button></td>
       <td>${money(row.receipt.total)}</td><td>${row.result?.status === 'SYNCED'
         ? badge(`Đã đồng bộ · ${row.result.orderId}`, 'green') : row.result?.status === 'CONFLICT'
-          ? `<strong class="negative">Cần đối chiếu</strong><p>${e(row.result.message)}</p>` : badge('Chờ đồng bộ', 'yellow')}</td></tr>`))}
+          ? `<strong class="negative">Cần đối chiếu</strong><p>${e(row.result.message)}</p>
+            ${row === firstPending && row.result.code === 'OFFLINE_SHIFT_CONFLICT' && !posIsOffline()
+              ? `<button type="button" class="btn small" data-action="offline-reconcile" data-id="${e(row.key)}">Quản lý đối chiếu</button>` : ''}`
+          : badge('Chờ đồng bộ', 'yellow')}</td></tr>`))}
   </div><div class="modal-footer">${action('offline-sync', 'Đồng bộ ngay', 'refresh', 'primary')}${action('close-modal', 'Đóng')}</div>`, true);
 }
 
-function syncOfflineOrders() {
-  if (offlineSyncPromise) return offlineSyncPromise;
+function offlineReconcileModal(key) {
+  const row = offlineOrders.find((item) => item.result?.status !== 'SYNCED');
+  if (row?.key !== key || row.result?.code !== 'OFFLINE_SHIFT_CONFLICT' || posIsOffline()) return;
+  modalContext = { type: 'offline-reconcile', key };
+  showModal('Đối chiếu phiếu thu tiền mặt', `<form id="offline-reconcile-form">
+    <div class="modal-content stack">
+      <p>${e(row.body.offlineReceiptId)} · Ca gốc ${e(row.body.offlineQuote.shiftId)}</p>
+      <p>Tổng thanh toán <strong>${money(row.receipt.total)}</strong> · Tiền mặt <strong>${money(
+        row.body.payments ? row.body.payments.find((leg) => leg.method === 'CASH')?.amount : row.receipt.total,
+      )}</strong></p>
+      <p class="note">Tiền mặt sẽ được ghi bổ sung vào ca gốc. Số liệu đã chốt ca giữ nguyên.</p>
+      ${field('Lý do đối chiếu', 'reason', '', 'text', 'required minlength="3" maxlength="300"')}
+      ${supervisorFields()}
+      ${formError()}
+    </div>
+    <div class="modal-footer">${action('offline-orders', 'Quay lại')}<button type="submit" class="btn primary">Xác nhận đối chiếu</button></div>
+  </form>`);
+}
+
+function syncOfflineOrders(reconciliation = null) {
+  if (offlineSyncPromise) {
+    return reconciliation ? offlineSyncPromise.catch(() => {}).then(() => syncOfflineOrders(reconciliation)) : offlineSyncPromise;
+  }
   if (!offlinePosStore || !store.hasPermission('POS_SELL') || !activeBranchContext || !posSessionIdentity()) return Promise.resolve();
   const userId = store.user.id;
   const scope = activeBranchContext;
@@ -202,6 +232,17 @@ function syncOfflineOrders() {
     posConnectionLost = false;
     await loadOfflineOrders();
     if (store.user?.id !== userId || activeBranchContext !== scope) return;
+    if (reconciliation) {
+      const row = offlineOrders.find((item) => item.key === reconciliation.key);
+      if (row?.result?.status === 'SYNCED') return { synced: 0 };
+      if (!row || row !== offlineOrders.find((item) => item.result?.status !== 'SYNCED') || row.result?.code !== 'OFFLINE_SHIFT_CONFLICT') {
+        throw new Error('Hàng chờ đã thay đổi. Vui lòng mở lại phiếu cần đối chiếu.');
+      }
+      const body = { ...row.body, offlineSoldAt: row.body.offlineSoldAt ?? row.createdAt };
+      const { item } = await api.reconcileOfflineCheckout(body, reconciliation.approval, row.key, scope);
+      await offlinePosStore.saveResult({ key: row.key, status: 'SYNCED', orderId: item.id, updatedAt: new Date().toISOString() });
+      return { synced: 1 };
+    }
     const result = await RetailOfflinePos.replayOrders(offlineOrders, async (row) => {
       if (store.user?.id !== userId || activeBranchContext !== scope) throw Object.assign(new Error('Phiên POS đã thay đổi.'), { status: 401 });
       const body = { ...row.body, offlineSoldAt: row.body.offlineSoldAt ?? row.createdAt };
@@ -215,7 +256,7 @@ function syncOfflineOrders() {
     }
     await loadOfflineOrders();
     if (result.synced || resumed) await loadPosData(true);
-    if (modalContext?.type === 'offline-orders') await offlineOrdersModal();
+    if (modalContext?.type === 'offline-orders') await offlineOrdersModal(modalContext);
     return result;
   }
   offlineSyncPromise = run().finally(() => { offlineSyncPromise = null; });

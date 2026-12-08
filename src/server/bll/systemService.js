@@ -57,6 +57,7 @@ const BACKUP_TABLES = [
   { key: 'supplierReturnItems', table: 'supplier_return_items', orderBy: 'id' },
   { key: 'orders', table: 'orders', orderBy: 'created_at DESC' },
   { key: 'orderPayments', table: 'order_payments', orderBy: 'id' },
+  { key: 'shiftOfflineAdjustments', table: 'shift_offline_adjustments', orderBy: 'order_id' },
   { key: 'orderItems', table: 'order_items', orderBy: 'id' },
   { key: 'orderItemBatches', table: 'order_item_batches', orderBy: 'id' },
   { key: 'voucherRedemptions', table: 'voucher_redemptions', orderBy: 'id' },

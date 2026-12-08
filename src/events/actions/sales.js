@@ -184,6 +184,10 @@ function handleSalesAction(a) {
       }).catch((err) => notify(err.message, true));
       break;
 
+    case 'offline-reconcile':
+      offlineReconcileModal(a.id);
+      break;
+
     case 'offline-receipt': {
       const receipt = offlineOrders.find((row) => row.key === a.id);
       if (receipt) showOfflineReceipt(receipt);
