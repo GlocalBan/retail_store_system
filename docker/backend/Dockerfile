@@ -24,6 +24,7 @@ FROM runtime AS backend
 
 ENV PORT=3000 DB_PATH=/app/data/retailflow.db RETAILFLOW_API_ONLY=1
 COPY --chown=node:node server.js ./
+COPY --chown=node:node scripts/bootstrap-admin.cjs ./scripts/
 COPY --chown=node:node src/server/ ./src/server/
 COPY --chown=node:node src/domain/ ./src/domain/
 # The catalog API checks which product images exist before returning or accepting their paths.

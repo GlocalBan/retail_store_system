@@ -51,6 +51,21 @@ flowchart LR
 
 `frontend` và `backend` dùng bridge `retailflow-web`. `backend` và `db` dùng bridge nội bộ `retailflow-net`. Compose ghép tên project vào tên volume thực tế.
 
+#### Tạo quản trị viên production
+
+Backend production khởi động với lược đồ và cấu hình hệ thống. Trên DB mới, tài khoản đăng nhập đầu tiên do người vận hành cấp qua CLI. Ví dụ PowerShell sau đọc mật khẩu có che ký tự và truyền trực tiếp qua stdin của container.
+
+```powershell
+& {
+  $OutputEncoding = [Text.UTF8Encoding]::new($false)
+  $bootstrapCredential = [pscredential]::new('bootstrap', (Read-Host 'Mật khẩu quản trị mới' -AsSecureString))
+  $bootstrapCredential.GetNetworkCredential().Password |
+    docker compose exec -T backend node scripts/bootstrap-admin.cjs --db /app/data/retailflow.db --username owner_admin --display-name 'Quản trị hệ thống'
+}
+```
+
+Nếu đã đổi `DB_FILENAME`, dùng tên file tương ứng với `DB_PATH` của backend. Khi chạy ngoài Docker, đặt `NODE_ENV=production` và cấp cùng khóa JWT của môi trường, rồi chạy CLI với đường dẫn SQLite đã xác nhận. Mật khẩu dài 12–100 ký tự và khác mật khẩu mẫu hoặc tên đăng nhập. Lệnh báo bỏ qua khi DB đã có quản trị viên hoạt động. Việc kiểm kê hoặc khóa tài khoản mẫu từ dữ liệu lịch sử cần được chủ môi trường duyệt.
+
 #### Log, khởi động lại và phục hồi
 
 ```powershell
@@ -84,25 +99,35 @@ docker compose up -d --wait
 
 ### Demo cổng nhà cung cấp với profile B2B
 
-Giữ khóa JWT đã chuẩn bị ở bước trên. Ví dụ PowerShell bật thêm Gateway ở cổng host **4174** và giữ ERP tại **8080**.
+Giữ khóa JWT đã chuẩn bị ở bước trên. Ví dụ PowerShell dùng project riêng `retailflow-demo` và seed tài khoản mẫu qua override chỉ dành cho backend của project này. ERP dùng cổng host **18080** và Gateway dùng **14174**.
 
 ```powershell
 $env:B2B_PARTNER_ID = 'SUPPLIER-GATEWAY'
 $env:B2B_WEBHOOK_SECRET = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
 $env:B2B_GATEWAY_URL = 'http://supplier-gateway:4174'
 $env:SUPPLIER_OPERATOR_PASSWORD = node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('hex'))"
-docker compose --profile b2b config --quiet
-docker compose --profile b2b up -d --build --wait
-Invoke-RestMethod http://localhost:8080/api/health
-Invoke-RestMethod http://localhost:4174/api/health
+$env:FRONTEND_PORT = '18080'
+$env:SUPPLIER_HOST_PORT = '14174'
+$demoOverride = (New-TemporaryFile).FullName
+@'
+services:
+  backend:
+    environment:
+      NODE_ENV: test
+'@ | Set-Content -LiteralPath $demoOverride -Encoding ascii
+$demoCompose = @('-f', 'docker-compose.yml', '-f', $demoOverride, '-p', 'retailflow-demo', '--profile', 'b2b')
+docker compose @demoCompose config --quiet
+docker compose @demoCompose up -d --build --wait
+Invoke-RestMethod http://localhost:18080/api/health
+Invoke-RestMethod http://localhost:14174/api/health
 ```
 
-1. Mở ERP tại [localhost:8080](http://localhost:8080). Trên DB mới, đăng nhập quản lý mẫu `quanly`. Mở **Nhà cung cấp → Kết nối B2B** cho `NCC003`, nhập mã `SUPPLIER-GATEWAY` và URL `http://supplier-gateway:4174`. Mã phải khớp `B2B_PARTNER_ID` nếu đã đổi biến này.
-2. Lập PO cho `NCC003` và gửi. Mở [cổng nhà cung cấp](http://127.0.0.1:4174) ở tab khác, đăng nhập bằng mật khẩu vận hành đã tạo. Chọn PO đúng chi nhánh, xác nhận hoặc đề xuất lại. Sau khi ERP thống nhất, lập ASN theo lô và nộp hóa đơn. Nút **Làm mới PO** cập nhật trạng thái.
+1. Mở ERP tại [localhost:18080](http://localhost:18080). Trên DB demo mới, đăng nhập quản lý mẫu `quanly`. Mở **Nhà cung cấp → Kết nối B2B** cho `NCC003`, nhập mã `SUPPLIER-GATEWAY` và URL `http://supplier-gateway:4174`. Mã phải khớp `B2B_PARTNER_ID` nếu đã đổi biến này.
+2. Lập PO cho `NCC003` và gửi. Mở [cổng nhà cung cấp](http://127.0.0.1:14174) ở tab khác, đăng nhập bằng mật khẩu vận hành đã tạo. Chọn PO đúng chi nhánh, xác nhận hoặc đề xuất lại. Sau khi ERP thống nhất, lập ASN theo lô và nộp hóa đơn. Nút **Làm mới PO** cập nhật trạng thái.
 3. Trên ERP, mở PO và lập GRN từ ASN. Nhập số lượng nhận, số lượng từ chối và lý do. Nếu lô còn hạn nhưng dưới ngưỡng đã cấu hình, ghi lý do ngoại lệ để quản lý độc lập kiểm tra trước khi duyệt. Xem kết quả đối chiếu ở PO và công nợ. Cổng nhà cung cấp dùng mục debit note trên PO để gửi credit hoặc phản hồi tranh chấp.
 4. Mở **Nhập hàng → Theo dõi đồng bộ B2B** để xem lần gửi, mã liên kết và trạng thái. Khi đối tác đã sẵn sàng trở lại, quản lý có thể gửi lại một mục đã hết lượt tự thử ngay trong màn hình này.
 
-`docker compose --profile b2b logs -f backend supplier-gateway` theo dõi hai bên. Dùng `docker compose --profile b2b down` để dừng cả profile và giữ dữ liệu. [Luồng và API B2B](docs/api.md) · [Kiến trúc triển khai](docs/architecture.md)
+`docker compose @demoCompose logs -f backend supplier-gateway` theo dõi hai bên. Dùng `docker compose @demoCompose down` để dừng project demo và giữ volume riêng của nó. [Luồng và API B2B](docs/api.md) · [Kiến trúc triển khai](docs/architecture.md)
 
 ### Cấu hình môi trường
 
@@ -110,7 +135,7 @@ Invoke-RestMethod http://localhost:4174/api/health
 | --- | --- |
 | `PORT`, `HOST` | Máy chủ mặc định lắng nghe tại `0.0.0.0:3000`. Đặt `HOST=127.0.0.1` khi muốn chạy Node chỉ trên máy cục bộ. |
 | `DB_PATH`, `DB_FILENAME` | Node ngoài Docker mặc định dùng `data/retailflow.db`. Compose đặt `DB_PATH=/app/data/<DB_FILENAME>` và dùng cùng tên cho container `db`. |
-| `NODE_ENV`, `JWT_SECRET` | Image đặt `NODE_ENV=production`. Ở chế độ này, máy chủ từ chối khởi động nếu khóa JWT thiếu hoặc ngắn hơn 32 ký tự. |
+| `NODE_ENV`, `JWT_SECRET` | Image đặt `NODE_ENV=production`. Ở chế độ này, khóa JWT phải dài ít nhất 32 ký tự sau trim. Startup từ chối khóa thiếu, placeholder và chuỗi lặp đơn giản. |
 | `JWT_EXPIRES_SECONDS` | Thời hạn JWT mặc định `28800` giây, tương đương 8 giờ. |
 | `TRUST_PROXY` | Mặc định tắt. Chỉ bật khi reverse proxy đáng tin cậy kiểm soát `X-Forwarded-For` và chặn truy cập trực tiếp từ máy khách tới máy chủ ứng dụng. |
 | `TZ`, `BACKUP_INTERVAL_SECONDS`, `BACKUP_RETENTION_DAYS` | Múi giờ mặc định `Asia/Ho_Chi_Minh`. Snapshot mỗi 3.600 giây, giữ tối thiểu 7 ngày. Interval `0` tắt lịch tự động và vẫn cho phép sao lưu thủ công. |
@@ -119,11 +144,11 @@ Invoke-RestMethod http://localhost:4174/api/health
 | `SUPPLIER_OPERATOR_PASSWORD` | Mật khẩu phiên vận hành của Gateway, tối thiểu 16 byte. Dùng giá trị riêng có độ ngẫu nhiên cao. |
 | `FRONTEND_PORT`, `BACKEND_PORT`, `SUPPLIER_HOST_PORT` | Host frontend mặc định `8080`, Gateway `4174` khi bật profile. `BACKEND_PORT` dành cho override debug cục bộ. API trong container luôn ở `3000`. |
 
-Tham khảo [.env.example](.env.example). Nếu lưu cấu hình trong `.env`, có thể nạp bằng `node --env-file=.env server.js`. Cơ sở dữ liệu mới tự tạo lược đồ và dữ liệu mẫu. Với triển khai thực tế, dùng khóa riêng của môi trường, thay mật khẩu mặc định, khóa tài khoản demo không cần thiết và phục vụ qua HTTPS.
+Tham khảo [.env.example](.env.example). Nếu lưu cấu hình trong `.env`, có thể nạp bằng `node --env-file=.env server.js`. Dev/test tự tạo tài khoản mẫu trên cơ sở dữ liệu demo. Production dùng khóa riêng của môi trường và [quy trình tạo quản trị viên](#tạo-quản-trị-viên-production).
 
 ## Vai trò và kịch bản demo
 
-Các tài khoản bên dưới dùng mật khẩu `123456` trên cơ sở dữ liệu mẫu mới khởi tạo.
+Các tài khoản bên dưới dùng mật khẩu `123456` trên cơ sở dữ liệu mẫu mới khởi tạo ở dev/test.
 
 | Tài khoản | Vai trò | Thao tác chính |
 | --- | --- | --- |
@@ -229,10 +254,12 @@ npm audit --audit-level=high
 ```
 
 - `npm run lint` kiểm tra cú pháp JavaScript. `npm run build` gọi cùng bộ kiểm tra cú pháp.
-- `npm test` có 189 ca, gồm 186 ca baseline và 3 ca B2B. Ca B2B bao phủ chống gửi trùng, ngắt kết nối, QC và công nợ theo chi nhánh, backup/restore và HTTP hai chiều với hai SQLite riêng.
+- Baseline Wave 1 đạt 208/208 qua `npm test`, gồm 202 ca đã xác minh và 6 ca bootstrap, JWT và workflow đồng bộ. `npm run test:wave1` chạy riêng 6 ca này.
 - `npm run test:browser` cần Chrome, Chromium hoặc Edge có sẵn. Có thể chỉ đường dẫn trình duyệt bằng `CHROME_PATH`, `CHROMIUM_PATH` hoặc `EDGE_PATH`. E2E dùng cơ sở dữ liệu thử tạm và ghi ảnh vào `preview/`.
 - `node scripts/verify-3tier-compose.cjs --browser` kiểm tra stack thật trên cổng host `8080`, gồm Nginx, SQLite, backup/restore và restart. `RETAILFLOW_VERIFY_PORT` đổi cổng thử. `node scripts/verify-b2b-compose.cjs` kiểm tra profile B2B, tình huống Gateway gián đoạn và image CD độc lập trên cổng nội bộ `3000`. Hai script dùng project và volume thử riêng rồi tự dọn.
 - [CI](.github/workflows/ci.yml) chạy lint, test, audit, E2E trên Chrome headless và production smoke. [CD](.github/workflows/cd.yml) build, smoke-test và phát hành target `standalone` của [Dockerfile backend](docker/backend/Dockerfile) vào GHCR khi CI trên `main` thành công. Target này phục vụ cả giao diện lẫn API ở cổng `3000`. CD gọi webhook triển khai khi có cấu hình `DEPLOY_WEBHOOK_URL`.
+
+Workflow [đồng bộ repo nguồn](.github/workflows/sync.yml) nhận SHA đã duyệt và đưa thay đổi vào PR. Trước khi sử dụng, chủ repo cần bảo vệ `main`, yêu cầu review và CI, rồi xác nhận quyền tạo PR bằng Actions. Người có quyền ghi phê duyệt lượt chạy CI đang chờ trên PR do workflow tạo.
 
 ## Tài liệu tham chiếu
 

@@ -30,4 +30,6 @@
 
 ### Security
 
+- Production dùng CLI để cấp quản trị viên đầu tiên, bỏ seed tài khoản và giao dịch demo, đồng thời từ chối placeholder JWT và khóa lặp đơn giản.
+- Luồng đồng bộ nguồn yêu cầu SHA và mở PR từ nhánh đồng bộ riêng. Workflow dừng khi nhánh đích thiếu bảo vệ.
 - Added project-scoped Codex sandbox, approval and shell environment defaults for trusted workspaces. See the [runtime configuration](.codex/config.toml).

@@ -1,20 +1,82 @@
 name: Sync from cuahangbanle
 on:
   workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full commit SHA reviewed in GlocalBan/cuahangbanle
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: sync-cuahangbanle-main
+  cancel-in-progress: false
 
 jobs:
   sync:
+    if: github.repository == 'GlocalBan/retail_store_system' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
+      pull-requests: write
     steps:
+      - name: Validate source commit and target protection
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! "$SOURCE_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "source_sha must be a full 40-character commit SHA." >&2
+            exit 1
+          fi
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .protected)" != true ]]; then
+            echo "Protect main and require PR review and CI before syncing." >&2
+            exit 1
+          fi
       - uses: actions/checkout@v7
         with:
+          ref: refs/heads/main
           fetch-depth: 0
-      - name: Pull changes
+      - name: Propose the pinned source commit via pull request
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git config user.name "GlocalBan"
-          git config user.email "actions@github.com"
-          git fetch https://github.com/GlocalBan/cuahangbanle.git HEAD
-          git merge FETCH_HEAD --allow-unrelated-histories -X theirs
-          git push
+          source_sha="${SOURCE_SHA,,}"
+          sync_branch="sync/upstream-$source_sha"
+          existing_pr="$(gh pr list --base main --head "$sync_branch" --state open --json url --jq '.[0].url // empty')"
+          if [[ -n "$existing_pr" ]]; then
+            echo "An open PR already tracks this SHA: $existing_pr"
+            exit 0
+          fi
+
+          git fetch --no-tags https://github.com/GlocalBan/cuahangbanle.git "$source_sha"
+          if [[ "$(git rev-parse 'FETCH_HEAD^{commit}')" != "$source_sha" ]]; then
+            echo "The upstream result does not match the reviewed commit." >&2
+            exit 1
+          fi
+          if git merge-base --is-ancestor "$source_sha" HEAD; then
+            echo "The source commit is already part of main."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$sync_branch"
+          git merge --no-ff --no-edit --allow-unrelated-histories "$source_sha"
+
+          remote_ref="$(git ls-remote --heads origin "refs/heads/$sync_branch")"
+          if [[ -z "$remote_ref" ]]; then
+            git push origin "HEAD:refs/heads/$sync_branch"
+          else
+            git fetch --no-tags origin "refs/heads/$sync_branch"
+            if [[ "$(git show -s --format='%T %P' FETCH_HEAD)" != "$(git show -s --format='%T %P' HEAD)" ]]; then
+              echo "Existing sync branch differs from the reviewed merge. Owner review is required." >&2
+              exit 1
+            fi
+          fi
+          gh pr create --base main --head "$sync_branch" \
+            --title "Sync cuahangbanle at $source_sha" \
+            --body "Source: GlocalBan/cuahangbanle commit $source_sha. Confirm the reviewed diff and required CI checks before merging."

@@ -6,7 +6,8 @@ preview
 tests
 docs
 graphify-out
-scripts
+scripts/*
+!scripts/bootstrap-admin.cjs
 **/.env*
 **/.git
 **/data

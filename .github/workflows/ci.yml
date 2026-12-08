@@ -93,11 +93,12 @@ jobs:
 
       - name: Verify production boot and /api/health
         run: |
+          JWT_SECRET="$(node -p "require('node:crypto').randomBytes(32).toString('hex')")"
+          export JWT_SECRET
           NODE_ENV=production \
           PORT=3456 \
           HOST=127.0.0.1 \
           DB_PATH=/tmp/retailflow-ci-smoke.db \
-          JWT_SECRET=ci-smoke-test-secret-key-at-least-32-characters-long \
           node server.js &
           SERVER_PID=$!
           trap 'kill "$SERVER_PID" 2>/dev/null || true; rm -f /tmp/retailflow-ci-smoke.db*' EXIT

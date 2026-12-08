@@ -13,6 +13,8 @@ const project = 'retailflow-3tier-verify-' + randomBytes(5).toString('hex');
 const temp = mkdtempSync(join(realpathSync(tmpdir()), 'retailflow-3tier-'));
 const envFile = join(temp, 'isolated.env');
 writeFileSync(envFile, '# Use disposable local Compose configuration.\n');
+const fixtureCompose = join(temp, 'fixture.compose.yml');
+writeFileSync(fixtureCompose, 'services:\n  backend:\n    environment:\n      NODE_ENV: test\n');
 const port = process.env.RETAILFLOW_VERIFY_PORT || '8080';
 const url = 'http://127.0.0.1:' + port;
 const env = { ...process.env, COMPOSE_PROFILES: '', FRONTEND_PORT: port, DB_FILENAME: 'retailflow.db',
@@ -24,7 +26,8 @@ function docker(args, stream = false) {
 }
 
 function compose(args, stream = false) {
-  return docker(['compose', '--env-file', envFile, '-p', project, ...args], stream);
+  return docker(['compose', '-f', join(__dirname, '..', 'docker-compose.yml'), '-f', fixtureCompose,
+    '--env-file', envFile, '-p', project, ...args], stream);
 }
 
 function sqlite(file, query) {
@@ -66,6 +69,63 @@ function verifyBrowser() {
   console.log('PASS Chromium rendered the login form through Nginx');
 }
 
+async function verifyProxyControls() {
+  for (const path of ['/src/server', '/src/server/', '/data', '/data/', '/.env', '/.env.example']) {
+    const response = await probe(path, 404);
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    console.log('PASS proxy denies', path, response.status);
+  }
+  const redirect = await probe('/api', 308, { redirect: 'manual' });
+  assert.equal(new URL(redirect.headers.get('location'), url).pathname, '/api/');
+  assert.equal((await probe('/assets//images/products/milk_vinamilk.jpg', 200)).headers.get('content-type'), 'image/jpeg');
+  const origin = 'https://retailflow-test.invalid';
+  const health = await probe('/api/health', 200, { headers: { Origin: origin } });
+  assert.equal(health.headers.get('access-control-allow-origin'), null);
+  assert.equal(health.headers.get('access-control-allow-credentials'), null);
+  assert.match(health.headers.get('content-security-policy') || '', /object-src 'none'/);
+  assert.equal(health.headers.get('cache-control'), 'no-store');
+  const anon = await probe('/api/system/backup', 401);
+  assert.equal(anon.headers.get('x-content-type-options'), 'nosniff');
+  console.log('PASS proxy /api=308, repeated-slash public asset=200, cross-origin health=200 without CORS grant, anonymous backup=401');
+}
+
+function verifyRuntimeControls() {
+  const expectedNetworks = {
+    frontend: ['retailflow-web'],
+    backend: ['retailflow-net', 'retailflow-web'],
+    db: ['retailflow-net'],
+  };
+  for (const [service, networks] of Object.entries(expectedNetworks)) {
+    const container = compose(['ps', '-q', service]).trim();
+    const inspect = (field) => JSON.parse(docker(['inspect', '--format', '{{json .' + field + '}}', container]));
+    const { ReadonlyRootfs, Privileged, CapAdd, CapDrop, SecurityOpt } = inspect('HostConfig');
+    assert.equal(Privileged, false);
+    assert.ok(SecurityOpt.includes('no-new-privileges:true'));
+    assert.equal(ReadonlyRootfs, service !== 'frontend');
+    assert.equal(CapAdd?.length ?? 0, 0);
+    assert.deepEqual(Object.keys(inspect('NetworkSettings.Networks')).sort(), networks.map((name) => project + '_' + name));
+    const published = Object.values(inspect('NetworkSettings.Ports') ?? {}).flat().filter(Boolean);
+    assert.deepEqual(published, service === 'frontend' ? [{ HostIp: '127.0.0.1', HostPort: port }] : []);
+    const processes = docker(['top', container, '-eo', 'pid,uid,args']);
+    if (service === 'backend') assert.match(processes, /\b1000\s+node server\.js/);
+    if (service === 'db') assert.match(processes, /\b1000\s+.*retailflow-db/);
+    if (service === 'frontend') assert.match(processes, /\b\d+\s+nginx: worker process/);
+    console.log(`PASS ${service} healthy, no-new-privileges, readOnly=${ReadonlyRootfs}, capDrop=${CapDrop?.join(',') || 'Docker defaults'}`);
+    console.log(processes.trim());
+
+    const image = inspect('Image');
+    const bakedEnv = JSON.parse(docker(['image', 'inspect', '--format', '{{json .Config.Env}}', image]));
+    assert.ok(!(bakedEnv ?? []).some((value) => /^(JWT_SECRET|SUPPLIER_OPERATOR_PASSWORD|B2B_WEBHOOK_SECRET)=.+/.test(value)));
+    const privateFiles = docker(['run', '--rm', '--network', 'none', '--read-only', '--user', '0', '--entrypoint', 'sh', image, '-ec',
+      "find / -xdev -type f \\( -name '.env*' -o -name '*.sqlite*' -o -name '*.db' -o -name '*.db-wal' -o -name '*.db-shm' \\) -print"])
+      .trim();
+    assert.equal(privateFiles, '', `${service} base filesystem must exclude environment and database files`);
+    console.log('PASS', service, 'image filesystem and configured credential variables contain no local env or DB files or baked secrets');
+  }
+  assert.equal(docker(['network', 'inspect', '--format', '{{.Internal}}', project + '_retailflow-net']).trim(), 'true');
+  console.log('PASS network membership, loopback-only published frontend, and internal SQLite network');
+}
+
 async function main() {
   let started = false;
   try {
@@ -97,6 +157,10 @@ async function main() {
     console.log('PASS / and /api/health returned 200, sensitive paths returned 404, assets and service worker are available');
     console.log('PASS backend is API-only and non-root:', backendUser);
     if (process.argv.includes('--browser')) verifyBrowser();
+    if (process.argv.includes('--security')) {
+      await verifyProxyControls();
+      verifyRuntimeControls();
+    }
 
     const erp = client(url);
     const [admin, manager, cashier] = await Promise.all(['admin', 'quanly', 'thungan'].map((name) => erpLogin(erp, name)));

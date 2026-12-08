@@ -89,11 +89,13 @@ jobs:
 
       - name: Smoke test Docker container healthcheck
         run: |
+          JWT_SECRET="$(openssl rand -hex 32)"
+          export JWT_SECRET
           trap 'docker rm -f retailflow-smoke >/dev/null 2>&1 || true' EXIT
           docker run -d \
             --name retailflow-smoke \
             -p 127.0.0.1:3457:3000 \
-            -e JWT_SECRET=cd-smoke-test-secret-key-at-least-32-characters-long \
+            -e JWT_SECRET \
             retailflow:smoke
           for i in $(seq 1 30); do
             if RESP=$(curl -fsS http://127.0.0.1:3457/api/health 2>/dev/null); then

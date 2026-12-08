@@ -13,6 +13,8 @@ const project = 'retailflow-b2b-verify-' + id;
 const temporary = mkdtempSync(join(tmpdir(), 'retailflow-b2b-compose-'));
 const envFile = join(temporary, 'isolated.env');
 writeFileSync(envFile, '# Isolate the probe from developer Compose configuration.\n');
+const fixtureCompose = join(temporary, 'fixture.compose.yml');
+writeFileSync(fixtureCompose, 'services:\n  backend:\n    environment:\n      NODE_ENV: test\n');
 const erpHostPort = process.env.B2B_VERIFY_ERP_PORT || '4173';
 const supplierHostPort = process.env.B2B_VERIFY_SUPPLIER_PORT || '4174';
 const password = randomBytes(24).toString('hex');
@@ -29,7 +31,8 @@ function docker(args, stream = false) {
 }
 
 function compose(args, stream = false) {
-  return docker(['compose', '--env-file', envFile, '-p', project, '--profile', 'b2b', ...args], stream);
+  return docker(['compose', '-f', join(__dirname, '..', 'docker-compose.yml'), '-f', fixtureCompose,
+    '--env-file', envFile, '-p', project, '--profile', 'b2b', ...args], stream);
 }
 
 async function health(url) {
@@ -124,6 +127,7 @@ async function main() {
       console.log('PASS compose down removed the disposable probe containers and volumes');
     }
     unlinkSync(envFile);
+    unlinkSync(fixtureCompose);
     rmdirSync(temporary);
   }
 }

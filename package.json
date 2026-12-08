@@ -11,7 +11,7 @@
     "dev": "node server.js",
     "lint": "node scripts/check-syntax.js",
     "build": "node scripts/check-syntax.js",
-    "test": "node --test tests/store.test.js tests/m1-rbac-api.test.js tests/m2-catalog-api.test.js tests/m3-warehouse-api.test.js tests/m4-sales-api.test.js tests/m5-reports-rbac.test.js tests/phase2-retail-ops.test.js tests/rf-fix-01-p0.test.js tests/rf-fix-02-p1.test.js tests/rf-fix-03-p2p3.test.js tests/nfr05-production-ready.test.js tests/security-hardening-regression.test.js tests/loyalty-and-admin-rbac.test.js tests/audit-f01-f14-regression.test.js tests/barcode-scanner.test.js tests/stage-b-retail-ops.test.js tests/stage-c-multistore-offline.test.js tests/b2b-core.test.js tests/b2b-dual-service.test.js",
+    "test": "node --test tests/store.test.js tests/m1-rbac-api.test.js tests/m2-catalog-api.test.js tests/m3-warehouse-api.test.js tests/m4-sales-api.test.js tests/m5-reports-rbac.test.js tests/phase2-retail-ops.test.js tests/rf-fix-01-p0.test.js tests/rf-fix-02-p1.test.js tests/rf-fix-03-p2p3.test.js tests/nfr05-production-ready.test.js tests/security-hardening-regression.test.js tests/loyalty-and-admin-rbac.test.js tests/audit-f01-f14-regression.test.js tests/barcode-scanner.test.js tests/stage-b-retail-ops.test.js tests/stage-c-multistore-offline.test.js tests/b2b-core.test.js tests/b2b-dual-service.test.js tests/step2-retail-invariants.test.js tests/step3-web-storage-controls.test.js tests/wave1-security-blockers.test.js",
     "test:store": "node --test tests/store.test.js",
     "test:m1": "node --test tests/m1-rbac-api.test.js",
     "test:m2": "node --test tests/m2-catalog-api.test.js",
@@ -25,10 +25,14 @@
     "test:prod": "node --test tests/nfr05-production-ready.test.js",
     "test:audit": "node --test tests/audit-f01-f14-regression.test.js",
     "test:scanner": "node --test tests/barcode-scanner.test.js",
+    "test:step2": "node --test tests/step2-retail-invariants.test.js",
+    "test:step3": "node --test tests/step3-web-storage-controls.test.js",
+    "test:wave1": "node --test tests/wave1-security-blockers.test.js",
     "test:browser": "node tests/browser.cjs"
   },
   "devDependencies": {
-    "prettier": "^3.10.2"
+    "prettier": "^3.10.2",
+    "yaml": "2.9.1"
   },
   "dependencies": {
     "@fontsource/be-vietnam-pro": "^5.3.0",
