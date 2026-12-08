@@ -2,6 +2,7 @@
 const { backfillOrderPayments, backfillProductTaxRates, backfillProductUnits, normalizeBranchCatalog, withTransaction } = require('../dal/database.js');
 const { BRANCH_TABLES, REGISTER_TABLES, withBranchScope } = require('../dal/branchScope.js');
 const { withBulkRestore, tableColumns: getTableColumns } = require('../dal/dbAdapter.js');
+const { B2B_BACKUP_TABLES, hasInvalidB2bOwnership } = require('../b2b/erpSchema.js');
 const { NghiepVuException, NotFoundException, assertRule } = require('./errors.js');
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -55,6 +56,7 @@ const BACKUP_TABLES = [
   { key: 'supplierPayments', table: 'supplier_payments', orderBy: 'id' },
   { key: 'supplierReturns', table: 'supplier_returns', orderBy: 'id' },
   { key: 'supplierReturnItems', table: 'supplier_return_items', orderBy: 'id' },
+  ...B2B_BACKUP_TABLES,
   { key: 'orders', table: 'orders', orderBy: 'created_at DESC' },
   { key: 'orderPayments', table: 'order_payments', orderBy: 'id' },
   { key: 'shiftOfflineAdjustments', table: 'shift_offline_adjustments', orderBy: 'order_id' },
@@ -508,6 +510,7 @@ class SystemService {
         }
 
         // Verify financial & stock invariants before committing (prevent tampered backups)
+        assertRule(!hasInvalidB2bOwnership(this.db), 'Chi nhánh hoặc đối tác của chứng từ B2B không khớp.', 400, 'INVALID_BACKUP_INVARIANT');
         for (const table of [...BRANCH_TABLES, 'users']) {
           const invalidBranch = this.db.prepare(`SELECT 1 FROM ${table} record LEFT JOIN branches branch
             ON branch.id = record.branch_id WHERE branch.id IS NULL LIMIT 1`).get();

@@ -9,6 +9,15 @@ graphify-out
 scripts
 .env
 .env.*
+**/.env*
+**/data
+**/*.sqlite*
+**/*.db
+**/*.db-wal
+**/*.db-shm
+**/node_modules
+**/preview
+**/test-results
 *.log
 RetailFlow-backup-*.json
 bun.lock

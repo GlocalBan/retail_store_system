@@ -583,6 +583,10 @@ const api = {
     apiRequest('GET', `/api/supplier-portal/purchases/${encodeURIComponent(id)}`),
 
   listGrns: (params = {}) => apiRequest('GET', `/api/grns${buildQuery(params)}`),
+  listB2bOutbox: () => apiRequest('GET', '/api/b2b/outbox'),
+  getSupplierB2bTerms: (id) => apiRequest('GET', `/api/b2b/suppliers/${encodeURIComponent(id)}/terms`),
+  updateSupplierB2bTerms: (id, data) => apiRequest('PUT', `/api/b2b/suppliers/${encodeURIComponent(id)}/terms`, data),
+  replayB2bEvent: (id) => apiRequest('POST', `/api/b2b/outbox/${encodeURIComponent(id)}/replay`, {}),
   getGrn: (id) => apiRequest('GET', `/api/grns/${encodeURIComponent(id)}`),
   createGrn: (data) => apiRequest('POST', '/api/grns', data),
   confirmGrn: (id, idempotencyKey = genIdempotencyKey('grn')) =>

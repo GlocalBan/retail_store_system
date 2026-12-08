@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cổng nhà cung cấp RetailFlow</title>
+  <link rel="stylesheet" href="/portal.css">
+  <script src="/portal.js" defer></script>
+</head>
+<body>
+  <header><h1>Cổng nhà cung cấp</h1><button id="logout" type="button" hidden>Đăng xuất</button></header>
+  <main>
+    <p id="feedback" role="status" aria-live="polite"></p>
+    <form id="login">
+      <h2>Đăng nhập đối tác</h2>
+      <label>Mật khẩu vận hành<input type="password" name="password" required autocomplete="current-password"></label>
+      <button type="submit">Đăng nhập</button>
+    </form>
+    <div id="workspace" hidden>
+      <nav><button id="orders" type="button">Đơn đặt hàng</button><button id="outbox" type="button">Theo dõi đồng bộ</button></nav>
+      <section id="view" aria-label="Nội dung cổng nhà cung cấp"></section>
+    </div>
+  </main>
+</body>
+</html>

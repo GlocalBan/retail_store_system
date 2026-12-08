@@ -1,6 +1,9 @@
 'use strict';
 const { createRepositories } = require('../dal/repositories.js');
-const { branchDatabase, withBranchScope } = require('../dal/branchScope.js');
+const { branchDatabase, currentBranch, withBranchScope } = require('../dal/branchScope.js');
+const { ErpB2bService } = require('../b2b/erp.js');
+const { WEBHOOK_PATH } = require('../b2b/protocol.js');
+const { readinessProbe } = require('../b2b/runtime.js');
 const { BranchService } = require('../bll/branchService.js');
 const { StockTransferService } = require('../bll/stockTransferService.js');
 const { AuthService } = require('../bll/authService.js');
@@ -34,7 +37,13 @@ function createApiRouter(storage, options = {}) {
   const staffService = new StaffService(db, repos);
   const systemService = new SystemService(db, repos);
   const catalogService = new CatalogService(db, repos);
-  const warehouseService = new WarehouseService(db, repos);
+  const b2b = new ErpB2bService(storage, repos, options.b2b ?? {
+    partnerId: process.env.B2B_PARTNER_ID, secret: process.env.B2B_WEBHOOK_SECRET, url: process.env.B2B_GATEWAY_URL,
+    intervalMs: process.env.B2B_POLL_MS, retryMs: process.env.B2B_RETRY_MS,
+  }, options.b2bRuntime);
+  const warehouseService = new WarehouseService(db, repos, b2b);
+  b2b.warehouse = warehouseService;
+  const isReady = readinessProbe(storage, b2b.transport);
   const salesService = new SalesService(db, repos, systemService);
   const reportService = new ReportService(db, repos, systemService);
   const { authenticate, authorize } = createAuthGuards(repos);
@@ -45,9 +54,37 @@ function createApiRouter(storage, options = {}) {
     const method = req.method.toUpperCase();
 
     try {
+      if (pathname === WEBHOOK_PATH && method === 'POST') {
+        return sendJson(res, 200, await b2b.transport.receive(req));
+      }
+
+      if (pathname === '/api/b2b/outbox' && method === 'GET') {
+        authorize(req, 'PURCHASE_CREATE');
+        return sendJson(res, 200, { items: b2b.transport.list(currentBranch()) });
+      }
+
+      const replayMatch = /^\/api\/b2b\/outbox\/([^/]+)\/replay$/.exec(pathname);
+      if (replayMatch && method === 'POST') {
+        const auth = authorize(req, 'PURCHASE_APPROVE');
+        b2b.transport.replay(replayMatch[1], currentBranch());
+        repos.auditLogs.append({ actor: auth.user, action: 'B2B_OUTBOX_REPLAY', entityType: 'B2bEvent', entityId: replayMatch[1] });
+        return sendJson(res, 200, { ok: true });
+      }
+
+      const supplierTermsMatch = /^\/api\/b2b\/suppliers\/([^/]+)\/terms$/.exec(pathname);
+      if (supplierTermsMatch && method === 'GET') {
+        authorize(req, 'SUPPLIER_MANAGE');
+        return sendJson(res, 200, { item: b2b.supplierSettings(supplierTermsMatch[1]) });
+      }
+      if (supplierTermsMatch && method === 'PUT') {
+        const auth = authorize(req, 'SUPPLIER_MANAGE');
+        return sendJson(res, 200, { item: b2b.configureSupplier(auth.user, supplierTermsMatch[1], await readJsonBody(req)) });
+      }
+
       // Public health endpoint
       if (method === 'GET' && pathname === '/api/health') {
-        return sendJson(res, 200, { status: 'ok', service: 'RetailFlow', layer: '3-tier-ood' });
+        const healthy = isReady();
+        return sendJson(res, healthy ? 200 : 503, { status: healthy ? 'ok' : 'unavailable', service: 'RetailFlow', layer: '3-tier-ood' });
       }
 
       // Public store branding info for login screen (non-sensitive subset)
@@ -1466,9 +1503,9 @@ function createApiRouter(storage, options = {}) {
     }
   }
 
-  return async function handleApiRequest(req, res, urlObj) {
+  async function handleApiRequest(req, res, urlObj) {
     try {
-      if (!req.headers.authorization || ['/api/auth/login', '/api/health', '/api/store-config'].includes(urlObj.pathname)) {
+      if (!req.headers.authorization || ['/api/auth/login', '/api/health', '/api/store-config', WEBHOOK_PATH].includes(urlObj.pathname)) {
         return await dispatch(req, res, urlObj, null);
       }
       const auth = authenticate(req, { allowMustChangePassword: true });
@@ -1477,7 +1514,9 @@ function createApiRouter(storage, options = {}) {
     } catch (error) {
       return sendError(res, error);
     }
-  };
+  }
+  handleApiRequest.b2bTransport = b2b.transport;
+  return handleApiRequest;
 }
 
 module.exports = { createApiRouter };

@@ -48,6 +48,7 @@ function purchasesView() {
             <h2>Đơn đặt hàng (PO) &amp; Quy trình thương lượng 2 chiều</h2>
             <p class="sub">Luồng chuẩn: <code>Nháp → Gửi NCC → NCC phản hồi / Thương lượng → Đã thống nhất → Nhận hàng nhiều đợt (GRN) → Đã nhập đủ</code> (hoặc duyệt trực tiếp từ Nháp).</p>
           </div>
+          ${action('b2b-outbox', 'Theo dõi đồng bộ B2B', 'refresh', 'small')}
         </div>
         <div class="table-tools wrap">
           ${filterInput('purchases', 'Tìm mã phiếu, nhà cung cấp, người lập, ghi chú…')}
@@ -181,11 +182,12 @@ function purchasesView() {
                   <td class="money positive">${money(ap.paidAmount)}</td>
                   <td class="money ${ap.balanceAmount > 0 ? 'negative' : ''}"><strong>${money(ap.balanceAmount)}</strong></td>
                   <td>${dateOnly(ap.dueDate)}${ap.isOverdue ? '<div class="sub"><span class="badge red">Quá hạn</span></div>' : ''}</td>
-                  <td>${status(ap.status)}</td>
+                  <td>${status(ap.status)}${ap.matchStatus ? `<div>${b2bStatus(ap.matchStatus)}</div>` : ''}</td>
                   <td>
                     ${
                       ap.balanceAmount > 0
-                        ? action('payable-pay', 'Ghi nhận chi', 'cash', 'xs primary', `data-id="${e(ap.id)}"`)
+                        ? (ap.matchStatus && ap.matchStatus !== 'MATCHED' ? b2bStatus(ap.matchStatus) :
+                          action('payable-pay', 'Ghi nhận chi', 'cash', 'xs primary', `data-id="${e(ap.id)}"`))
                         : '<span class="sub">Đã tất toán</span>'
                     }
                   </td>
@@ -400,6 +402,7 @@ async function createGrnModal(prefillPurchaseId = '') {
   const targetPoId = (prefillPurchaseId && eligiblePos.some((p) => p.id === prefillPurchaseId) && prefillPurchaseId) || eligiblePos[0].id;
   const detailRes = await api.getPurchase(targetPoId);
   const po = detailRes.item;
+  if (po.b2b?.revision) return b2bGrnModal(po, eligiblePos);
   const defaultExp = addVnDaysYmd(180);
   modalContext = { type: 'grn-create', purchaseId: po.id };
 
@@ -446,6 +449,56 @@ async function createGrnModal(prefillPurchaseId = '') {
     </form>`,
     true,
   );
+}
+
+function b2bStatus(value) {
+  const labels = {
+    PENDING: 'Chờ gửi', RETRYING: 'Hẹn gửi lại', DELIVERED: 'Đã giao', DEAD_LETTER: 'Cần xử lý',
+    MATCHED: 'Đã đối chiếu', VARIANCE_HOLD: 'Tạm giữ thanh toán', DISPUTED: 'Đang tranh chấp',
+    OPEN: 'Chờ phản hồi', CREDIT_ACCEPTED: 'Đã nhận credit',
+  };
+  return value ? badge(labels[value] || value, ['DELIVERED', 'MATCHED', 'CREDIT_ACCEPTED'].includes(value) ? 'green' : 'yellow') : '—';
+}
+
+async function b2bOutboxModal() {
+  const { items } = await api.listB2bOutbox();
+  showModal('Theo dõi đồng bộ B2B', `<div class="modal-content stack">${items.length
+    ? table(['Chi nhánh / Mã liên kết', 'Sự kiện', 'Lần gửi', 'Trạng thái', 'Thao tác'], items.map((item) => `<tr>
+      <td>${e(item.branchId)} · <code>${e(item.correlationId)}</code></td><td>${e(item.eventType)}</td>
+      <td>${number(item.attempts)}</td><td>${b2bStatus(item.status)}<div class="sub">${e(item.lastError || '')}</div></td>
+      <td>${item.status === 'DEAD_LETTER' && store.hasPermission('PURCHASE_APPROVE')
+        ? action('b2b-replay', 'Gửi lại', 'refresh', 'small', `data-id="${e(item.eventId)}"`) : ''}</td></tr>`))
+    : '<p>Chi nhánh chưa có sự kiện B2B.</p>'}</div>
+    <div class="modal-footer">${action('b2b-outbox', 'Làm mới', 'refresh')}${action('close-modal', 'Đóng')}</div>`, true);
+}
+
+function b2bGrnModal(po, eligiblePos, selected = '') {
+  const incoming = po.b2b.asns.filter((row) => !row.receipt_id);
+  const asn = incoming.find((row) => row.asn_no === selected) || incoming[0];
+  modalContext = { type: 'grn-create', purchaseId: po.id };
+  showModal(`Kiểm hàng ASN · PO ${e(po.id)}`, `<form id="b2b-grn-form">
+    <div class="modal-content stack">
+      ${selectField('Đơn đặt hàng', 'purchaseId', eligiblePos.map((row) => [row.id, `${row.id} · ${row.supplierName}`]),
+        po.id, 'id="grn-po-select" required', true)}
+      ${asn ? `${selectField('Chuyến hàng ASN', 'asnNo', incoming.map((row) => [row.asn_no, `${row.asn_no} · ${row.expected_arrival_date}`]),
+        asn.asn_no, 'id="b2b-grn-asn" required', true)}
+      ${table(['Sản phẩm / lô', 'Hạn dùng', 'Đã gửi', 'Nhận', 'Từ chối', 'Lý do từ chối / ngoại lệ'], asn.lines.map((line) => `
+          <tr data-asn-line="${line.line_no}">
+            <td>${e(po.items.find((row) => row.productId === line.product_id)?.productName || line.product_id)}
+              <div class="sub">${e(line.batch_code)}</div></td><td>${e(line.expiry_date || '—')}</td>
+            <td>${number(line.shipped_qty)}</td>
+            <td><input aria-label="Số lượng nhận" data-qc-accepted type="number" min="0" max="${line.shipped_qty}" value="${line.shipped_qty}" required></td>
+            <td><input aria-label="Số lượng từ chối" data-qc-rejected type="number" min="0" max="${line.shipped_qty}" value="0" required></td>
+            <td><input aria-label="Lý do từ chối" data-qc-reason maxlength="300" placeholder="Lý do từ chối">
+              <input aria-label="Lý do ngoại lệ hạn dùng" data-qc-override maxlength="300" placeholder="Ngoại lệ hạn dùng"></td>
+          </tr>`))}`
+        : '<p>PO này chưa có ASN sẵn sàng để nhận.</p>'}
+      ${formError()}
+    </div>
+    <div class="modal-footer">${action('close-modal', 'Đóng')}
+      ${asn ? '<button type="submit" class="btn primary">Lập GRN chờ duyệt</button>' : ''}</div>
+  </form>`, true);
+  $('#b2b-grn-asn')?.addEventListener('change', (event) => b2bGrnModal(po, eligiblePos, event.target.value));
 }
 
 async function payablePayModal(payableId) {
@@ -713,6 +766,13 @@ async function purchaseDetail(purchaseId, isPortal = false) {
         ),
       )}
       <div class="right"><strong>Tổng cộng (${number(po.totalQty)} sản phẩm): ${money(po.totalAmount)}</strong></div>
+      ${po.b2b?.warnings.map((warning) => `<p class="note yellow">${e(warning)}</p>`).join('') || ''}
+      ${po.b2b?.correlationId ? `<h3>Chuyến hàng và đối chiếu B2B</h3>
+        <p class="sub">${e(po.b2b.branchId)} · <code>${e(po.b2b.correlationId)}</code> · Phiên bản ${number(po.b2b.revision)}</p>
+        ${po.b2b.asns.length ? table(['ASN', 'Dự kiến giao', 'GRN', 'Hóa đơn', 'Đối chiếu'], po.b2b.asns.map((row) =>
+          `<tr><td>${e(row.asn_no)}</td><td>${e(row.expected_arrival_date)}</td><td>${e(row.receipt_id || 'Chưa nhận')}</td>
+            <td>${e(row.invoice_no || 'Đang chờ')}</td><td>${b2bStatus(row.match_status)}</td></tr>`)) : '<p>Chưa nhận ASN.</p>'}
+        ${po.b2b.debitNotes.map((note) => `<p class="sub">${e(note.reason)} · ${money(note.amount)} · ${b2bStatus(note.status)}</p>`).join('')}` : ''}
       ${
         (po.negotiations || []).length
           ? `<div class="note"><strong>Lịch sử thương lượng 2 chiều (${po.negotiations.length} vòng):</strong><br>${po.negotiations
@@ -733,7 +793,7 @@ async function purchaseDetail(purchaseId, isPortal = false) {
       ${!isPortal && ['DaThongNhat', 'DangNhanHang'].includes(po.status) ? action('grn-new', 'Lập phiếu nhận (GRN)', 'truck', 'primary', `data-purchase-id="${e(po.id)}"`) : ''}
       ${!isPortal && isDraft && canApprove ? action('purchase-cancel', 'Hủy phiếu', 'trash', 'danger', `data-id="${e(po.id)}"`) : ''}
       ${!isPortal && isDraft && canApprove ? action('purchase-confirm', 'Duyệt nhập trực tiếp', 'check', 'primary', `data-id="${e(po.id)}"`) : ''}
-      ${isPortal && ['GuiNCC', 'ThuongLuong'].includes(po.status) ? action('portal-respond', 'Phản hồi đơn hàng', 'check', 'primary', `data-id="${e(po.id)}"`) : ''}
+      ${isPortal && !po.b2b?.revision && ['GuiNCC', 'ThuongLuong'].includes(po.status) ? action('portal-respond', 'Phản hồi đơn hàng', 'check', 'primary', `data-id="${e(po.id)}"`) : ''}
       ${action('close-modal', 'Đóng')}
     </div>`,
     true,

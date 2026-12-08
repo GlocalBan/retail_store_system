@@ -7,6 +7,7 @@ const path = require('node:path');
 const os = require('node:os');
 const assert = require('node:assert/strict');
 const { createServer } = require('../server');
+const { createSupplierGateway } = require('../services/supplier-gateway/server.js');
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function waitForPageTarget(child, profile) {
@@ -46,7 +47,13 @@ async function waitForPageTarget(child, profile) {
 }
 
 async function main() {
-  const server = createServer({ dbPath: ':memory:' });
+  const partnerId = 'BROWSER-DMS';
+  const secret = 'browser-sandbox-supplier-secret-0123456789';
+  const gatewayDomain = 'http://supplier-gateway';
+  let gateway;
+  let gatewayUrl;
+  const server = createServer({ dbPath: ':memory:', b2b: { partnerId, secret, url: gatewayDomain, intervalMs: 100 },
+    b2bRuntime: { send: (_url, options) => fetch(gatewayUrl + '/api/b2b/webhooks', options) } });
   // Align KH001 phone in temp test DB to '0903123458' for purchasing-customer.browser.cjs
   server.db.prepare("UPDATE customers SET phone = '0903123458' WHERE id = 'KH001'").run();
   // Ensure NCC001 has no low stock products so purchase-restock-suggestions is hidden for NCC001
@@ -653,7 +660,7 @@ async function main() {
       mobile: false,
     });
     const switchUser = async (username, password = '123456') => {
-      await click('[data-action="logout"]');
+      if (await evaluate('!!store.user')) await click('[data-action="logout"]');
       for (let n = 0; n < 40; n++) {
         if (await evaluate(`!!document.querySelector('#login-form')`)) break;
         await evaluate(
@@ -1152,6 +1159,78 @@ async function main() {
     );
     const cspList = await evaluate(`window.__cspViolations || []`);
     assert.deepEqual(cspList, [], 'No CSP violations in browser');
+    const gatewayPassword = 'BrowserSupplierFixturePassword';
+    gateway = createSupplierGateway({ dbPath: ':memory:', operatorPassword: gatewayPassword,
+      b2b: { partnerId, secret, url: `http://127.0.0.1:${port}`, intervalMs: 100 } });
+    await new Promise((resolve) => gateway.listen(0, '127.0.0.1', resolve));
+    gatewayUrl = `http://127.0.0.1:${gateway.address().port}`;
+    await switchUser('quanly');
+    await evaluate(`navigate('suppliers')`);
+    await click('[data-action="supplier-b2b-terms"][data-id="NCC003"]');
+    await fill('#supplier-b2b-terms-form [name="partnerId"]', partnerId);
+    await fill('#supplier-b2b-terms-form [name="endpointUrl"]', gatewayDomain);
+    await submit('supplier-b2b-terms-form');
+    await check(`!document.querySelector('#supplier-b2b-terms-form')`, 'ERP manager configures the supplier connection in the browser');
+    const b2bPo = await evaluate(`(async()=>{
+      const {item} = await api.createPurchase({supplierId:'NCC003',
+        items:[{productId:'SP006',qty:2,unitCost:1000,expiryDate:addVnDaysYmd(90)}]});
+      await api.sendPurchaseToSupplier(item.id, {});
+      return item.id;
+    })()`);
+    const purchasePath = '/api/purchases/' + b2bPo;
+    await command('Page.navigate', { url: gatewayUrl });
+    await check(`!!document.querySelector('#login [name="password"]')`, 'Supplier Gateway displays its own login');
+    await fill('#login [name="password"]', gatewayPassword);
+    await submit('login');
+    await check(`!document.querySelector('#workspace').hidden`, 'Supplier operator opens the portal');
+    for (let i = 0; i < 8; i++) {
+      if (await evaluate('document.querySelector("#view").textContent.includes(' + JSON.stringify(b2bPo) + ')')) break;
+      await click('#orders');
+      await delay(150);
+    }
+    await evaluate(`[...document.querySelectorAll('#view button')].find(button => button.textContent === ${JSON.stringify(b2bPo)}).click()`);
+    await check(`[...document.querySelectorAll('summary')].some(node=>node.textContent==='Xác nhận giao đủ')`, 'Supplier sees the dispatched PO and response actions');
+    await evaluate(`{
+      const panel = [...document.querySelectorAll('summary')].find(node=>node.textContent==='Xác nhận giao đủ').parentElement;
+      panel.open = true;
+      panel.querySelector('form').requestSubmit();
+    }`);
+    await check(`document.querySelector('#view').textContent.includes('Chờ ERP xác nhận')`, 'Supplier confirmation enters its outbox');
+    for (let i = 0; i < 12; i++) {
+      if (await evaluate(`[...document.querySelectorAll('summary')].some(node=>node.textContent==='Lập ASN')`)) break;
+      await click('#view > button');
+      await delay(150);
+    }
+    await evaluate(`[...document.querySelectorAll('summary')].find(node=>node.textContent==='Lập ASN').parentElement.open=true`);
+    await fill('[name="asn"]', 'ASNBROWSER');
+    await fill('[name="carrier"]', 'Vận tải thử');
+    await fill('[name="tracking"]', 'TRACKBROWSER');
+    await fill('[name="batch-0"]', 'LOTBROWSER');
+    const dateOffset = (days) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+    await fill('[name="mfg-0"]', dateOffset(-2));
+    await fill('[name="exp-0"]', dateOffset(90));
+    await evaluate(`document.querySelector('[name="asn"]').form.requestSubmit()`);
+    await check(`document.querySelector('#view').textContent.includes('ASN ASNBROWSER')`, 'Supplier submits an ASN with its lot fields');
+    await screenshot('06-supplier-gateway.png');
+    await command('Page.navigate', { url: `http://127.0.0.1:${port}` });
+    await check(`typeof api !== 'undefined' && typeof store !== 'undefined' && store.user?.username==='quanly'`, 'ERP session is available after returning from the supplier portal');
+    await evaluate(`(async()=>{
+      for (let i=0;i<20;i++) {
+        const {item}=await apiRequest('GET',${JSON.stringify(purchasePath)});
+        if (item.b2b?.asns?.length) { await purchaseDetail(item.id); return; }
+        await new Promise(resolve => setTimeout(resolve,100));
+      }
+      throw new Error('ASN did not reach ERP');
+    })()`);
+    await check(`document.querySelector('#modal')?.textContent.includes('ASNBROWSER')`, 'ERP PO shows the synced ASN timeline');
+    await click('[data-action="grn-new"]');
+    await check(`document.querySelector('#b2b-grn-form')?.textContent.includes('LOTBROWSER') &&
+      document.querySelector('#b2b-grn-form [data-qc-accepted]')?.value==='1'`, 'ERP GRN pre-fills lot and count from ASN');
+    await submit('b2b-grn-form');
+    await check(`!document.querySelector('#b2b-grn-form')`, 'ERP records the browser-submitted Dock QC receipt');
+    const dock = server.db.prepare(`SELECT g.branch_id, g.status FROM purchase_receipts g
+      JOIN purchase_asns a ON a.id = g.b2b_asn_id WHERE a.asn_no = ?`).get('ASNBROWSER');
+    assert.deepEqual({ ...dock }, { branch_id: 'CN01', status: 'ChoDuyet' });
     assert.deepEqual(errors, [], 'No uncaught browser errors');
     console.log('PASS no uncaught browser errors');
     console.log('Screenshots saved to preview/.');
@@ -1164,6 +1243,12 @@ async function main() {
     }
     child.kill();
     child.stderr.destroy();
+    await server.b2bTransport.stop();
+    if (gateway) {
+      await gateway.b2bTransport.stop();
+      await new Promise((resolve) => gateway.close(resolve));
+      gateway.db.close();
+    }
     if (server.listening) await new Promise((resolve) => server.close(resolve));
     server.db.close();
     try {

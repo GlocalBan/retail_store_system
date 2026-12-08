@@ -1,0 +1,29 @@
+# Changelog
+
+## [Unreleased]
+
+### Added
+
+- Bổ sung luồng B2B hai chiều theo chi nhánh để gửi PO đã ký, xử lý nhiều ASN, QC, GRN, đối chiếu hóa đơn và đồng bộ debit/credit note qua Supplier Gateway có SQLite riêng.
+- Bổ sung sổ inbox/outbox, gửi lại có backoff, hàng lỗi cần xử lý và màn hình theo dõi. Backup/restore ERP bảo toàn chứng từ và kiểm tra liên kết chi nhánh B2B.
+- Bổ sung Docker Compose cho ERP và Gateway với hai volume, kiểm tra SQLite và worker, shutdown có checkpoint WAL. Image mặc định vẫn phục vụ ERP ở cổng 3000.
+
+### Changed
+
+### Fixed
+
+- Scoped expiry sweeps to one branch and made lot, stock and ledger updates atomic.
+- Reconciled expiring lots in every branch before exporting a backup.
+- Kept offline orders reserved against the cached catalog until a server refresh includes them.
+- Excluded other registers' card sales from live and closed cashier shifts.
+- Added manager-approved offline cash reconciliation with supplemental entries on the original closed shift and automatic continuation of the outbox.
+- Used one dispatch-time carrying cost for both ends of new inter-branch transfers.
+- Deducted previously recovered loyalty value when settling a partial return.
+- Valued sellable returns using the original sale cost and kept expired returns out of sellable return COGS.
+- Recorded the expiry sweep before posting a returned lot on the stock card.
+- Assigned device-specific offline receipt numbers so independent registers can restart sequence 000001.
+- Reported offline sales on the recorded Vietnamese sale day while preserving their server posting time.
+
+### Security
+
+- Added project-scoped Codex sandbox, approval and shell environment defaults for trusted workspaces. See the [runtime configuration](.codex/config.toml).

@@ -1,0 +1,63 @@
+services:
+  retailflow-erp:
+    build:
+      context: .
+      target: retailflow
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+    ports:
+      - "127.0.0.1:${ERP_HOST_PORT:-3000}:${ERP_PORT:-3000}"
+    environment:
+      NODE_ENV: production
+      PORT: "${ERP_PORT:-3000}"
+      DB_PATH: /app/data/retailflow.db
+      JWT_SECRET: "${JWT_SECRET:?set a random JWT secret}"
+      B2B_PARTNER_ID: "${B2B_PARTNER_ID:-SUPPLIER-GATEWAY}"
+      B2B_WEBHOOK_SECRET: "${B2B_WEBHOOK_SECRET:?set a random B2B secret}"
+      B2B_GATEWAY_URL: "http://supplier-gateway:${SUPPLIER_PORT:-4174}"
+      B2B_POLL_MS: "${B2B_POLL_MS:-1000}"
+      B2B_RETRY_MS: "${B2B_RETRY_MS:-1000}"
+    volumes:
+      - retailflow_erp_data:/app/data
+    networks:
+      - retailflow-b2b-net
+    depends_on:
+      supplier-gateway:
+        condition: service_healthy
+
+  supplier-gateway:
+    build:
+      context: .
+      target: supplier-gateway
+    init: true
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+    ports:
+      - "127.0.0.1:${SUPPLIER_HOST_PORT:-4174}:${SUPPLIER_PORT:-4174}"
+    environment:
+      NODE_ENV: production
+      PORT: "${SUPPLIER_PORT:-4174}"
+      SUPPLIER_DB_PATH: /app/data/supplier-gateway.db
+      SUPPLIER_OPERATOR_PASSWORD: "${SUPPLIER_OPERATOR_PASSWORD:?set a supplier operator password}"
+      B2B_PARTNER_ID: "${B2B_PARTNER_ID:-SUPPLIER-GATEWAY}"
+      B2B_WEBHOOK_SECRET: "${B2B_WEBHOOK_SECRET:?set a random B2B secret}"
+      B2B_ERP_URL: "http://retailflow-erp:${ERP_PORT:-3000}"
+      B2B_POLL_MS: "${B2B_POLL_MS:-1000}"
+      B2B_RETRY_MS: "${B2B_RETRY_MS:-1000}"
+    volumes:
+      - supplier_gateway_data:/app/data
+    networks:
+      - retailflow-b2b-net
+
+networks:
+  retailflow-b2b-net:
+    driver: bridge
+
+volumes:
+  retailflow_erp_data:
+  supplier_gateway_data:

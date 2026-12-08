@@ -1,0 +1,59 @@
+# RetailFlow architecture
+
+RetailFlow ERP phục vụ POS, kho, mua hàng, cổng NCC nội bộ và báo cáo từ một tiến trình Node.js. Thành phần Supplier Gateway chạy riêng khi triển khai B2B. Mỗi dịch vụ có SQLite riêng. Trong ERP, chi nhánh xác định phạm vi nghiệp vụ và quầy xác định két thu ngân.
+
+## Trao đổi B2B
+
+```mermaid
+sequenceDiagram
+    participant E as RetailFlow ERP
+    participant G as Supplier Gateway
+    E->>E: Phát hành PO và ghi outbox
+    E->>G: PO_DISPATCHED qua webhook HMAC
+    G->>E: Xác nhận, đề xuất lại hoặc từ chối
+    E->>G: PO_REVISION_ACCEPTED
+    G->>E: ASN và hóa đơn theo chuyến
+    E->>E: QC, duyệt GRN, ghi tồn và công nợ, đối chiếu
+    E->>G: GRN_RECEIVED và debit note khi có sai lệch
+    G->>E: Chấp nhận credit hoặc tranh chấp
+```
+
+ERP lưu sổ tồn, giá vốn và công nợ. Gateway lưu bản sao thương mại của PO và các chứng từ do NCC phát hành hoặc xử lý. Một deployment Gateway xác thực một mã đối tác. Hai bên giữ cùng mã chi nhánh, phiên bản PO và mã liên kết. Bên nhận ghi inbox và nghiệp vụ trong một giao dịch SQLite. Bên gửi ghi outbox cùng giao dịch nghiệp vụ và thực hiện HTTP sau khi commit. Sự kiện lỗi hết lượt thử giữ thứ tự xử lý trong cùng PO cho tới khi được gửi lại. [Giao vận](../src/server/b2b/transport.js) · [Gateway](../services/supplier-gateway/server.js)
+
+Compose nối hai dịch vụ bằng bridge riêng, xuất cổng loopback và tách mỗi DB trong một volume. ERP giữ mặc định cổng nội bộ 3000 cho CD. Cả hai image chạy bằng `node`, khóa hệ thống tệp gốc, kiểm tra đọc/ghi SQLite và worker. Khi dừng, mỗi dịch vụ kết thúc HTTP, chờ worker và checkpoint WAL. Kiểm thử stack bằng `node scripts/verify-b2b-compose.cjs`. [Compose](../docker-compose.yml)
+
+## Follow a sale
+
+1. [index.html](../index.html) loads the scripts and [app.js](../app.js) starts the browser session. The [shell](../src/layout/shell.js) selects the view from the route and the user's permissions.
+2. The [POS view](../src/features/pos.js) maintains the cart. [Form handlers](../src/events/forms.js) submit checkout through the [API client](../src/core/api.js). The UI and server share integer discount and VAT allocation in [retailPricing.js](../src/domain/retailPricing.js).
+3. [server.js](../server.js) dispatches API traffic to the [router](../src/server/routes/api.js). The server authenticates the actor, resolves the branch/register, applies the route permission and invokes the service.
+4. [SalesService](../src/server/bll/salesService.js) resolves products, eligible lots, pricing and tender from the requested cart. The [DAL](../src/server/dal/) persists the sale, lot allocations, payments, movements and applicable loyalty entries within the checkout transaction.
+5. The results drive the receipt and shift views. [ReportService](../src/server/bll/reportService.js) reads posted activity with date and category filters. [Domain rules](domain-rules.md) identify known accounting differences.
+
+## Offline path
+
+The [service worker](../sw.js) caches the browser shell and static assets. API requests go to the network. [Offline POS storage](../src/core/offline-pos.js) keeps a catalog snapshot, a device identifier and sequence for each register, and a durable outbox in IndexedDB. Newly installed profiles get distinct receipt prefixes. Catalog snapshots expire after 24 hours. Queues are scoped by user, branch and register.
+
+[Offline checkout](../src/features/offline-checkout.js) prints a provisional receipt and replays orders with their original keys. A successful replay links the provisional receipt to the server order. A catalog snapshot records which settled orders it already includes. Offline availability still accounts for later orders if synchronization is interrupted. A business conflict stays in the queue for reconciliation. See the [domain rules](domain-rules.md) for business-day attribution.
+
+## Module boundaries
+
+| Change | Starting point | Adjacent contract |
+|---|---|---|
+| Browser navigation, Vietnamese UI or keyboard workflow | [Layout](../src/layout), [features](../src/features) and [events](../src/events) | [Shared UI helpers](../src/shared/ui.js) |
+| HTTP payload, permission or status | [Routes](../src/server/routes/api.js) and [middleware](../src/server/middleware/rbac.js) | [API](api.md) |
+| Retail decision or accounting rule | [Business services](../src/server/bll) | [Domain rules](domain-rules.md) |
+| Storage ownership, schema or upgrade order | [Repositories and database initialization](../src/server/dal) | [Database](database.md) |
+
+## Local run and checks
+
+Use Node.js 24 or later and npm. The CI dependency installation is `npm ci`. Start locally with `npm start` or `npm run dev`. Both launch the same HTTP server, on port 3000 by default. For isolated local work, point `DB_PATH` at a disposable SQLite database before startup. The default location is `data/retailflow.db`. [Package scripts](../package.json) · [CI jobs](../.github/workflows/ci.yml)
+
+| Command | Evidence |
+|---|---|
+| `npm run lint` or `npm run build` | JavaScript/CJS syntax via the same [check script](../scripts/check-syntax.js). |
+| `npm test` | Node test runner across the explicit domain/API suites, including [mixed VAT and split tenders](../tests/stage-b-retail-ops.test.js) and [multi-store/offline cases](../tests/stage-c-multistore-offline.test.js). |
+| `npm run test:audit` | Targeted [Stage A regression suite](../tests/audit-f01-f14-regression.test.js). |
+| `npm run test:browser` | Real installed Chromium, Chrome or Edge via DevTools against a disposable application instance. The [runner](../tests/browser.cjs) writes screenshots into `preview/`. |
+
+There is no typecheck script in the manifest. [ROADMAP / ASSUMPTION] A dedicated type check would require a separate decision about typed sources or JavaScript annotations.

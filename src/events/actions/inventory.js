@@ -319,6 +319,14 @@ function handleInventoryAction(a) {
       Promise.resolve(purchaseDetail(a.id, false)).catch((err) => notify(err.message, true));
       break;
 
+    case 'b2b-outbox':
+      b2bOutboxModal().catch((error) => notify(error.message, true));
+      break;
+
+    case 'b2b-replay':
+      api.replayB2bEvent(a.id).then(() => b2bOutboxModal()).catch((error) => notify(error.message, true));
+      break;
+
     case 'purchase-send': {
       const pid = a.id;
       confirmation(

@@ -42,6 +42,8 @@ function suppliersApiView() {
       canManage
         ? action('supplier-edit', 'Sửa', 'edit', 'small', `data-id="${e(x.id)}" aria-label="Sửa ${e(x.name)}"`)
         : '',
+      canManage && store.user?.isHq
+        ? action('supplier-b2b-terms', 'Kết nối B2B', 'branch', 'small', `data-id="${e(x.id)}"`) : '',
       canManage
         ? action(
             'supplier-toggle-status',
@@ -148,6 +150,24 @@ function supplierApiModal(recordId = '') {
       </div>
     </form>`,
   );
+}
+
+async function supplierB2bTermsModal(supplierId) {
+  const { item } = await api.getSupplierB2bTerms(supplierId);
+  modalContext = { type: 'supplier-b2b-terms', id: supplierId };
+  showModal(`Kết nối nhà cung cấp · ${e(supplierId)}`, `<form id="supplier-b2b-terms-form">
+    <div class="modal-content form-grid">
+      ${field('Mã đối tác', 'partnerId', item.partnerId || '', 'text', 'maxlength="128"')}
+      ${field('URL Gateway', 'endpointUrl', item.endpointUrl || '', 'url', '', true)}
+      ${field('Thời gian giao (ngày)', 'leadTimeDays', item.leadTimeDays, 'number', 'required min="0" max="365"')}
+      ${field('Hạn dùng còn lại tối thiểu (%)', 'minShelfLifePct', item.minShelfLifePct, 'number', 'required min="0" max="100"')}
+      ${field('Dung sai giá (%)', 'priceTolerancePct', item.priceTolerancePct, 'number', 'required min="0" max="100"')}
+      ${field('Dung sai số lượng (%)', 'qtyTolerancePct', item.qtyTolerancePct, 'number', 'required min="0" max="100"')}
+      ${selectField('Gửi PO qua Gateway', 'enabled', [['yes', 'Bật'], ['no', 'Tắt']], item.enabled ? 'yes' : 'no')}
+      ${formError()}
+    </div>
+    <div class="modal-footer">${action('close-modal', 'Hủy')}<button type="submit" class="btn primary">Lưu kết nối</button></div>
+  </form>`);
 }
 
 async function supplierApiHistory(supplierId) {

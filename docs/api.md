@@ -1,0 +1,40 @@
+# Retail HTTP API
+
+The [router](../src/server/routes/api.js) and [browser client](../src/core/api.js) define the live contract. The table covers representative workflows. Read the corresponding route for its complete field set and permission checks.
+
+## Request scope and responses
+
+Public endpoints include `GET /api/health` and `GET /api/store-config`. Protected requests use bearer authentication. [Middleware](../src/server/middleware/rbac.js) resolves the caller and permissions. `X-Branch-Id` and `X-Register-Id` request a scope that [BranchService](../src/server/bll/branchService.js) validates. `GET /api/branch-context` returns the active selection and available choices.
+
+| Operation | Method and path | Contract detail |
+|---|---|---|
+| Catalog | `GET /api/products`, `GET /api/products/{id}` | Sellable balances reflect branch context. Actor permissions and blind-count state affect visible fields. |
+| Discount preview | `POST /api/promotions/validate`, `POST /api/vouchers/validate` | Promotion validation accepts cart items. Voucher validation takes a subtotal and optional customer. Checkout resolves the authoritative basket. |
+| Sale and receipt | `POST /api/pos/checkout`, `GET /api/orders/{id}` | Submit `items` with product and quantity, and a single tender or a `payments` array. Send the original `Idempotency-Key` on retry. Offline replay can supply the original UTC capture time as `offlineSoldAt`. Responses expose the business timestamp in `soldAt` and the server posting timestamp in `createdAt`. A new order returns 201 with `item`. An accepted replay returns 200 with `item` and `idempotentReplay`. |
+| Shifts | `POST /api/shifts/open`, `GET /api/shifts/current`, `POST /api/shifts/{id}/close` | Opening supplies `openingCash`. Closing supplies `actualCash` and a note when a discrepancy requires one. Open cash figures are masked for the cashier. |
+| Offline cash reconciliation | `POST /api/pos/offline-reconcile`, `GET /api/shifts` | Submit `checkout` with the original receipt, sale time and quote, the original `Idempotency-Key` header, and `approval` with `supervisorUsername`, `pin` and `reason`. The closed shift exposes the resulting `offlineAdjustments`. |
+| Customer return | `POST /api/returns`, `POST /api/returns/{id}/approve` | Create against an original order and product quantities. Approval settles inventory, points and the refund transactionally. |
+| Purchasing | `POST /api/purchases`, `POST /api/purchases/{id}/confirm`, `POST /api/grns`, `POST /api/grns/{id}/confirm` | Direct confirmation and receiving against an agreed PO are distinct paths. Verify outstanding quantities before posting. |
+| Supplier settlement | `GET /api/payables`, `POST /api/payables/{id}/pay` | A valid new payment reduces the balance. A reused nonempty payment reference on an otherwise payable balance yields 409. |
+| Transfers | `POST /api/stock-transfers`, `POST /api/stock-transfers/{id}/dispatch`, `POST /api/stock-transfers/{id}/receive` | Create with `destinationBranchId` and item quantities. Dispatch from source. A different actor records actual counts in the destination branch. New dispatch details include the source valuation in `carrying_unit_cost`. |
+| Counts and disposals | `POST /api/stock-audits`, `POST /api/stock-audits/{id}/approve`, `POST /api/writeoffs/{id}/approve` | Approval posts the inventory change. Count/recount and disposal creation have their own routes. |
+| Reporting | `GET /api/reports/sales`, `GET /api/reports/inventory` | Sales accepts `fromDate`, `toDate`, `categoryCode` and `groupBy`. Inventory valuation depends on permissions. |
+
+Expected error statuses include 400 for invalid quantities or insufficient POS stock, 401 for an invalid session, 403 for a denied action, 404 for missing records and 409 for conflicting state. A cash sale without a current shift returns 409 with code `OPEN_SHIFT_REQUIRED`. Use the returned `error.code` and `error.message` for UI handling. [Business errors](../src/server/bll/errors.js) · [Checkout and returns](../src/server/bll/salesService.js)
+
+Offline replay uses the checkout route with a provisional receipt identifier and quote. A stored conflict can suspend later queued orders. [Multi-store/offline tests](../tests/stage-c-multistore-offline.test.js) · [Domain rules](domain-rules.md)
+
+## Tích hợp nhà cung cấp B2B
+
+| Dịch vụ | API | Dữ liệu và quyền |
+| --- | --- | --- |
+| Cả hai | `POST /api/b2b/webhooks` | Envelope 1.0 gồm `eventId`, `eventType`, `correlationId`, `occurredAt`, `producer`, `partnerId` và `payload.branchId`. Header gồm `X-B2B-Event-Id`, `X-Idempotency-Key`, `X-Correlation-Id`, `X-B2B-Timestamp`, `X-B2B-Partner-Id` và `X-B2B-Signature`. Khóa idempotency bằng event ID. |
+| ERP | `GET/PUT /api/b2b/suppliers/{id}/terms` | Quyền quản lý NCC, sửa do quản lý trụ sở. Gửi mã đối tác, URL đã cấu hình, hạn dùng, thời gian giao, dung sai và tùy chọn `catalog` gồm `productId`, `minOrderQty`, `unitCost`. Giữ kỳ hạn công nợ qua API NCC hiện có. |
+| ERP | `GET /api/purchases/{id}`, `POST /api/grns` | PO trả thêm ASN và trạng thái đối chiếu. GRN B2B nhận `asnNo` cùng `items` gồm `asnLineNo`, `receivedQty`, `rejectedQty`, `qcNote` và `qcOverride`. Số lượng nhận cộng từ chối phải bằng lượng gửi ở mỗi dòng. |
+| ERP | `POST /api/payables/{id}/pay` | Quyền công nợ. Công nợ B2B đang giữ hoặc tranh chấp trả `409 MATCH_VARIANCE_HOLD`. |
+| Gateway | `POST /api/auth/login`, `POST /api/auth/logout` | Đăng nhập bằng `password`. API thao tác dùng bearer token của Gateway. |
+| Gateway | `GET /api/orders`, `GET /api/orders/{branchId}/{purchaseId}` | Danh sách và chi tiết PO gồm lịch sử ASN, hóa đơn, GRN, debit note. |
+| Gateway | `POST /api/orders/{branchId}/{purchaseId}/{respond,asns,invoices,claims}` | Phản hồi PO theo phiên bản, khai ASN, nộp hóa đơn gắn ASN, xử lý debit note. Trả `202` kèm `eventId` sau khi ghi vào outbox. |
+| Cả hai | `GET /api/b2b/outbox`, `POST /api/b2b/outbox/{eventId}/replay` | ERP giới hạn theo chi nhánh và quyền mua/duyệt. Gateway giới hạn theo phiên vận hành của đối tác. Gửi lại mục `DEAD_LETTER` giữ nguyên event ID. |
+
+Chữ ký có dạng `sha256=<hex>` của HMAC SHA-256 trên chuỗi timestamp, dấu chấm và byte thân yêu cầu gốc. Cửa sổ thời gian ±300 giây. Nội dung trùng được xác nhận `200` kèm `duplicate: true`. Cùng khóa với nội dung khác trả `409`. Chữ ký sai hoặc timestamp quá hạn trả `401`. [Giao thức](../src/server/b2b/protocol.js)

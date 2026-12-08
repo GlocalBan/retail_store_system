@@ -363,9 +363,10 @@ function toAuditDetailDto(row, { blindMask = false } = {}) {
 }
 
 class WarehouseService {
-  constructor(db, repos) {
+  constructor(db, repos, b2b = null) {
     this.db = db;
     this.repos = repos;
+    this.b2b = b2b;
   }
 
   // ─── PURCHASES (BR-02 & BR-06) ─────────────────────────────────────────────
@@ -403,7 +404,9 @@ class WarehouseService {
     const negotiations = this.repos.supplierOps ? this.repos.supplierOps.listNegotiations(found.id) : [];
     const receipts = this.repos.supplierOps ? this.repos.supplierOps.listGrns({ purchaseId: found.id }) : [];
     const payable = this.repos.supplierOps ? this.repos.supplierOps.findPayableByPurchase(found.id) : null;
-    return toPurchaseDetailDto(found, { receivedMap, negotiations, receipts, payable });
+    const detail = toPurchaseDetailDto(found, { receivedMap, negotiations, receipts, payable });
+    const b2b = this.b2b?.detail(found);
+    return b2b ? { ...detail, b2b } : detail;
   }
 
   getPurchase(id) {
@@ -808,6 +811,7 @@ class WarehouseService {
         before: { status: existing.status },
         after: { status: 'Cancelled', reason: cleanReason },
       });
+      this.b2b?.sendChangedPurchase(updated);
 
       return updated;
     });
@@ -1611,6 +1615,7 @@ class WarehouseService {
         detail: `Gửi PO ${id} cho NCC ${existing.supplier_name} (Draft → GuiNCC)`,
         after: { status: 'GuiNCC', expectedDeliveryDate },
       });
+      this.b2b?.dispatch(po);
       return po;
     });
     return this._hydratePurchaseDetail(updated);
@@ -1653,13 +1658,15 @@ class WarehouseService {
     return this._hydratePurchaseDetail(found);
   }
 
-  respondToPurchase(actor, id, input = {}) {
-    const updated = withTransaction(this.db, () => {
+  respondToPurchase(actor, id, input = {}, { verifiedB2b = false } = {}) {
+    const respond = () => {
       const existing = this.repos.purchases.findById(id);
       if (!existing) throw new NotFoundException(`Không tìm thấy đơn đặt hàng mã "${id}".`);
       if (actor.role_code === 'SUPPLIER' && existing.supplier_id !== actor.supplier_id) {
         throw new ForbiddenException(`Nhà cung cấp không được phép phản hồi đơn hàng "${id}" của nhà cung cấp khác.`);
       }
+      assertRule(!this.b2b?.repo.terms(id, existing.branch_id) || verifiedB2b,
+        'PO B2B phải được phản hồi qua cổng nhà cung cấp đã xác thực.', 409, 'B2B_REPLY_REQUIRED');
       if (!['GuiNCC', 'ThuongLuong'].includes(existing.status)) {
         throw new ConflictException(
           `PO "${id}" đang ở trạng thái ${existing.status}, không thể gửi phản hồi nhà cung cấp.`,
@@ -1781,7 +1788,8 @@ class WarehouseService {
         detail: `NCC phản hồi thương lượng vòng ${roundNo} cho PO ${id} (tổng mới ${totalAmount.toLocaleString('vi-VN')} ₫)`,
       });
       return po;
-    });
+    };
+    const updated = verifiedB2b ? respond() : withTransaction(this.db, respond);
     return this._hydratePurchaseDetail(updated);
   }
 
@@ -1847,6 +1855,7 @@ class WarehouseService {
         entityId: id,
         detail: `Cửa hàng thương lượng vòng ${roundNo} cho PO ${id} (tổng ${totalAmount.toLocaleString('vi-VN')} ₫)`,
       });
+      this.b2b?.sendChangedPurchase(po);
       return po;
     });
     return this._hydratePurchaseDetail(updated);
@@ -1889,6 +1898,7 @@ class WarehouseService {
         entityId: id,
         detail: `Chốt thống nhất PO ${id} (→ DaThongNhat, chờ nhận hàng GRN)`,
       });
+      this.b2b?.agreed(po);
       return po;
     });
     return this._hydratePurchaseDetail(updated);
@@ -1900,6 +1910,7 @@ class WarehouseService {
     return {
       id: row.id,
       purchaseId: row.purchase_id,
+      ...(row.b2b_asn_id ? { asnId: row.b2b_asn_id, branchId: row.branch_id } : {}),
       supplierId: row.supplier_id,
       supplierName: row.supplier_name,
       receivedBy: row.received_by,
@@ -1930,6 +1941,7 @@ class WarehouseService {
             mfgDate: i.mfg_date || '',
             expiryDate: i.expiry_date || '',
             qcNote: i.qc_note || '',
+            ...(i.b2b_asn_line_no ? { asnLineNo: i.b2b_asn_line_no, qcOverride: i.b2b_qc_override } : {}),
           }))
         : undefined,
     };
@@ -1986,10 +1998,11 @@ class WarehouseService {
       const alreadyMap = this.repos.purchases.getCumulativeReceivedMap(purchaseId, { approvedOnly: false });
       const warnPct = this._getPriceDeviationWarnPct();
       const today = todayYmdVn();
+      const b2bGrn = this.b2b?.prepareGrn(po, input.asnNo, rawItems, today);
       const normalized = [];
       let totalReceivedAmount = 0;
 
-      for (const raw of rawItems) {
+      for (const raw of b2bGrn?.items || rawItems) {
         const productId = String(raw?.productId || raw?.product_id || '').trim();
         const poItem = poItemMap.get(productId);
         assertRule(Boolean(poItem), `Sản phẩm "${productId}" không thuộc đơn đặt hàng "${purchaseId}".`, 400);
@@ -2043,6 +2056,8 @@ class WarehouseService {
           mfg_date: mfgDate,
           expiry_date: expiryDate,
           qc_note: String(raw?.qcNote || raw?.qc_note || '').trim(),
+          b2b_asn_line_no: b2bGrn ? raw.asnLineNo : null,
+          b2b_qc_override: b2bGrn ? raw.qcOverride : '',
         });
       }
 
@@ -2052,6 +2067,7 @@ class WarehouseService {
           supplier_id: po.supplier_id,
           received_by: actor.id,
           total_received_amount: totalReceivedAmount,
+          b2b_asn_id: b2bGrn?.asn.id,
           note: String(input?.note || '').trim(),
         },
         normalized,
@@ -2125,6 +2141,7 @@ class WarehouseService {
       const nowIso = new Date().toISOString();
       const today = todayYmdVn();
       const warnDays = this._getNearExpiryWarnDays();
+      const b2bTerms = this.b2b?.verifyGrn(po, grn, today);
 
       for (const item of grn.items) {
         const receivedQty = Number(item.received_qty) || 0;
@@ -2188,9 +2205,9 @@ class WarehouseService {
       });
 
       // Tự động tạo công nợ phải trả NCC cho đợt giao hàng này (F-06D: hạn theo từng NCC, mặc định 30 ngày)
-      if (Number(grn.total_received_amount) > 0) {
+      if (Number(grn.total_received_amount) > 0 || b2bTerms) {
         const grnSupplier = this.repos.suppliers.findById(grn.supplier_id);
-        const paymentTermsDays = this._resolveSupplierPaymentTermsDays(grnSupplier);
+        const paymentTermsDays = b2bTerms?.payment_days ?? this._resolveSupplierPaymentTermsDays(grnSupplier);
         this.repos.supplierOps.createPayable({
           supplierId: grn.supplier_id,
           purchaseId: grn.purchase_id,
@@ -2200,6 +2217,7 @@ class WarehouseService {
           note: `Công nợ phát sinh từ GRN ${id} (PO ${grn.purchase_id})`,
         });
       }
+      if (b2bTerms) this.b2b.confirmGrn(b2bTerms, finalGrn);
 
       // Kiểm tra PO đã nhận đủ 100% hay mới nhận một phần
       const approvedReceivedMap = this.repos.purchases.getCumulativeReceivedMap(po.id, { approvedOnly: true });
@@ -2248,6 +2266,7 @@ class WarehouseService {
       balanceAmount: balance,
       creditAmount: Number(row.credit_amount) || 0,
       dueDate: row.due_date,
+      ...(row.b2b_match_status ? { matchStatus: row.b2b_match_status } : {}),
       isOverdue,
       status: row.status,
       statusLabel: PAYABLE_STATUS_LABELS[row.status] || row.status,
@@ -2309,6 +2328,8 @@ class WarehouseService {
     const updated = withTransaction(this.db, () => {
       const pay = this.repos.supplierOps.findPayableById(payableId);
       if (!pay) throw new NotFoundException(`Không tìm thấy phiếu công nợ NCC mã "${payableId}".`);
+      assertRule(!pay.b2b_match_status || pay.b2b_match_status === 'MATCHED',
+        'Công nợ đang chờ đối chiếu hóa đơn hoặc xử lý sai lệch.', 409, 'MATCH_VARIANCE_HOLD');
       const balance = Number(pay.balance_amount) || 0;
       assertRule(balance > 0, `Công nợ "${payableId}" đã thanh toán đủ, không còn dư nợ.`, 400);
 
@@ -2652,7 +2673,8 @@ class WarehouseService {
       }
 
       // F-06A & F-06B: Financial AP offset + explicit supplier credit preservation (never silently lose return value)
-      let remainingReturnAmt = Number(sr.total_amount) || 0;
+      const b2bReturn = this.b2b?.supplierReturn(sr);
+      let remainingReturnAmt = b2bReturn ? 0 : Number(sr.total_amount) || 0;
       const appliedPayables = [];
       let createdCreditAmount = 0;
 

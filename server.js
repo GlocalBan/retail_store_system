@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { openDatabase } = require('./src/server/dal/database.js');
 const { createApiRouter } = require('./src/server/routes/api.js');
+const { installShutdown } = require('./src/server/b2b/runtime.js');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -116,6 +117,9 @@ function createServer(options = {}) {
   });
 
   server.db = db;
+  server.b2bTransport = handleApi.b2bTransport;
+  if (options.b2bRuntime?.autoStart !== false) server.on('listening', () => server.b2bTransport.start());
+  server.on('close', () => { void server.b2bTransport.stop(); });
   return server;
 }
 
@@ -123,6 +127,7 @@ if (require.main === module) {
   const port = Number(process.env.PORT || 3000);
   const host = process.env.HOST || '0.0.0.0';
   const server = createServer();
+  installShutdown(server, 'RetailFlow ERP');
   server.listen(port, host, () =>
     console.log(`RetailFlow 3-Tier Server running at http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`),
   );

@@ -217,6 +217,10 @@ function handleCatalogAction(a) {
       supplierApiModal(a.id);
       break;
 
+    case 'supplier-b2b-terms':
+      supplierB2bTermsModal(a.id).catch((error) => notify(error.message, true));
+      break;
+
     case 'supplier-api-history':
     case 'supplier-history':
       supplierApiHistory(a.id);

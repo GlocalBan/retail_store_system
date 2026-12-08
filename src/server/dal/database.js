@@ -3,6 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { openStorage, tableColumns, withTransaction } = require('./dbAdapter.js');
 const { BRANCH_TABLES, REGISTER_TABLES } = require('./branchScope.js');
+const { migrateErpB2b } = require('../b2b/erpSchema.js');
 const { hashPassword } = require('../bll/security.js');
 
 const ROLE_DEFINITIONS = [
@@ -1267,6 +1268,7 @@ function runSafeMigrations(db) {
     );
   `);
   ensureColumn('stock_transfer_items', 'carrying_unit_cost', 'INTEGER CHECK (carrying_unit_cost >= 0)');
+  migrateErpB2b(db, ensureColumn);
   db.exec('CREATE INDEX IF NOT EXISTS idx_returns_refund_shift ON returns(refund_shift_id)');
   db.exec(
     'CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idempotency_key ON orders(idempotency_key) WHERE idempotency_key IS NOT NULL',

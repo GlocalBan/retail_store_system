@@ -39,6 +39,28 @@ Invoke-RestMethod http://localhost:3000/api/health
 
 Image nằm trong **Images → Local**. Container nằm trong **Containers**. Khi chạy ổn định, Docker báo `healthy` và `GET /api/health` trả `status: ok`. Nếu cổng 3000 đã được dùng, có thể chọn `-p 127.0.0.1:3001:3000` và mở cổng 3001 trên máy. Volume `retailflow-data` giữ tệp SQLite `/app/data/retailflow.db` khi thay container.
 
+### Demo ERP và cổng nhà cung cấp bằng Compose
+
+Ví dụ PowerShell sau chạy ERP ở cổng **4173 trên máy**, ánh xạ tới **3000 trong container**. Cổng nhà cung cấp là **4174**. Compose mặc định dùng host 3000 cho ERP nếu bỏ biến `ERP_HOST_PORT`. Tạo khóa mới cho môi trường demo mới và lưu riêng các giá trị cần dùng lại khi tạo lại container.
+
+```powershell
+$env:JWT_SECRET = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
+$env:B2B_WEBHOOK_SECRET = node -e "process.stdout.write(require('node:crypto').randomBytes(32).toString('hex'))"
+$env:SUPPLIER_OPERATOR_PASSWORD = node -e "process.stdout.write(require('node:crypto').randomBytes(24).toString('hex'))"
+$env:ERP_HOST_PORT = '4173'
+docker compose config --quiet
+docker compose up -d --build --wait
+Invoke-RestMethod http://127.0.0.1:4173/api/health
+Invoke-RestMethod http://127.0.0.1:4174/api/health
+```
+
+1. Mở ERP tại [127.0.0.1:4173](http://127.0.0.1:4173). Trên DB mới, đăng nhập quản lý mẫu `quanly`. Mở **Nhà cung cấp → Kết nối B2B** cho `NCC003`, nhập mã `SUPPLIER-GATEWAY` và URL trong mạng Compose `http://supplier-gateway:4174`. Mã phải khớp `B2B_PARTNER_ID` nếu đã đổi biến này.
+2. Lập PO cho `NCC003` và gửi. Mở [cổng nhà cung cấp](http://127.0.0.1:4174) ở tab khác, đăng nhập bằng mật khẩu vận hành đã tạo. Chọn PO đúng chi nhánh, xác nhận hoặc đề xuất lại. Sau khi ERP thống nhất, lập ASN theo lô và nộp hóa đơn. Nút **Làm mới PO** cập nhật trạng thái.
+3. Trên ERP, mở PO và lập GRN từ ASN. Nhập số lượng nhận, số lượng từ chối và lý do. Nếu lô còn hạn nhưng dưới ngưỡng đã cấu hình, ghi lý do ngoại lệ để quản lý độc lập kiểm tra trước khi duyệt. Xem kết quả đối chiếu ở PO và công nợ. Cổng nhà cung cấp dùng mục debit note trên PO để gửi credit hoặc phản hồi tranh chấp.
+4. Mở **Nhập hàng → Theo dõi đồng bộ B2B** để xem lần gửi, mã liên kết và trạng thái. Khi đối tác đã sẵn sàng trở lại, quản lý có thể gửi lại một mục đã hết lượt tự thử ngay trong màn hình này.
+
+`docker compose ps` cho biết cổng và health. `docker compose logs retailflow-erp supplier-gateway` giúp theo dõi khởi động và dừng dịch vụ. Nếu cổng host bận, đổi `ERP_HOST_PORT` hoặc `SUPPLIER_HOST_PORT`. `docker compose down` dừng stack và giữ hai volume SQLite. Bộ xác minh `node scripts/verify-b2b-compose.cjs` dùng project và volume thử riêng, chạy luồng mua hàng, dừng/bật Gateway, restart, rồi dọn stack thử. Có thể đổi cổng probe bằng `B2B_VERIFY_ERP_PORT` và `B2B_VERIFY_SUPPLIER_PORT`. [Luồng và API B2B](docs/api.md) · [Kiến trúc triển khai](docs/architecture.md)
+
 ### Cấu hình môi trường
 
 | Biến | Giá trị và cách dùng |
@@ -48,6 +70,10 @@ Image nằm trong **Images → Local**. Container nằm trong **Containers**. Kh
 | `NODE_ENV`, `JWT_SECRET` | Image đặt `NODE_ENV=production`. Ở chế độ này, máy chủ từ chối khởi động nếu khóa JWT thiếu hoặc ngắn hơn 32 ký tự. |
 | `JWT_EXPIRES_SECONDS` | Thời hạn JWT mặc định `28800` giây, tương đương 8 giờ. |
 | `TRUST_PROXY` | Mặc định tắt. Chỉ bật khi reverse proxy đáng tin cậy kiểm soát `X-Forwarded-For` và chặn truy cập trực tiếp từ máy khách tới máy chủ ứng dụng. |
+| `B2B_PARTNER_ID`, `B2B_WEBHOOK_SECRET` | Mã đối tác và khóa HMAC riêng của cặp ERP/Gateway. Khóa tối thiểu 32 byte. Compose đặt mã mặc định `SUPPLIER-GATEWAY`. |
+| `B2B_GATEWAY_URL`, `B2B_ERP_URL` | URL đích do Compose cấu hình theo DNS service. ERP độc lập bật B2B khi có đầy đủ mã đối tác, khóa và URL. |
+| `SUPPLIER_OPERATOR_PASSWORD` | Mật khẩu phiên vận hành của Gateway, tối thiểu 16 byte. Dùng giá trị riêng có độ ngẫu nhiên cao. |
+| `ERP_PORT`, `ERP_HOST_PORT`, `SUPPLIER_PORT`, `SUPPLIER_HOST_PORT` | Cổng nội bộ và cổng máy cục bộ của mỗi dịch vụ. Mặc định ERP `3000:3000`, Gateway `4174:4174`. |
 
 Tham khảo [.env.example](.env.example). Nếu lưu cấu hình trong `.env`, có thể nạp bằng `node --env-file=.env server.js`. Cơ sở dữ liệu mới tự tạo lược đồ và dữ liệu mẫu. Với triển khai thực tế, dùng khóa riêng của môi trường, thay mật khẩu mặc định, khóa tài khoản demo không cần thiết và phục vụ qua HTTPS.
 
@@ -159,7 +185,7 @@ npm audit --audit-level=high
 ```
 
 - `npm run lint` kiểm tra cú pháp JavaScript. `npm run build` gọi cùng bộ kiểm tra cú pháp.
-- `npm test` chạy bộ test domain, API, kho/POS, báo cáo, production, phân quyền, kiểm toán, scanner, nghiệp vụ VAT và thanh toán kết hợp, điều chuyển liên chi nhánh và đồng bộ POS offline. Phần lớn test API dùng SQLite trong bộ nhớ. Một số ca migration tạo tệp dữ liệu tạm.
+- `npm test` có 189 ca, gồm 186 ca baseline và 3 ca B2B. Ca B2B bao phủ chống gửi trùng, ngắt kết nối, QC và công nợ theo chi nhánh, backup/restore và HTTP hai chiều với hai SQLite riêng.
 - `npm run test:browser` cần Chrome, Chromium hoặc Edge có sẵn. Có thể chỉ đường dẫn trình duyệt bằng `CHROME_PATH`, `CHROMIUM_PATH` hoặc `EDGE_PATH`. E2E dùng cơ sở dữ liệu thử tạm và ghi ảnh vào `preview/`.
 - [CI](.github/workflows/ci.yml) chạy lint, test, audit, E2E trên Chrome headless và production smoke. [CD](.github/workflows/cd.yml) build, smoke-test container và phát hành image vào GHCR khi CI trên `main` thành công. CD gọi webhook triển khai nếu đã cấu hình `DEPLOY_WEBHOOK_URL`.
 

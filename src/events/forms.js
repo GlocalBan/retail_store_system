@@ -285,6 +285,19 @@ document.addEventListener('submit', async (event) => {
         }
         break;
       }
+      case 'supplier-b2b-terms-form': {
+        setSubmitLoading(submitBtn, true);
+        try {
+          await api.updateSupplierB2bTerms(modalContext.id, { partnerId: v.partnerId.trim(), endpointUrl: v.endpointUrl.trim(),
+            enabled: v.enabled === 'yes', leadTimeDays: Number(v.leadTimeDays), minShelfLifePct: Number(v.minShelfLifePct),
+            priceTolerancePct: Number(v.priceTolerancePct), qtyTolerancePct: Number(v.qtyTolerancePct) });
+          closeModal();
+          notify('Đã lưu kết nối nhà cung cấp.');
+        } finally {
+          setSubmitLoading(submitBtn, false);
+        }
+        break;
+      }
       case 'supplier-api-form': {
         setSubmitLoading(submitBtn, true);
         try {
@@ -708,6 +721,26 @@ document.addEventListener('submit', async (event) => {
           closeModal();
           notify(`Đã gửi đề xuất thương lượng lại cho PO ${modalContext.id}.`);
           await loadPurchasesData(true);
+        } finally {
+          setSubmitLoading(submitBtn, false);
+        }
+        break;
+      }
+      case 'b2b-grn-form': {
+        setSubmitLoading(submitBtn, true);
+        try {
+          const items = $$('[data-asn-line]', form).map((row) => ({
+            asnLineNo: Number(row.dataset.asnLine),
+            receivedQty: Number(row.querySelector('[data-qc-accepted]').value),
+            rejectedQty: Number(row.querySelector('[data-qc-rejected]').value),
+            qcNote: row.querySelector('[data-qc-reason]').value,
+            qcOverride: row.querySelector('[data-qc-override]').value,
+          }));
+          const res = await api.createGrn({ purchaseId: v.purchaseId, asnNo: v.asnNo, items });
+          closeModal();
+          purchasesTab = 'grns';
+          notify(`Đã lập GRN ${res.item.id} cho ASN ${v.asnNo}.`);
+          await Promise.all([loadGrnsData(true), loadPurchasesData(true)]);
         } finally {
           setSubmitLoading(submitBtn, false);
         }

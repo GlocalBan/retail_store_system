@@ -1,0 +1,37 @@
+# SQLite storage
+
+[Database initialization](../src/server/dal/database.js) defines the tables, additive upgrades and seed data. The [adapter](../src/server/dal/dbAdapter.js) opens SQLite through Node's `DatabaseSync` with foreign keys enabled, WAL and a busy timeout. Transactions use `BEGIN IMMEDIATE`, commit once and roll back on failure. Transaction callbacks are synchronous.
+
+## Ownership and relationships
+
+| Area | Tables and relationships | Read/write boundary |
+|---|---|---|
+| Identity and scope | `users` links to roles and assigned branches. `role_permissions` maps roles to permissions. `registers` belongs to `branches`. | [BranchService](../src/server/bll/branchService.js) resolves the assigned branch, HQ access and active register. |
+| Catalog and inventory | `products` links to categories, units and suppliers. `product_units` defines pack conversions. `branch_suppliers` associates suppliers with branches. | CN01 uses inventory fields on `products`. Other branches use `branch_inventory` keyed by branch and product. [Inventory field writes](../src/server/dal/branchInventory.js) |
+| Physical stock | `product_batches` records product, branch, lot, expiry, quantity and unit cost. `stock_movements` records document reference, before, delta and after. | Lot balance and sellable balance serve different purposes. Expired units can remain physically present. [Lot repository](../src/server/dal/retailOpsRepositories.js) |
+| Warehouse | `purchases` → `purchase_items`. `purchase_receipts` → `purchase_receipt_items`. `supplier_payables` can reference a receipt or a directly confirmed purchase. `supplier_payments`, `supplier_returns` and `supplier_credits` track settlement. | Reconcile quantity in base units and money in VND at confirmation. [WarehouseService](../src/server/bll/warehouseService.js) |
+| Transfers and counts | `stock_transfers` links source and destination branches. `stock_transfer_items` and `stock_transfer_batches` retain ordered, dispatched and received detail. `stock_audits` has items and count rounds. `batch_writeoffs` has disposal items. | New dispatches store the source weighted-average cost in `carrying_unit_cost`. Existing `unit_cost` fields retain the allocated lot costs. [Transfer repository](../src/server/dal/stockTransferRepository.js) |
+| Sales and cash | `orders` → `order_items` → `order_item_batches`. `order_payments` retains each tender leg. `cashier_shifts` and `shift_cash_movements` identify the till and its inflows/outflows. | Order lines freeze prices, tax and pack quantities. Offline orders can record the capture time in `offline_sold_at` alongside `created_at` and `einvoice_issued_at`. Returns link to the original order and the cash-disbursing shift where applicable. [Sales repositories](../src/server/dal/salesRepositories.js) |
+| Offline cash adjustments | `shift_offline_adjustments` links one reconciled order to its original closed shift and approving manager. | Each row stores the cash leg amount, approval reason and posting time. Closing figures remain stored on `cashier_shifts`. |
+| Discounts and loyalty | `promotions` and `promotion_products` define promotion scope. `vouchers` and `voucher_redemptions` track usage. `customer_point_transactions` records member balance changes. | Approved `returns` and `return_items` carry refund, tax and point settlement data. A return line records `restocked_qty` for sellable inventory. Older rows can be reconciled using their stock-card entries. |
+| Audit and controls | `audit_logs` records operational actions. `pos_exception_logs` records POS exceptions. `tham_so` holds operational settings. | History and issued document snapshots support reconciliation and restore checks. |
+
+## How branch filtering works
+
+[Branch scope](../src/server/dal/branchScope.js) attaches request context using AsyncLocalStorage. Its scoped database wrapper binds registered table reads to the active branch, derives child ownership from a parent and projects branch-specific product balances. Temporary SQLite triggers enforce ownership on writes. Transfer records name two branches explicitly. A shared catalog identity by itself does not confer visibility to another branch's operating records.
+
+## Upgrade and recovery
+
+1. Determine the oldest supported table shape from [database.js](../src/server/dal/database.js). Add a column with `ensureColumn` before executing an index statement that references it.
+2. Supply defaults/backfills for old receipts and missing branch/register fields. Exercise initial creation, upgrade from populated history and a second startup against that same upgraded fixture.
+3. Compare foreign keys, order/tender totals, base-unit quantities and lots after upgrade. For a snapshot round trip, use two disposable databases. [Backup/restore service](../src/server/bll/systemService.js)
+4. Snapshot export sweeps expiry across branches and reads the operational table allowlist in the same transaction, using one Vietnamese business date. Restore verifies the snapshot's balances against its export date before sweeping lots that expired later.
+
+The [PostgreSQL ADR](adr/001-multistore-postgres-readiness.md) records a proposed adapter. The executable adapter supports SQLite. See [domain rules](domain-rules.md) for valuation, branch and date constraints.
+
+## Dữ liệu B2B và phục hồi
+
+- ERP lưu điều khoản NCC theo SKU tại `supplier_catalog_terms` và điều khoản đã chụp khi gửi PO tại `b2b_purchase_terms`. `suppliers.payment_terms_days` là nguồn kỳ hạn hiện có. Các cột bổ sung được tạo trước index.
+- `purchase_asns` và `purchase_asn_items` giữ chuyến giao và lô. GRN tham chiếu ASN và vị trí dòng kiểm hàng. Hóa đơn theo ASN nằm trong `supplier_invoices` và `supplier_invoice_items`. `three_way_matches` tham chiếu GRN, hóa đơn và công nợ, còn `debit_notes` giữ lý do, số tiền, nguồn và phản hồi credit. Các liên kết đi qua cùng chi nhánh PO.
+- Cả hai SQLite có `b2b_inbox_events` và `b2b_outbox_events`, chứa mã đối tác, mã chi nhánh, mã liên kết và trạng thái gửi. Gateway lưu thêm `gateway_orders`, `gateway_asns`, `gateway_invoices` và `gateway_debit_notes` trong volume riêng.
+- Bản sao JSON ERP gồm toàn bộ bảng B2B và kiểm tra liên kết chi nhánh khi nhập lại. Bản sao cũ có thể thiếu các bảng mới. Khi phục hồi cả hai dịch vụ, dùng bản sao ERP và bản sao SQLite Gateway cùng mốc vận hành. Khóa HMAC và mật khẩu thuộc cấu hình môi trường. [Lược đồ và kiểm tra ownership](../src/server/b2b/erpSchema.js) · [Kiểm thử round-trip](../tests/b2b-core.test.js)

@@ -817,8 +817,8 @@ class SupplierOpsRepository {
       .prepare(
         `INSERT INTO purchase_receipts (
            id, purchase_id, supplier_id, received_by, approved_by,
-           total_received_amount, status, note, created_at, confirmed_at
-         ) VALUES (?, ?, ?, ?, NULL, ?, 'ChoDuyet', ?, ?, NULL)`,
+           total_received_amount, status, note, created_at, confirmed_at, b2b_asn_id
+         ) VALUES (?, ?, ?, ?, NULL, ?, 'ChoDuyet', ?, ?, NULL, ?)`,
       )
       .run(
         id,
@@ -828,12 +828,13 @@ class SupplierOpsRepository {
         header.total_received_amount,
         header.note || '',
         nowIso,
+        header.b2b_asn_id ?? null,
       );
     const ins = this.db.prepare(
       `INSERT INTO purchase_receipt_items (
          receipt_id, product_id, ordered_qty, received_qty, rejected_qty,
-         unit_cost, batch_code, mfg_date, expiry_date, qc_note
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         unit_cost, batch_code, mfg_date, expiry_date, qc_note, b2b_asn_line_no, b2b_qc_override
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const it of items) {
       ins.run(
@@ -847,6 +848,8 @@ class SupplierOpsRepository {
         it.mfg_date || '',
         it.expiry_date || '',
         it.qc_note || '',
+        it.b2b_asn_line_no ?? null,
+        it.b2b_qc_override || '',
       );
     }
     return this.findGrnById(id);

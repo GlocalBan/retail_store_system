@@ -216,6 +216,8 @@ class SupplierRepository {
       this.db
         .prepare(
           `SELECT s.id, s.name, s.phone, s.category_group, s.areas, s.payment_terms_days, s.status, s.created_at,
+                  s.lead_time_days, s.min_shelf_life_pct, s.b2b_endpoint_url, s.b2b_partner_code, s.b2b_enabled,
+                  s.b2b_price_tolerance_pct, s.b2b_qty_tolerance_pct,
                   (SELECT COUNT(*) FROM products p WHERE p.supplier_id = s.id) AS product_count,
                   (SELECT COUNT(*) FROM purchases pu WHERE pu.supplier_id = s.id) AS purchase_count
            FROM suppliers s WHERE s.id = ?`,
