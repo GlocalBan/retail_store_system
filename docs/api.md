@@ -22,6 +22,8 @@ Public endpoints include `GET /api/health` and `GET /api/store-config`. Protecte
 
 Expected error statuses include 400 for invalid quantities or insufficient POS stock, 401 for an invalid session, 403 for a denied action, 404 for missing records and 409 for conflicting state. A cash sale without a current shift returns 409 with code `OPEN_SHIFT_REQUIRED`. Use the returned `error.code` and `error.message` for UI handling. [Business errors](../src/server/bll/errors.js) · [Checkout and returns](../src/server/bll/salesService.js)
 
+Khi chốt đơn hoặc đồng bộ POS offline, có thể gửi khóa qua header `Idempotency-Key` hoặc trường `idempotencyKey` của nội dung thanh toán. Với `/api/pos/offline-reconcile`, trường này nằm trong `checkout`. Máy chủ bỏ khoảng trắng đầu cuối và bỏ qua giá trị rỗng. Hai giá trị khác nhau trả `409 IDEMPOTENCY_KEY_MISMATCH` trước khi ghi dữ liệu hoặc kiểm tra PIN đối chiếu. Máy chủ dùng tối đa 128 ký tự của khóa hợp lệ. Dùng lại cùng khóa cho giao dịch cũ để nhận lại đúng hóa đơn. Cùng khóa với nội dung xung đột trả `409 IDEMPOTENCY_KEY_CONFLICT`.
+
 Offline replay uses the checkout route with a provisional receipt identifier and quote. A stored conflict can suspend later queued orders. [Multi-store/offline tests](../tests/stage-c-multistore-offline.test.js) · [Domain rules](domain-rules.md)
 
 ## Tích hợp nhà cung cấp B2B

@@ -37,6 +37,15 @@ const PAYMENT_METHOD_LABELS = {
   SPLIT: 'Thanh toán kết hợp',
 };
 
+function resolveCheckoutIdempotencyKey(bodyKey, requestKey) {
+  const bodyValue = String(bodyKey ?? '').trim();
+  const requestValue = String(requestKey ?? '').trim();
+  assertRule(!bodyValue || !requestValue || bodyValue === requestValue,
+    'Khóa Idempotency-Key trong header và nội dung thanh toán không trùng khớp.',
+    409, 'IDEMPOTENCY_KEY_MISMATCH');
+  return (requestValue || bodyValue).slice(0, 128) || null;
+}
+
 function normalizeSplitPayments(input) {
   assertRule(Array.isArray(input) && input.length >= 2 && input.length <= 3,
     'Thanh toán kết hợp cần từ 2 đến 3 phương thức.', 400, 'INVALID_PAYMENT_LEGS');
@@ -1857,6 +1866,7 @@ class SalesService {
    * (7) Tăng used_count khuyến mãi & ghi audit_logs (ORDER_CHECKOUT)
    */
   checkout(actor, input, options = {}) {
+    const idempotencyKey = resolveCheckoutIdempotencyKey(input?.idempotencyKey, options.idempotencyKey);
     const rawItems = input?.items;
     assertRule(Array.isArray(rawItems) && rawItems.length >= 1, 'Giỏ hàng trống: vui lòng chọn tối thiểu 1 sản phẩm để thanh toán (BR-03).', 400);
 
@@ -1904,7 +1914,6 @@ class SalesService {
     const redeemPoints = parseRedeemPoints(input?.redeemPoints ?? input?.pointsRedeemed);
     const note = String(input?.note || '').trim();
     const paymentRef = paymentLegs ? paymentLegs[0].paymentRef : String(input?.paymentRef || '').trim();
-    const idempotencyKey = String(input?.idempotencyKey ?? options?.idempotencyKey ?? '').trim().slice(0, 128) || null;
     const offlineReceiptId = String(input?.offlineReceiptId || '').trim();
     const offlineSoldAt = input?.offlineSoldAt ?? null;
     const reconciliation = options.offlineReconciliation;
@@ -3207,6 +3216,7 @@ class SalesService {
 
 module.exports = {
   SalesService,
+  resolveCheckoutIdempotencyKey,
   calculateOrderPricing,
   computePromotionDiscount,
   PROMO_STATUS_LABELS,

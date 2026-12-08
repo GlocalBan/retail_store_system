@@ -14,66 +14,131 @@ on:
         type: boolean
         default: true
         description: Trigger DEPLOY_WEBHOOK_URL if secret is configured
+      release_tag:
+        description: Version tag to publish with release_sha
+        type: string
+      release_sha:
+        description: Commit SHA or tag object SHA pinned by the tag push
+        type: string
 
-permissions:
-  contents: read
-  packages: write
+permissions: {}
 
 concurrency:
-  group: cd-${{ github.ref }}
+  group: cd-${{ github.ref }}-${{ inputs.release_tag || 'default' }}
   cancel-in-progress: false
 
 jobs:
+  dispatch-tag-release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !github.event.deleted
+    permissions:
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Dispatch tag release through main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          gh workflow run cd.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            --raw-field "release_tag=$RELEASE_TAG" --raw-field "release_sha=$RELEASE_SHA"
+
   verify-release:
-    if: github.event_name != 'workflow_run'
+    if: >-
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_sha != '') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      RELEASE_TAG: ${{ inputs.release_tag }}
+    outputs:
+      tested_sha: ${{ steps.source.outputs.sha }}
+      version_tag: ${{ steps.source.outputs.version_tag }}
     steps:
+      - name: Validate requested release ref
+        id: ref
+        env:
+          EVENT_SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+          TAG_SHA: ${{ inputs.release_sha }}
+        run: |
+          requested_sha="$EVENT_SHA"
+          if [[ -n "$RELEASE_TAG" || -n "$TAG_SHA" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch || "$RELEASE_TAG" != v* || ! "$TAG_SHA" =~ ^[0-9a-f]{40}$ ]] ||
+               ! git check-ref-format "refs/tags/$RELEASE_TAG"; then
+              echo 'A version tag release requires a valid v* tag and its event SHA.' >&2
+              exit 1
+            fi
+            requested_sha="$TAG_SHA"
+          fi
+          if [[ ! "$requested_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo 'A valid release SHA is required.' >&2
+            exit 1
+          fi
+          printf 'sha=%s\n' "$requested_sha" >> "$GITHUB_OUTPUT"
+
       - name: Checkout repository
         uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.ref.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Verify commit provenance
+        id: source
+        env:
+          REQUESTED_SHA: ${{ steps.ref.outputs.sha }}
+        run: |
+          release_commit="$REQUESTED_SHA"
+          if [[ -n "$RELEASE_TAG" ]]; then
+            release_commit="$(git rev-parse --verify "$REQUESTED_SHA^{commit}")"
+            tag_commit="$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")"
+            if [[ "$tag_commit" != "$release_commit" ]]; then
+              echo 'The version tag no longer points to the requested release commit.' >&2
+              exit 1
+            fi
+          fi
+          if [[ "$(git rev-parse HEAD)" != "$release_commit" ]]; then
+            echo 'The checkout does not match the release commit.' >&2
+            exit 1
+          fi
+          if [[ "$(git rev-parse --is-shallow-repository)" != false ]] ||
+             ! git merge-base --is-ancestor "$release_commit" refs/remotes/origin/main; then
+            echo 'The release commit must be in the complete history of main.' >&2
+            exit 1
+          fi
+          printf 'sha=%s\n' "$release_commit" >> "$GITHUB_OUTPUT"
+          if [[ "$RELEASE_TAG" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
+            printf 'version_tag=%s\n' "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Node.js 24
+        if: github.event_name != 'workflow_run'
         uses: actions/setup-node@v4
         with:
           node-version: '24'
           cache: 'npm'
 
       - name: Install dependencies
+        if: github.event_name != 'workflow_run'
         run: npm ci
 
       - name: Run syntax lint
+        if: github.event_name != 'workflow_run'
         run: npm run lint
 
       - name: Run automated test suites
+        if: github.event_name != 'workflow_run'
         run: npm test
-
-  build-and-publish:
-    needs: [verify-release]
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    if: >-
-      always() &&
-      !cancelled() &&
-      ((github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
-       (github.event_name != 'workflow_run' && needs.verify-release.result == 'success'))
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
-
-      - name: Extract Docker metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/${{ github.repository }}
-          tags: |
-            type=raw,value=latest,enable=${{ github.ref_name == 'main' }}
-            type=semver,pattern={{version}}
-            type=sha,prefix=sha-
 
       - name: Build local Docker image for smoke test
         uses: docker/build-push-action@v7
@@ -85,7 +150,6 @@ jobs:
           push: false
           tags: retailflow:smoke
           cache-from: type=gha
-          cache-to: type=gha,mode=max
 
       - name: Smoke test Docker container healthcheck
         run: |
@@ -109,14 +173,57 @@ jobs:
           echo "Container healthcheck timed out"
           exit 1
 
+  publish:
+    needs: verify-release
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      needs.verify-release.result == 'success' && needs.verify-release.outputs.tested_sha != ''
+    environment: ghcr-release
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      TESTED_SHA: ${{ needs.verify-release.outputs.tested_sha }}
+    steps:
+      - name: Checkout tested commit
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.TESTED_SHA }}
+
+      - name: Confirm tested commit
+        id: source
+        run: |
+          if [[ ! "$TESTED_SHA" =~ ^[0-9a-f]{40}$ || "$(git rev-parse HEAD)" != "$TESTED_SHA" ]]; then
+            echo 'The checkout does not match the tested commit.' >&2
+            exit 1
+          fi
+          printf 'short_sha=%s\n' "${TESTED_SHA:0:7}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=raw,value=latest,enable=${{ inputs.release_tag == '' }}
+            type=semver,pattern={{version}},value=${{ needs.verify-release.outputs.version_tag }},enable=${{ needs.verify-release.outputs.version_tag != '' }}
+            type=raw,value=sha-${{ steps.source.outputs.short_sha }}
+          labels: |
+            org.opencontainers.image.revision=${{ env.TESTED_SHA }}
+
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          username: ${{ vars.GHCR_PUBLISH_USERNAME }}
+          password: ${{ secrets.GHCR_PUBLISH_TOKEN }}
 
       - name: Build and push Docker image to GHCR
+        id: image
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -126,6 +233,17 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Record verified release
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: |
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo 'The published image did not return a valid digest.' >&2
+            exit 1
+          fi
+          printf 'Tested commit: `%s`\nPublished GHCR digest: `%s`\n' "$TESTED_SHA" "$IMAGE_DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Trigger optional deploy webhook
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.deploy_webhook }}
