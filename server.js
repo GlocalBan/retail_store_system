@@ -46,6 +46,7 @@ function isAllowedStaticRelativePath(relativeTarget) {
 function createServer(options = {}) {
   const db = options.db || openDatabase(options.dbPath);
   const handleApi = createApiRouter(db, options);
+  const apiOnly = options.apiOnly ?? (process.env.RETAILFLOW_API_ONLY === '1');
 
   const server = http.createServer((req, res) => {
     let urlObj;
@@ -68,6 +69,7 @@ function createServer(options = {}) {
     // Strict allowlist: never expose server.js, package.json, metadata.json, src/server, data, tests, scripts, or dotfiles
     const relativeTarget = path.relative(__dirname, target);
     if (
+      apiOnly ||
       !target.startsWith(__dirname + path.sep) ||
       !isAllowedStaticRelativePath(relativeTarget) ||
       !MIME_TYPES[path.extname(target)]

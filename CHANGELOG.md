@@ -8,7 +8,11 @@
 - Bổ sung sổ inbox/outbox, gửi lại có backoff, hàng lỗi cần xử lý và màn hình theo dõi. Backup/restore ERP bảo toàn chứng từ và kiểm tra liên kết chi nhánh B2B.
 - Bổ sung Docker Compose cho ERP và Gateway với hai volume, kiểm tra SQLite và worker, shutdown có checkpoint WAL. Image mặc định vẫn phục vụ ERP ở cổng 3000.
 
+- Repository guidance for planning, implementing and independently reviewing multi-store changes with Codex Business and Antigravity Pro. The [handoff procedure](docs/dual-agent-workflow.md) records the writer, verification evidence and outstanding findings.
+
 ### Changed
+
+- Tách stack Docker mặc định thành Nginx, API Node.js và dịch vụ kiểm tra, sao lưu SQLite. Supplier Gateway dùng profile `b2b`. CD phát hành target `standalone` ở cổng 3000.
 
 ### Fixed
 

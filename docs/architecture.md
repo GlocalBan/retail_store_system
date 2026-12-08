@@ -20,7 +20,13 @@ sequenceDiagram
 
 ERP lưu sổ tồn, giá vốn và công nợ. Gateway lưu bản sao thương mại của PO và các chứng từ do NCC phát hành hoặc xử lý. Một deployment Gateway xác thực một mã đối tác. Hai bên giữ cùng mã chi nhánh, phiên bản PO và mã liên kết. Bên nhận ghi inbox và nghiệp vụ trong một giao dịch SQLite. Bên gửi ghi outbox cùng giao dịch nghiệp vụ và thực hiện HTTP sau khi commit. Sự kiện lỗi hết lượt thử giữ thứ tự xử lý trong cùng PO cho tới khi được gửi lại. [Giao vận](../src/server/b2b/transport.js) · [Gateway](../services/supplier-gateway/server.js)
 
-Compose nối hai dịch vụ bằng bridge riêng, xuất cổng loopback và tách mỗi DB trong một volume. ERP giữ mặc định cổng nội bộ 3000 cho CD. Cả hai image chạy bằng `node`, khóa hệ thống tệp gốc, kiểm tra đọc/ghi SQLite và worker. Khi dừng, mỗi dịch vụ kết thúc HTTP, chờ worker và checkpoint WAL. Kiểm thử stack bằng `node scripts/verify-b2b-compose.cjs`. [Compose](../docker-compose.yml)
+Profile Compose `b2b` thêm Gateway lên mạng `retailflow-web` và dùng volume SQLite riêng. ERP và Gateway chạy bằng `node`, kiểm tra SQLite và worker. Khi dừng, hai tiến trình kết thúc HTTP, chờ worker và checkpoint WAL. Kiểm thử profile bằng `node scripts/verify-b2b-compose.cjs`. [Compose](../docker-compose.yml)
+
+## Triển khai Docker
+
+Stack mặc định gồm Nginx `frontend` ở host 8080, Node.js `backend` ở cổng nội bộ 3000 và dịch vụ `db` kiểm tra, sao lưu SQLite. Nginx phục vụ tài nguyên trình duyệt và chuyển `/api/` sang backend. Health của frontend đi qua cùng upstream để Docker đợi API sẵn sàng sau restart. SQLite nhúng trong backend mở volume `retailflow_db_data`, còn `db` sao lưu volume đó vào `retailflow_db_backups`. Mạng nội bộ `retailflow-net` nối backend và dịch vụ sao lưu. [Nginx](../docker/frontend/nginx.conf) · [Quản lý SQLite](../docker/db/entrypoint.sh)
+
+CD phát hành target `standalone` cho các triển khai dùng một image, giữ cả giao diện và API trên cổng 3000. Compose dùng target `backend` dành cho API. [Dockerfile backend](../docker/backend/Dockerfile)
 
 ## Follow a sale
 
@@ -40,7 +46,7 @@ The [service worker](../sw.js) caches the browser shell and static assets. API r
 
 | Change | Starting point | Adjacent contract |
 |---|---|---|
-| Browser navigation, Vietnamese UI or keyboard workflow | [Layout](../src/layout), [features](../src/features) and [events](../src/events) | [Shared UI helpers](../src/shared/ui.js) |
+| Browser navigation, Vietnamese UI or keyboard workflow | [Layout](../src/layout), [features](../src/features) and [events](../src/events) | [Design system](design-system.md) |
 | HTTP payload, permission or status | [Routes](../src/server/routes/api.js) and [middleware](../src/server/middleware/rbac.js) | [API](api.md) |
 | Retail decision or accounting rule | [Business services](../src/server/bll) | [Domain rules](domain-rules.md) |
 | Storage ownership, schema or upgrade order | [Repositories and database initialization](../src/server/dal) | [Database](database.md) |
@@ -56,4 +62,4 @@ Use Node.js 24 or later and npm. The CI dependency installation is `npm ci`. Sta
 | `npm run test:audit` | Targeted [Stage A regression suite](../tests/audit-f01-f14-regression.test.js). |
 | `npm run test:browser` | Real installed Chromium, Chrome or Edge via DevTools against a disposable application instance. The [runner](../tests/browser.cjs) writes screenshots into `preview/`. |
 
-There is no typecheck script in the manifest. [ROADMAP / ASSUMPTION] A dedicated type check would require a separate decision about typed sources or JavaScript annotations.
+There is no typecheck script in the manifest. [ROADMAP / ASSUMPTION] A dedicated type check would require a separate decision about typed sources or JavaScript annotations. Operational instructions for contributors live in [AGENTS.md](../AGENTS.md).

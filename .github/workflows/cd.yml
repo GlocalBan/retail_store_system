@@ -79,6 +79,8 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          file: docker/backend/Dockerfile
+          target: standalone
           load: true
           push: false
           tags: retailflow:smoke
@@ -116,6 +118,8 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          file: docker/backend/Dockerfile
+          target: standalone
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

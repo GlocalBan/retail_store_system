@@ -19,7 +19,8 @@ const password = randomBytes(24).toString('hex');
 const partnerId = 'B2B-PROBE';
 const env = { ...process.env, JWT_SECRET: randomBytes(32).toString('hex'), B2B_WEBHOOK_SECRET: randomBytes(32).toString('hex'),
   SUPPLIER_OPERATOR_PASSWORD: password, B2B_PARTNER_ID: partnerId, B2B_POLL_MS: '250', B2B_RETRY_MS: '1000',
-  ERP_HOST_PORT: erpHostPort, SUPPLIER_HOST_PORT: supplierHostPort, ERP_PORT: '3000', SUPPLIER_PORT: '4174' };
+  FRONTEND_PORT: erpHostPort, SUPPLIER_HOST_PORT: supplierHostPort, DB_FILENAME: 'retailflow.db',
+  B2B_GATEWAY_URL: 'http://supplier-gateway:4174', B2B_ERP_URL: 'http://backend:3000', COMPOSE_PROFILES: '' };
 const erpUrl = 'http://127.0.0.1:' + erpHostPort;
 const gatewayUrl = 'http://127.0.0.1:' + supplierHostPort;
 
@@ -28,7 +29,7 @@ function docker(args, stream = false) {
 }
 
 function compose(args, stream = false) {
-  return docker(['compose', '--env-file', envFile, '-p', project, ...args], stream);
+  return docker(['compose', '--env-file', envFile, '-p', project, '--profile', 'b2b', ...args], stream);
 }
 
 async function health(url) {
@@ -54,7 +55,7 @@ async function main() {
     console.log('PASS docker compose build');
     started = true;
     compose(['up', '-d', '--wait', '--wait-timeout', '80'], true);
-    for (const [service, url] of [['retailflow-erp', erpUrl], ['supplier-gateway', gatewayUrl]]) {
+    for (const [service, url] of [['backend', erpUrl], ['supplier-gateway', gatewayUrl]]) {
       const result = await health(url);
       const container = compose(['ps', '-q', service]).trim();
       const options = docker(['inspect', '--format',
@@ -68,12 +69,14 @@ async function main() {
 
     // The existing CD smoke runs ERP alone on container port 3000 with only JWT_SECRET.
     const probe = project + '-standalone';
-    const image = compose(['images', '-q', 'retailflow-erp']).trim();
+    const image = project + ':standalone';
+    docker(['build', '-f', 'docker/backend/Dockerfile', '--target', 'standalone', '-t', image, '.'], true);
     docker(['run', '-d', '--rm', '--name', probe, '-p', '127.0.0.1:0:3000', '--env', 'JWT_SECRET', image]);
     try {
       const mapping = docker(['port', probe, '3000/tcp']).trim();
       assert.match(mapping, /^127\.0\.0\.1:\d+$/);
       await health('http://' + mapping);
+      assert.equal((await fetch('http://' + mapping + '/')).status, 200);
       console.log('PASS existing CD standalone contract on container port 3000');
     } finally {
       docker(['stop', probe]);
