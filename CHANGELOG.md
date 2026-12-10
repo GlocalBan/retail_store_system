@@ -16,6 +16,8 @@
 
 ### Fixed
 
+- Trả lỗi tạm thời `503 DB_BUSY_RETRYABLE` và `Retry-After` khi SQLite bận để POS có thể gửi lại cùng khóa giao dịch.
+- Kiểm tra `page` và `limit` của nhật ký audit trước khi truy vấn SQLite. Đầu vào không hợp lệ trả `400`.
 - Scoped expiry sweeps to one branch and made lot, stock and ledger updates atomic.
 - Reconciled expiring lots in every branch before exporting a backup.
 - Kept offline orders reserved against the cached catalog until a server refresh includes them.
@@ -30,6 +32,9 @@
 
 ### Security
 
+- Chạy Nginx frontend dưới UID riêng với root filesystem chỉ đọc, cổng nội bộ không đặc quyền và không giữ Linux capability.
+- Bỏ toàn bộ capability của backend Compose và giới hạn capability của dịch vụ SQLite cho bước chuẩn bị volume và hạ UID/GID.
+- Chạy kiểm tra Compose ba tầng trong CI và trước khi CD phát hành, pin GitHub Actions theo commit SHA và giới hạn checkout giữ thông tin xác thực cho job đồng bộ tạo PR.
 - Production dùng CLI để cấp quản trị viên đầu tiên, bỏ seed tài khoản và giao dịch demo, đồng thời từ chối placeholder JWT và khóa lặp đơn giản.
 - Luồng đồng bộ nguồn yêu cầu SHA và mở PR từ nhánh đồng bộ riêng. Workflow dừng khi nhánh đích thiếu bảo vệ.
 - Added project-scoped Codex sandbox, approval and shell environment defaults for trusted workspaces. See the [runtime configuration](.codex/config.toml).

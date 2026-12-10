@@ -18,6 +18,15 @@ function isValidCalendarYmd(str) {
   return dt.getUTCFullYear() === y && dt.getUTCMonth() + 1 === m && dt.getUTCDate() === d;
 }
 
+function auditPaginationInteger(value, field, fallback) {
+  const raw = String(value ?? '').trim();
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  assertRule(/^[+-]?\d+$/.test(raw) && Number.isSafeInteger(parsed),
+    `Tham số ${field} phải là số nguyên trong phạm vi hỗ trợ.`, 400, 'INVALID_AUDIT_PAGINATION');
+  return parsed || fallback;
+}
+
 const SUPPORTED_BACKUP_VERSIONS = new Set(['retailflow-sqlite-v1', 'retailflow-sqlite-v2']);
 const REQUIRED_BACKUP_KEYS = ['thamSo', 'categories', 'units', 'products'];
 
@@ -260,14 +269,18 @@ class SystemService {
     if (fromDate && toDate) {
       assertRule(fromDate <= toDate, 'Khoảng thời gian không hợp lệ: "Từ ngày" phải nhỏ hơn hoặc bằng "Đến ngày".', 400);
     }
+    const page = Math.max(auditPaginationInteger(query.page, 'page', 1), 1);
+    const limit = Math.min(Math.max(auditPaginationInteger(query.limit, 'limit', 15), 1), 100);
+    assertRule(Number.isSafeInteger((page - 1) * limit),
+      'Vị trí bắt đầu trang vượt phạm vi hỗ trợ.', 400, 'INVALID_AUDIT_PAGINATION');
     return this.repos.auditLogs.query({
       search: query.search || '',
       action: query.action || '',
       actor: query.actor || '',
       fromDate,
       toDate,
-      page: query.page || 1,
-      limit: query.limit || 15,
+      page,
+      limit,
     });
   }
 

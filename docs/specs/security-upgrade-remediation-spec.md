@@ -25,15 +25,15 @@
 | RF-03 | High | Open · bản vá cục bộ đã kiểm tĩnh | [#26](https://github.com/GlocalBan/retail_store_system/issues/26) | `.github/workflows/sync.yml:3`, `tests/wave1-security-blockers.test.js` | 1 |
 | RF-04 | High | Đã kiểm bản vá trên baseline Wave 1. Chờ cấu hình `ghcr-release` và quyền package trước merge | [#27](https://github.com/GlocalBan/retail_store_system/issues/27) | `.github/workflows/cd.yml`, `tests/wave2-release-pos-security.test.js` | 2 |
 | RF-05 | High | Đã vá và kiểm cục bộ | [#27](https://github.com/GlocalBan/retail_store_system/issues/27) | `src/server/routes/api.js`, `src/server/bll/salesService.js`, `tests/wave2-release-pos-security.test.js` | 2 |
-| RF-06 | Medium | Open | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `docker-compose.yml`, `docker/frontend/Dockerfile` | 3 |
-| RF-07 | Medium | Open | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `.github/workflows/ci.yml:43`, `.github/workflows/cd.yml:78`, `scripts/verify-3tier-compose.cjs:69` | 3 |
-| RF-08 | Medium | Open | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `.github/workflows/ci.yml:21`, `.github/workflows/cd.yml:32`, `.github/workflows/sync.yml:11` | 3 |
-| RF-09 | Medium | Open | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `src/server/dal/dbAdapter.js:12`, `src/server/middleware/rbac.js:27`, `tests/step2-retail-invariants.test.js:106` | 3 |
+| RF-06 | Medium | `L1_RUNTIME` · Compose cô lập | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `docker-compose.yml`, `docker/frontend/Dockerfile` | 3 |
+| RF-07 | Medium | `L2_TEST_PROOF` · Hồi quy cấu hình gate | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `.github/workflows/ci.yml`, `.github/workflows/cd.yml`, `scripts/verify-3tier-compose.cjs` | 3 |
+| RF-08 | Medium | `L3_STATIC_SOURCE` · SHA đối chiếu tag nguồn | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `.github/workflows/ci.yml`, `.github/workflows/cd.yml`, `.github/workflows/sync.yml` | 3 |
+| RF-09 | Medium | `L2_TEST_PROOF` · Lỗi khóa và retry | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `src/server/dal/dbAdapter.js`, `src/server/middleware/rbac.js`, `tests/step2-retail-invariants.test.js` | 3 |
 | RF-10 | Medium | `L2_TEST_PROOF` · Diễn tập hai chiều | [#28](https://github.com/GlocalBan/retail_store_system/issues/28) | `tests/b2b-dual-service.test.js` | 4 |
 | RF-11 | Medium | Proxy cô lập đã kiểm, ingress triển khai `NOT_VERIFIED` | [#28](https://github.com/GlocalBan/retail_store_system/issues/28) | `docker/frontend/nginx.conf`, `scripts/verify-3tier-compose.cjs` | 4 |
-| RF-12 | Low | Open | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `src/server/dal/repositories.js:277` | 3 |
+| RF-12 | Low | `L2_TEST_PROOF` · Kiểm tra số nguyên | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `src/server/bll/systemService.js`, `tests/step3-web-storage-controls.test.js` | 3 |
 
-`tests/step2-retail-invariants.test.js` và `tests/step3-web-storage-controls.test.js` cung cấp bằng chứng hồi quy từ working tree của lần audit. Hai tệp này chưa nằm trong commit HEAD của baseline.
+`tests/step2-retail-invariants.test.js` và `tests/step3-web-storage-controls.test.js` cung cấp bằng chứng hồi quy cho các hợp đồng API và dữ liệu.
 
 ## 3. Đặc tả triển khai theo wave
 
@@ -111,6 +111,7 @@ Production vẫn **BLOCKED**. Issue [#26](https://github.com/GlocalBan/retail_st
 - **Hợp đồng đích.** Mỗi service chạy với UID, capability và vùng ghi cần thiết. Phần ghi của frontend được giới hạn cho các đường dẫn runtime cần thiết. Backend, DB và cron backup giữ được quyền trên volume được cấp. Mạng và cổng publish giữ ranh giới đã được phê duyệt.
 - **Phạm vi tối thiểu.** `docker-compose.yml`, `docker/frontend/Dockerfile`, `docker/frontend/nginx.conf`, các tệp Docker trực tiếp chịu ảnh hưởng và `scripts/verify-3tier-compose.cjs`.
 - **Hồi quy và nghiệm thu.** `docker compose config --quiet` và `node scripts/verify-3tier-compose.cjs --browser --security` với cấu hình dùng một lần. Ghi UID master/worker, capability, quyền ghi, health, network, probe proxy và kết quả backup/restore. Hoàn tất khi ba service healthy và quyền thực tế khớp hợp đồng đã duyệt.
+- **Bằng chứng Round 2 · `L1_RUNTIME`.** `node scripts/verify-3tier-compose.cjs --security` thoát 0 trên project cô lập. Cả ba service healthy. Backend và tiến trình phục vụ SQLite chạy UID `1000`. Compose bỏ capability mặc định và chỉ cấp `CHOWN`, `SETGID`, `SETUID` cho dịch vụ `db`. Khi bỏ cả ba quyền, bước khởi tạo dừng tại `chown`. Nginx trả `404` cho `/src/server/dal/database.js`, `/data/` và `/.env`. Checkout, sao lưu, restart và restore đạt.
 
 #### RF-07 — Release gate của Compose ba tầng
 
@@ -118,6 +119,7 @@ Production vẫn **BLOCKED**. Issue [#26](https://github.com/GlocalBan/retail_st
 - **Hợp đồng đích.** Thay đổi Docker, proxy hoặc runtime liên quan phải có kết quả Compose trên cùng SHA trước publish. Gate kiểm startup, đường dẫn nội bộ bị chặn, giao dịch qua proxy và backup/restore bằng volume riêng.
 - **Phạm vi tối thiểu.** `.github/workflows/ci.yml`, `.github/workflows/cd.yml` và `scripts/verify-3tier-compose.cjs`. Giữ smoke test hiện hành cho image `standalone`.
 - **Hồi quy và nghiệm thu.** Chạy verifier ba tầng và kiểm đường publish khi gate đạt hoặc lỗi. Hoàn tất khi lỗi verifier chặn phát hành, log gắn đúng SHA và project/volume thử được dọn dù kết quả đạt hay lỗi.
+- **Cấu hình đã áp dụng.** Job CI `production-smoke` và CD `verify-release` chạy verifier Compose có kiểm tra bảo mật. CD so `HEAD` với SHA đã qua kiểm tra provenance trước khi chạy verifier. Verifier tự tạo JWT ngẫu nhiên và dùng volume thử. Bước `always()` dọn project và kiểm đếm tài nguyên còn lại. Job `publish` vẫn phụ thuộc kết quả thành công của `verify-release`.
 
 #### RF-08 — Actions và credential checkout
 
@@ -125,18 +127,19 @@ Production vẫn **BLOCKED**. Issue [#26](https://github.com/GlocalBan/retail_st
 - **Hợp đồng đích.** Mỗi action bên ngoài tham chiếu commit SHA đã duyệt, có thể đối chiếu với phiên bản nguồn. Checkout chỉ giữ credential khi một thao tác Git xác thực đã được phê duyệt thực sự cần tới nó.
 - **Phạm vi tối thiểu.** `.github/workflows/ci.yml`, `.github/workflows/cd.yml`, `.github/workflows/sync.yml`. Phối hợp với hợp đồng quyền của RF-03 và RF-04.
 - **Hồi quy và nghiệm thu.** Quét tất cả `uses:` và checkout trong workflow. Kiểm CI, publish thử và sync PR được duyệt với quyền theo job. Hoàn tất khi danh sách SHA có bằng chứng nguồn và mỗi trường hợp giữ credential có lý do được duyệt.
+- **Cấu hình đã áp dụng.** 17 tham chiếu dùng SHA đủ 40 ký tự trong `ci.yml`, `cd.yml` và `sync.yml`, với tag phiên bản đối chiếu từ repo action. Chỉ checkout của job sync giữ thông tin xác thực để push nhánh `sync/upstream-<sha>` và mở PR. Job CI dùng `contents: read`, xác minh và publish CD dùng `contents: read`, dispatch tag dùng `actions: write`.
 
 #### RF-09 — Hợp đồng retry khi SQLite bận
 
 - **Nguyên nhân.** Hồi quy với hai kết nối SQLite xác nhận `SQLITE_BUSY` mã 5 chuyển thành HTTP `500 INTERNAL_ERROR`. Thao tác bị chặn giữ nguyên tồn và sổ kho. Đây là lỗi tranh khóa ở tầng lưu trữ.
-- **Hợp đồng đích.** Khi hết thời gian chờ khóa, API trả lỗi tạm thời với mã nghiệp vụ ổn định và quy tắc retry được ghi trong tài liệu API. Đề xuất HTTP `503` cho lỗi SQLite bận. Retry một thao tác ghi dùng lại cùng khóa idempotency nếu route hỗ trợ. Lỗi ngoài tranh khóa giữ cách xử lý hiện hành.
+- **Hợp đồng đã áp dụng trong working tree.** Tranh chấp khóa SQLite trả `503 DB_BUSY_RETRYABLE`, `Retry-After: 1` và `error.retryable: true`. Gửi lại thao tác ghi với cùng nội dung và khóa idempotency nếu route hỗ trợ. Lỗi ngoài tranh khóa giữ cách xử lý hiện hành.
 - **Phạm vi tối thiểu.** `src/server/dal/dbAdapter.js`, `src/server/middleware/rbac.js`, `tests/step2-retail-invariants.test.js` và `docs/api.md`.
 - **Hồi quy và nghiệm thu.** `npm run test:step2` và `npm test`. Giữ mọi assertion tồn/lô/sổ kho của ca khóa, cập nhật kỳ vọng HTTP theo hợp đồng mới và đối chiếu kết quả sau khi nhả khóa. Hoàn tất khi lần ghi bị chặn không để lại dữ liệu dở dang và retry hợp lệ hoàn thành một lần.
 
 #### RF-12 — Số nguyên trong phân trang audit log
 
 - **Nguyên nhân.** DAL giới hạn miền giá trị nhưng vẫn bind số thập phân vào `LIMIT` hoặc `OFFSET`. Baseline ghi nhận `500` với limit thập phân và `200` với page thập phân ở một trường hợp.
-- **Hợp đồng đích.** `page` và `limit` hiệu lực là số nguyên hữu hạn trong miền được hỗ trợ. Phản hồi cho giá trị ngoài hợp đồng có thể dự đoán được. Đề xuất trả `400` cho số thập phân và giữ hành vi mặc định, giới hạn hiện tại cho số nguyên hợp lệ.
+- **Hợp đồng đã áp dụng trong working tree.** Từ chối số thập phân, định dạng sai và giá trị khiến vị trí trang vượt phạm vi số nguyên an toàn với `400 INVALID_AUDIT_PAGINATION`. Giữ mặc định, giới hạn và thứ tự hiện hành cho số nguyên hợp lệ.
 - **Phạm vi tối thiểu.** `src/server/routes/api.js`, `src/server/bll/systemService.js` hoặc `src/server/dal/repositories.js` tại tầng sở hữu validate, cùng `tests/step3-web-storage-controls.test.js` và `docs/api.md`.
 - **Hồi quy và nghiệm thu.** `npm run test:step3` và `npm test`. So giá trị vắng, số nguyên biên, số thập phân, không hữu hạn và lớn ngoài miền. Duy trì quyền truy cập và thứ tự kết quả. Hoàn tất khi ca đầu vào sai không trả `500` vì lỗi kiểu SQLite.
 

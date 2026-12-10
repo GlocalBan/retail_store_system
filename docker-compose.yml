@@ -4,10 +4,16 @@ services:
       context: .
       dockerfile: docker/frontend/Dockerfile
     init: true
+    read_only: true
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
+    tmpfs:
+      - /tmp:uid=101,gid=101,mode=0700,noexec,nosuid,nodev
+      - /var/cache/nginx:uid=101,gid=101,mode=0700,noexec,nosuid,nodev
     ports:
-      - "127.0.0.1:${FRONTEND_PORT:-8080}:80"
+      - "127.0.0.1:${FRONTEND_PORT:-8080}:8080"
     networks:
       - retailflow-web
     depends_on:
@@ -21,6 +27,8 @@ services:
       target: backend
     init: true
     read_only: true
+    cap_drop:
+      - ALL
     security_opt:
       - no-new-privileges:true
     stop_grace_period: 20s
@@ -53,6 +61,13 @@ services:
       dockerfile: docker/db/Dockerfile
     init: true
     read_only: true
+    cap_drop:
+      - ALL
+    # Repair ownership on existing volumes, then drop to the SQLite owner.
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
     security_opt:
       - no-new-privileges:true
     tmpfs:

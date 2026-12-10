@@ -56,9 +56,11 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       RELEASE_TAG: ${{ inputs.release_tag }}
+      COMPOSE_PROJECT_NAME: rf-omega-verify
+      COMMAND_TIMEOUT_SEC: '180'
     outputs:
       tested_sha: ${{ steps.source.outputs.sha }}
       version_tag: ${{ steps.source.outputs.version_tag }}
@@ -85,10 +87,11 @@ jobs:
           printf 'sha=%s\n' "$requested_sha" >> "$GITHUB_OUTPUT"
 
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.ref.outputs.sha }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Verify commit provenance
         id: source
@@ -119,8 +122,7 @@ jobs:
           fi
 
       - name: Set up Node.js 24
-        if: github.event_name != 'workflow_run'
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -137,11 +139,31 @@ jobs:
         if: github.event_name != 'workflow_run'
         run: npm test
 
+      - name: Verify isolated three-tier Compose stack
+        id: compose
+        env:
+          VERIFIED_SHA: ${{ steps.source.outputs.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$VERIFIED_SHA"
+          node scripts/verify-3tier-compose.cjs --security
+
+      - name: Tear down three-tier verification resources
+        if: always() && steps.compose.outcome != 'skipped'
+        run: |
+          JWT_SECRET="$(openssl rand -hex 32)"
+          export JWT_SECRET
+          timeout "${COMMAND_TIMEOUT_SEC}s" docker compose --env-file /dev/null down --volumes --remove-orphans
+          filter="label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
+          containers="$(docker container ls -aq --filter "$filter")"
+          networks="$(docker network ls -q --filter "$filter")"
+          volumes="$(docker volume ls -q --filter "$filter")"
+          test -z "$containers$networks$volumes"
+
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Build local Docker image for smoke test
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/backend/Dockerfile
@@ -187,9 +209,10 @@ jobs:
       TESTED_SHA: ${{ needs.verify-release.outputs.tested_sha }}
     steps:
       - name: Checkout tested commit
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.TESTED_SHA }}
+          persist-credentials: false
 
       - name: Confirm tested commit
         id: source
@@ -201,11 +224,11 @@ jobs:
           printf 'short_sha=%s\n' "${TESTED_SHA:0:7}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Extract Docker metadata
         id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
@@ -216,7 +239,7 @@ jobs:
             org.opencontainers.image.revision=${{ env.TESTED_SHA }}
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ vars.GHCR_PUBLISH_USERNAME }}
@@ -224,7 +247,7 @@ jobs:
 
       - name: Build and push Docker image to GHCR
         id: image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/backend/Dockerfile

@@ -9,7 +9,11 @@ const { tmpdir } = require('node:os');
 const { basename, dirname, join } = require('node:path');
 const { client, erpLogin, waitFor } = require('../tests/b2b-lifecycle.cjs');
 
-const project = 'retailflow-3tier-verify-' + randomBytes(5).toString('hex');
+const project = process.env.COMPOSE_PROJECT_NAME === 'rf-omega-verify'
+  ? 'rf-omega-verify' : 'retailflow-3tier-verify-' + randomBytes(5).toString('hex');
+const timeoutSeconds = Number(process.env.COMMAND_TIMEOUT_SEC ?? 240);
+assert.ok(Number.isSafeInteger(timeoutSeconds) && timeoutSeconds > 0 && timeoutSeconds <= 240,
+  'COMMAND_TIMEOUT_SEC must be an integer from 1 to 240.');
 const temp = mkdtempSync(join(realpathSync(tmpdir()), 'retailflow-3tier-'));
 const envFile = join(temp, 'isolated.env');
 writeFileSync(envFile, '# Use disposable local Compose configuration.\n');
@@ -22,7 +26,7 @@ const env = { ...process.env, COMPOSE_PROFILES: '', FRONTEND_PORT: port, DB_FILE
   BACKUP_INTERVAL_SECONDS: '2', BACKUP_RETENTION_DAYS: '1' };
 
 function docker(args, stream = false) {
-  return execFileSync('docker', args, { env, encoding: 'utf8', stdio: stream ? 'inherit' : 'pipe', timeout: 240000 });
+  return execFileSync('docker', args, { env, encoding: 'utf8', stdio: stream ? 'inherit' : 'pipe', timeout: timeoutSeconds * 1000 });
 }
 
 function compose(args, stream = false) {
@@ -31,7 +35,7 @@ function compose(args, stream = false) {
 }
 
 function sqlite(file, query) {
-  return compose(['exec', '-T', 'db', 'sqlite3', '-readonly', '-batch', '-cmd', '.timeout 3500', file, query]).trim();
+  return compose(['exec', '-T', '--user', '1000:1000', 'db', 'sqlite3', '-readonly', '-batch', '-cmd', '.timeout 3500', file, query]).trim();
 }
 
 async function probe(path, expected, options) {
@@ -64,7 +68,7 @@ function verifyBrowser() {
   const html = execFileSync(browser, ['--headless', '--disable-gpu', '--disable-background-networking', '--disable-extensions', '--no-first-run',
     '--disable-dev-shm-usage', ...(process.getuid?.() === 0 ? ['--no-sandbox'] : []), '--dump-dom',
     '--virtual-time-budget=5000', '--user-data-dir=' + join(temp, 'browser'), url],
-  { encoding: 'utf8', timeout: 30000, maxBuffer: 3 * 1024 * 1024 });
+  { encoding: 'utf8', timeout: Math.min(30000, timeoutSeconds * 1000), maxBuffer: 3 * 1024 * 1024 });
   assert.match(html, /id="login-form"/);
   console.log('PASS Chromium rendered the login form through Nginx');
 }
@@ -76,7 +80,7 @@ async function verifyProxyControls() {
     console.log('PASS proxy denies', path, response.status);
   }
   const redirect = await probe('/api', 308, { redirect: 'manual' });
-  assert.equal(new URL(redirect.headers.get('location'), url).pathname, '/api/');
+  assert.equal(redirect.headers.get('location'), '/api/');
   assert.equal((await probe('/assets//images/products/milk_vinamilk.jpg', 200)).headers.get('content-type'), 'image/jpeg');
   const origin = 'https://retailflow-test.invalid';
   const health = await probe('/api/health', 200, { headers: { Origin: origin } });
@@ -98,18 +102,29 @@ function verifyRuntimeControls() {
   for (const [service, networks] of Object.entries(expectedNetworks)) {
     const container = compose(['ps', '-q', service]).trim();
     const inspect = (field) => JSON.parse(docker(['inspect', '--format', '{{json .' + field + '}}', container]));
-    const { ReadonlyRootfs, Privileged, CapAdd, CapDrop, SecurityOpt } = inspect('HostConfig');
+    const { ReadonlyRootfs, Privileged, CapAdd, CapDrop, SecurityOpt, Tmpfs } = inspect('HostConfig');
     assert.equal(Privileged, false);
     assert.ok(SecurityOpt.includes('no-new-privileges:true'));
-    assert.equal(ReadonlyRootfs, service !== 'frontend');
-    assert.equal(CapAdd?.length ?? 0, 0);
+    assert.equal(ReadonlyRootfs, true);
+    assert.deepEqual(CapDrop, ['ALL']);
+    assert.deepEqual((CapAdd ?? []).map((cap) => cap.replace(/^CAP_/, '')).sort(),
+      service === 'db' ? ['CHOWN', 'SETGID', 'SETUID'] : []);
+    if (service === 'frontend') {
+      assert.deepEqual(Object.keys(Tmpfs).sort(), ['/tmp', '/var/cache/nginx']);
+      for (const options of Object.values(Tmpfs)) {
+        for (const flag of ['noexec', 'nosuid', 'nodev']) assert.ok(options.split(',').includes(flag));
+      }
+    }
     assert.deepEqual(Object.keys(inspect('NetworkSettings.Networks')).sort(), networks.map((name) => project + '_' + name));
     const published = Object.values(inspect('NetworkSettings.Ports') ?? {}).flat().filter(Boolean);
     assert.deepEqual(published, service === 'frontend' ? [{ HostIp: '127.0.0.1', HostPort: port }] : []);
     const processes = docker(['top', container, '-eo', 'pid,uid,args']);
     if (service === 'backend') assert.match(processes, /\b1000\s+node server\.js/);
     if (service === 'db') assert.match(processes, /\b1000\s+.*retailflow-db/);
-    if (service === 'frontend') assert.match(processes, /\b\d+\s+nginx: worker process/);
+    if (service === 'frontend') {
+      assert.match(processes, /\b101\s+nginx: master process/);
+      assert.match(processes, /\b101\s+nginx: worker process/);
+    }
     console.log(`PASS ${service} healthy, no-new-privileges, readOnly=${ReadonlyRootfs}, capDrop=${CapDrop?.join(',') || 'Docker defaults'}`);
     console.log(processes.trim());
 
@@ -129,6 +144,10 @@ function verifyRuntimeControls() {
 async function main() {
   let started = false;
   try {
+    const filter = ['--filter', 'label=com.docker.compose.project=' + project];
+    for (const list of [['ps', '-aq'], ['network', 'ls', '-q'], ['volume', 'ls', '-q']]) {
+      assert.equal(docker([...list, ...filter]).trim(), '', 'The verification project must start with no existing resources.');
+    }
     compose(['config', '--quiet']);
     assert.deepEqual(compose(['config', '--services']).trim().split(/\r?\n/).sort(), ['backend', 'db', 'frontend']);
     console.log('PASS docker compose config lists exactly frontend, backend and db');
@@ -147,8 +166,10 @@ async function main() {
     assert.equal((await probe('/src/core/api.js', 200, { headers: { 'Accept-Encoding': 'gzip' } })).headers.get('content-encoding'), 'gzip');
     assert.match((await probe('/assets/images/products/milk_vinamilk.jpg', 200)).headers.get('cache-control') || '', /max-age=86400/);
     await probe('/sw.js', 200);
-    for (const path of ['/src/server/dal/database.js', '/data/cuahangbanle.sqlite', '/data/retailflow.db',
-      '/.env', '/.git/config', '/tests/browser.cjs', '/server.js']) await probe(path, 404);
+    for (const path of ['/src/server/dal/database.js', '/data/', '/data/cuahangbanle.sqlite', '/data/retailflow.db',
+      '/.env', '/.git/config', '/tests/browser.cjs', '/server.js']) {
+      console.log('PASS proxy blocks', path, (await probe(path, 404)).status);
+    }
     const backendUser = compose(['exec', '-T', 'backend', 'id']).trim();
     assert.match(backendUser, /^uid=1000\(node\)/);
     compose(['exec', '-T', 'backend', 'node', '-e',

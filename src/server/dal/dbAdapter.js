@@ -2,6 +2,13 @@
 
 const { DatabaseSync } = require('node:sqlite');
 
+function isSqliteLockError(error) {
+  if (error?.code === 'SQLITE_BUSY' || error?.code === 'SQLITE_LOCKED') return true;
+  if (error?.code !== 'ERR_SQLITE_ERROR' || !Number.isInteger(error.errcode)) return false;
+  const primaryCode = error.errcode & 0xff;
+  return primaryCode === 5 || primaryCode === 6; // SQLITE_BUSY or SQLITE_LOCKED, including extended codes.
+}
+
 function openStorage(path, client = process.env.DB_CLIENT || 'sqlite') {
   if (client !== 'sqlite') throw new Error(`DB_CLIENT ${client} is not supported. Use sqlite.`);
   const db = new DatabaseSync(path);
@@ -47,4 +54,4 @@ function withBulkRestore(db, restore) {
   }
 }
 
-module.exports = { openStorage, withTransaction, tableColumns, vnSqlDate, withBulkRestore };
+module.exports = { openStorage, withTransaction, tableColumns, vnSqlDate, withBulkRestore, isSqliteLockError };

@@ -36,7 +36,7 @@ Mở [RetailFlow](http://localhost:8080) hoặc [API health](http://localhost:80
 
 ```mermaid
 flowchart LR
-    Browser["Trình duyệt · localhost:8080"] --> F["frontend · Nginx :80"]
+    Browser["Trình duyệt · localhost:8080"] --> F["frontend · Nginx :8080"]
     F -->|"/api/ qua retailflow-web"| B["backend · Node.js :3000"]
     B -->|"SQLite nhúng · /app/data"| V[("retailflow_db_data")]
     D["db · kiểm tra SQLite và backup"] -->|"Cùng volume · /var/lib/retailflow/db"| V
@@ -45,7 +45,7 @@ flowchart LR
 
 | Service | Vai trò | Cổng và dữ liệu |
 | --- | --- | --- |
-| `frontend` | Phục vụ SPA, cache ảnh và chuyển tiếp API | Host `127.0.0.1:8080` → `80`. Health `/healthz` đi qua backend. |
+| `frontend` | Phục vụ SPA, cache ảnh và chuyển tiếp API | Host `127.0.0.1:8080` → `8080`. Health `/healthz` đi qua backend. |
 | `backend` | Node.js API và SQLite nhúng, chạy bằng user `node` | `3000` nội bộ. `retailflow_db_data` gắn tại `/app/data`. |
 | `db` | Kiểm tra toàn vẹn và WAL khi khởi động, sao lưu định kỳ | Không mở cổng. Dùng chung `retailflow_db_data` và lưu snapshot trong `retailflow_db_backups`. |
 

@@ -85,6 +85,7 @@ mounts() {
 
 case "${1:-serve}" in
     health)
+        if [ "$(id -u)" = 0 ]; then exec su-exec 1000:1000 "$0" health; fi
         [ -f "$ready_file" ] && check "$database" 'quick_check(1)'
         ;;
     serve|backup|restore|import-legacy)

@@ -26,6 +26,10 @@ Khi chốt đơn hoặc đồng bộ POS offline, có thể gửi khóa qua head
 
 Offline replay uses the checkout route with a provisional receipt identifier and quote. A stored conflict can suspend later queued orders. [Multi-store/offline tests](../tests/stage-c-multistore-offline.test.js) · [Domain rules](domain-rules.md)
 
+Khi tranh chấp khóa SQLite làm yêu cầu thất bại, API trả `503 Service Unavailable` với header `Retry-After: 1`, mã `DB_BUSY_RETRYABLE` và `error.retryable: true`. Đợi ít nhất một giây trước khi thử lại. Với thao tác ghi hỗ trợ idempotency, gửi lại cùng nội dung và `Idempotency-Key` ban đầu.
+
+`GET /api/audit-logs` nhận `page` và `limit` là số nguyên thập phân. Giá trị vắng, rỗng hoặc bằng `0` dùng mặc định tương ứng là `1` và `15`. Số nguyên âm được đưa về `1`, còn `limit` tối đa là `100`. Giá trị sai định dạng hoặc vị trí trang vượt phạm vi số nguyên an toàn trả `400 INVALID_AUDIT_PAGINATION`.
+
 ## Tích hợp nhà cung cấp B2B
 
 | Dịch vụ | API | Dữ liệu và quyền |

@@ -10,7 +10,49 @@ const { createServer } = require('../server.js');
 const { SalesService, resolveCheckoutIdempotencyKey } = require('../src/server/bll/salesService.js');
 const { createRepositories } = require('../src/server/dal/repositories.js');
 
-const cd = parse(readFileSync(resolve(__dirname, '../.github/workflows/cd.yml'), 'utf8'));
+const workflowSource = (name) => readFileSync(resolve(__dirname, '../.github/workflows', name + '.yml'), 'utf8');
+const cd = parse(workflowSource('cd'));
+
+test('RF-08 pins every external action and limits persisted checkout credentials to sync', () => {
+  const ci = parse(workflowSource('ci'));
+  const sync = parse(workflowSource('sync'));
+  assert.deepEqual(ci.permissions, { contents: 'read' });
+  assert.deepEqual(sync.permissions, {});
+  assert.deepEqual(sync.jobs.sync.permissions, { contents: 'write', 'pull-requests': 'write' });
+  for (const [name, workflow] of Object.entries({ ci, cd, sync })) {
+    const steps = Object.values(workflow.jobs).flatMap((job) => job.steps);
+    const sourcePins = workflowSource(name).match(/^\s*(?:-\s+)?uses: [\w/-]+@[a-f\d]{40} # v\d+\.\d+\.\d+$/gm) || [];
+    const actions = steps.filter((step) => step.uses);
+    assert.equal(sourcePins.length, actions.length, name);
+    for (const { uses, with: input } of actions) {
+      assert.match(uses, /^[\w/-]+@[a-f\d]{40}$/);
+      if (uses.startsWith('actions/checkout@')) assert.equal(input?.['persist-credentials'], name === 'sync');
+    }
+  }
+  assert.ok(Object.values(ci.jobs).every((job) => job.permissions === undefined));
+});
+
+test('RF-07 requires isolated Compose on PR smoke and the exact CD release SHA', () => {
+  const ciJob = parse(workflowSource('ci')).jobs['production-smoke'];
+  const cdJob = cd.jobs['verify-release'];
+  for (const job of [ciJob, cdJob]) {
+    assert.equal(job.env.COMPOSE_PROJECT_NAME, 'rf-omega-verify');
+    assert.equal(job.env.COMMAND_TIMEOUT_SEC, '180');
+    const gate = job.steps.find((step) => step.id === 'compose');
+    assert.match(gate.run, /node scripts\/verify-3tier-compose\.cjs --security/);
+    assert.equal(gate.if, undefined);
+    assert.equal(gate['continue-on-error'], undefined);
+    const teardown = job.steps[job.steps.indexOf(gate) + 1];
+    assert.match(teardown.if, /^always\(\)/);
+    assert.match(teardown.run, /docker compose --env-file \/dev\/null down --volumes --remove-orphans/);
+    assert.match(teardown.run, /test -z "\$containers\$networks\$volumes"/);
+  }
+  const releaseGate = cdJob.steps.find((step) => step.id === 'compose');
+  assert.equal(releaseGate.env.VERIFIED_SHA, '${{ steps.source.outputs.sha }}');
+  assert.match(releaseGate.run, /test "\$\(git rev-parse HEAD\)" = "\$VERIFIED_SHA"/);
+  const verifier = readFileSync(resolve(__dirname, '../scripts/verify-3tier-compose.cjs'), 'utf8');
+  assert.match(verifier, /JWT_SECRET: randomBytes\(32\)\.toString\('hex'\)/);
+});
 
 test('RF-04 only verified main runs can use environment-scoped GHCR credentials', () => {
   assert.deepEqual(cd.permissions, {});
@@ -82,7 +124,7 @@ test('RF-04 main-run release sources are gated and pinned to the tested SHA with
   assert.equal(request.env.EVENT_SHA,
     "${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}");
   const checkout = verify.steps.find((step) => step.uses?.startsWith('actions/checkout@'));
-  assert.deepEqual(checkout.with, { ref: '${{ steps.ref.outputs.sha }}', 'fetch-depth': 0 });
+  assert.deepEqual(checkout.with, { ref: '${{ steps.ref.outputs.sha }}', 'fetch-depth': 0, 'persist-credentials': false });
   const verifySource = verify.steps.find((step) => step.id === 'source');
   assert.equal(verifySource.env.REQUESTED_SHA, '${{ steps.ref.outputs.sha }}');
   assert.match(verifySource.run, /git rev-parse HEAD/);

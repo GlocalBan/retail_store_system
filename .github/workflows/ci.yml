@@ -20,10 +20,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js 24
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -46,10 +48,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js 24
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           cache: 'npm'
@@ -64,7 +68,7 @@ jobs:
 
       - name: Upload browser screenshots on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-e2e-screenshots
           path: preview/
@@ -74,13 +78,18 @@ jobs:
   production-smoke:
     needs: quality-and-tests
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
+    env:
+      COMPOSE_PROJECT_NAME: rf-omega-verify
+      COMMAND_TIMEOUT_SEC: '180'
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js 24
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -112,3 +121,19 @@ jobs:
           done
           echo "Production healthcheck timed out"
           exit 1
+
+      - name: Verify isolated three-tier Compose stack
+        id: compose
+        run: node scripts/verify-3tier-compose.cjs --security
+
+      - name: Tear down three-tier verification resources
+        if: always() && steps.compose.outcome != 'skipped'
+        run: |
+          JWT_SECRET="$(openssl rand -hex 32)"
+          export JWT_SECRET
+          timeout "${COMMAND_TIMEOUT_SEC}s" docker compose --env-file /dev/null down --volumes --remove-orphans
+          filter="label=com.docker.compose.project=$COMPOSE_PROJECT_NAME"
+          containers="$(docker container ls -aq --filter "$filter")"
+          networks="$(docker network ls -q --filter "$filter")"
+          volumes="$(docker volume ls -q --filter "$filter")"
+          test -z "$containers$networks$volumes"
