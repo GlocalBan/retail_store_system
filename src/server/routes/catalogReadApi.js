@@ -84,11 +84,17 @@ function createCatalogReadRouter(adapter, options = {}) {
     { authorizePg, resolveRegister },
     options,
   );
+  const operations = require('./pgOperationsApi').createPgOperationsApi(
+    adapter,
+    { authorizePg, resolveRegister },
+    options,
+  );
   let migration;
   return async (req, res, url) => {
     try {
       const posRoute = pos.match(req.method, url.pathname);
-      if (!posRoute && req.method !== 'GET') throw new NotFoundException();
+      const operation = operations.match(req.method, url.pathname);
+      if (!posRoute && !operation && req.method !== 'GET') throw new NotFoundException();
       const product = /^\/api\/products\/([^/]+)$/.exec(url.pathname);
       const history = /^\/api\/suppliers\/([^/]+)\/history$/.exec(url.pathname);
       const route = product
@@ -96,16 +102,18 @@ function createCatalogReadRouter(adapter, options = {}) {
         : history
           ? ['supplierHistory', 'SUPPLIER_VIEW']
           : routes.get(url.pathname);
-      if (!route && !posRoute) throw new NotFoundException();
+      if (!route && !posRoute && !operation) throw new NotFoundException();
       const payload = verifyToken(extractToken(req));
       if (typeof payload?.sub !== 'string' || !payload.sub) throw new UnauthorizedException();
       const input = posRoute && (await pos.parse(req, posRoute, url));
+      const operationInput = operation && (await operations.parse(req));
       migration ??= migratePostgres(adapter, 'erp').catch((err) => {
         migration = undefined;
         throw err;
       });
       await migration;
       if (posRoute) return await pos.handle(req, res, payload, posRoute, input);
+      if (operation) return await operations.handle(req, res, payload, operation, operationInput);
       const result = await adapter.transaction(async (tx) => {
         await tx.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
         const { user, permissions, branchId } = await authorizePg(tx, req, payload, route[1]);

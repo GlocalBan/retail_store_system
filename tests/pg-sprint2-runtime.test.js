@@ -42,8 +42,11 @@ test('concurrent migrations serialize and match the actual initialized SQLite ca
         migratePostgres(first, track),
         migratePostgres(second, track),
       ]);
-      assert.deepEqual(versions.map((v) => v.length).sort(), [0, track === 'erp' ? 4 : 2]);
-      if (track === 'erp') assert.ok(versions.flat().includes('004_write_policies_and_sequences.sql'));
+      assert.deepEqual(versions.map((v) => v.length).sort(), [0, track === 'erp' ? 5 : 2]);
+      if (track === 'erp') {
+        assert.ok(versions.flat().includes('004_write_policies_and_sequences.sql'));
+        assert.ok(versions.flat().includes('005_receipt_payable_sequence.sql'));
+      }
       assert.deepEqual(await migratePostgres(first, track), []);
       const expected = sqlite
         .prepare(

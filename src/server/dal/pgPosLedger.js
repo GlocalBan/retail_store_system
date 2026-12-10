@@ -53,7 +53,7 @@ function insertRow(tx, table, fields) {
   );
 }
 
-function writeAudit(tx, { actor, action, entityType, entityId, detail, after }) {
+function writeAudit(tx, { actor, action, entityType, entityId, detail, before, after }) {
   return insertRow(tx, 'audit_logs', {
     id: randomUUID(),
     actor_id: actor.id,
@@ -64,6 +64,7 @@ function writeAudit(tx, { actor, action, entityType, entityId, detail, after }) 
     entity_type: entityType,
     entity_id: entityId,
     detail: detail ?? '',
+    before_json: before ? JSON.stringify(before) : null,
     after_json: after ? JSON.stringify(after) : null,
     created_at: new Date(),
   });
@@ -209,6 +210,7 @@ function createLedger(tx, branchId, registerId) {
         delta_points: p.deltaPoints,
         balance_after: p.balanceAfter,
         order_id: p.orderId,
+        return_id: p.returnId ?? null,
         actor_id: p.actorId,
         actor_name: p.actorName,
         note: p.note,

@@ -46,6 +46,7 @@ try {
   compose([...probe, 'node', '--test', 'tests/pg-sprint3-migration-runtime.test.js']);
   compose([...probe, 'node', '--test', 'tests/pg-sprint2-runtime.test.js']);
   compose([...probe, 'node', '--test', 'tests/pg-sprint3-pos-runtime.test.js']);
+  compose([...probe, 'node', '--test', 'tests/pg-sprint3-ops-runtime.test.js']);
   compose(probe);
   console.log('Node probe exited 0');
 } finally {

@@ -72,4 +72,4 @@ There is no typecheck script in the manifest. [ROADMAP / ASSUMPTION] A dedicated
 
 ## Danh mục và POS trên PostgreSQL
 
-Với `DB_CLIENT=postgres` và `DATABASE_URL`, máy chủ nhận JWT cấp sẵn, khởi tạo migration ERP và phục vụ các GET danh mục, kho cùng các route ca thu ngân và POS. Mỗi GET danh mục đọc một snapshot. Mỗi lần thử ghi POS kiểm tra lại tài khoản, quyền, chi nhánh và quầy trên kết nối của giao dịch. Hai engine dùng cùng mã tính khuyến mãi, thuế, thanh toán, tích điểm và chênh lệch két. Đăng nhập, trả hàng, chuyển kho, nhận hàng, B2B và sao lưu vận hành trên SQLite. [Router POS](../src/server/routes/pgPosApi.js) · [Nghiệp vụ bán hàng](../src/server/bll/salesService.js)
+Với `DB_CLIENT=postgres` và `DATABASE_URL`, máy chủ nhận JWT cấp sẵn, khởi tạo migration ERP và phục vụ các GET danh mục, ca thu ngân, POS và các lệnh ghi Wave 3B. Mỗi lần thử ghi kiểm tra lại tài khoản, quyền, chi nhánh và quầy trên kết nối của giao dịch. Hai engine dùng cùng logic hoàn tiền, tính điểm, WAC và khấu trừ hoặc hoàn tồn theo lô. Đăng nhập, B2B và sao lưu vận hành trên SQLite. [Router ghi Wave 3B](../src/server/routes/pgOperationsApi.js)
