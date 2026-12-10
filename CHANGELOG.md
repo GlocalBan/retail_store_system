@@ -4,6 +4,8 @@
 
 ### Added
 
+- Thêm adapter SQLite/PostgreSQL bất đồng bộ và kiểm thử PostgreSQL trên volume tạm với hai tài khoản riêng cho ERP và Gateway. Ứng dụng bán lẻ tiếp tục chạy SQLite.
+
 - Bổ sung luồng B2B hai chiều theo chi nhánh để gửi PO đã ký, xử lý nhiều ASN, QC, GRN, đối chiếu hóa đơn và đồng bộ debit/credit note qua Supplier Gateway có SQLite riêng.
 - Bổ sung sổ inbox/outbox, gửi lại có backoff, hàng lỗi cần xử lý và màn hình theo dõi. Backup/restore ERP bảo toàn chứng từ và kiểm tra liên kết chi nhánh B2B.
 - Bổ sung Docker Compose cho ERP và Gateway với hai volume, kiểm tra SQLite và worker, shutdown có checkpoint WAL. Image mặc định vẫn phục vụ ERP ở cổng 3000.

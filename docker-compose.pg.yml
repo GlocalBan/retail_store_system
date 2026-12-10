@@ -1,0 +1,52 @@
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
+    user: "70:70"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /var/run/postgresql:uid=70,gid=70,mode=0775,nosuid,nodev,noexec
+      - /tmp:uid=70,gid=70,mode=0700,nosuid,nodev,noexec
+    environment:
+      - POSTGRES_PASSWORD
+      - ERP_PASSWORD
+      - GATEWAY_PASSWORD
+      - POSTGRES_INITDB_ARGS=--auth-host=scram-sha-256 --auth-local=scram-sha-256
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init-roles-and-dbs.sql:/docker-entrypoint-initdb.d/10-roles.sql:ro
+    networks: [pg-private]
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready -h 127.0.0.1 &&
+          PGPASSWORD="$$ERP_PASSWORD" psql -XAtq -h 127.0.0.1 -U retailflow_erp_app -d retailflow_erp -c 'SELECT 1' &&
+          PGPASSWORD="$$GATEWAY_PASSWORD" psql -XAtq -h 127.0.0.1 -U retailflow_gateway_app -d retailflow_gateway -c 'SELECT 1'
+      interval: 2s
+      timeout: 4s
+      retries: 25
+  probe:
+    profiles: [verification]
+    image: node:24-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
+    user: node
+    working_dir: /fixture
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    networks: [pg-private]
+    environment:
+      - ERP_PASSWORD
+      - GATEWAY_PASSWORD
+    volumes:
+      - ./node_modules:/fixture/node_modules:ro
+      - ./src/server/dal:/fixture/src/server/dal:ro
+      - ./tests/pg-sprint1-runtime.test.js:/fixture/tests/pg-sprint1-runtime.test.js:ro
+    command: ["node", "--test", "tests/pg-sprint1-runtime.test.js"]
+
+networks:
+  pg-private:
+    internal: true
+volumes:
+  pgdata:
