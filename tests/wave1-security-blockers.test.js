@@ -8,6 +8,7 @@ const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 const test = require('node:test');
+const { createContext, runInContext } = require('node:vm');
 const { parse } = require('yaml');
 const { hashPassword } = require('../src/server/bll/security.js');
 
@@ -50,6 +51,9 @@ async function probeProduction() {
   const base = 'http://127.0.0.1:' + server.address().port;
   const { username, password } = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
   try {
+    const config = await fetch(base + '/api/store-config');
+    const { storeConfig } = await config.json();
+    if (config.status !== 200 || storeConfig?.demoMode !== false) throw new Error('Expected production demoMode=false');
     const health = await fetch(base + '/api/health');
     await health.json();
     const login = await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -76,12 +80,26 @@ test('RF-01 production startup has no demo users or orders and rejects the demo 
   assert.equal(result.status, 0, result.stderr);
   const evidence = JSON.parse(result.stdout);
   assert.deepEqual(evidence, { users: 0, admins: 0, orders: 0, health: 200, login: 401 });
-  using db = new DatabaseSync(file, { readOnly: true });
-  assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
-  const opening = db.prepare("SELECT count(*) AS total, count(actor_id) AS userActors FROM stock_movements WHERE doc_type = 'KHOI_TAO_TON'").get();
-  assert.ok(opening.total > 0);
-  assert.equal(opening.userActors, 0);
+  {
+    using db = new DatabaseSync(file, { readOnly: true });
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+    const opening = db.prepare("SELECT count(*) AS total, count(actor_id) AS userActors FROM stock_movements WHERE doc_type = 'KHOI_TAO_TON'").get();
+    assert.ok(opening.total > 0);
+    assert.equal(opening.userActors, 0);
+  }
   console.log('RF-01 fresh production smoke:', evidence);
+  const first = bootstrap(file, 'fixture-owner', ownerPassword);
+  assert.equal(first.status, 0, first.stderr);
+  const after = productionSmoke(file, 'fixture-owner', ownerPassword);
+  assert.equal(after.status, 0, after.stderr);
+  const bootstrapped = JSON.parse(after.stdout);
+  assert.deepEqual(bootstrapped, { users: 1, admins: 1, orders: 0, health: 200, login: 200 });
+  using verified = new DatabaseSync(file, { readOnly: true });
+  const integrity = verified.prepare('PRAGMA integrity_check').all().map((row) => row.integrity_check);
+  const foreignKeys = verified.prepare('PRAGMA foreign_key_check').all();
+  assert.deepEqual(integrity, ['ok']);
+  assert.deepEqual(foreignKeys, []);
+  console.log('RF-01 same database after bootstrap:', { ...bootstrapped, integrity, foreignKeys });
 });
 
 test('RF-01 first-admin CLI rejects weak input and bootstraps exactly once', (t) => {
@@ -163,20 +181,50 @@ test('RF-02 production rejects missing, short, repeated and template secrets and
   assert.equal(accepted.status, 0, accepted.stderr);
 });
 
+test('RF-01 login renders sample credentials only after explicit demo opt-in', () => {
+  const rootElement = { innerHTML: '' };
+  const settings = {};
+  const context = createContext({
+    store: { data: { settings } },
+    document: { body: { classList: { remove() {} } } },
+    $: (selector) => selector === '#root' ? rootElement : null,
+    logo: () => '', icon: () => '', e: String,
+    field: (label, name, value) => '<input name="' + name + '" value="' + value + '">',
+  });
+  for (const file of ['src/core/api.js', 'src/features/auth.js']) {
+    runInContext(readFileSync(join(root, file), 'utf8'), context, { filename: file });
+  }
+  const render = () => { context.loginScreen(); return rootElement.innerHTML; };
+  assert.doesNotMatch(render(), /data-action="fill-login"|123456/);
+  for (const flag of [false, null, 'false', 'true', 1, undefined, true]) {
+    context.syncStoreSettingsFromServer({ demoMode: flag });
+    const html = render();
+    assert.equal(html.includes('data-action="fill-login"'), flag === true);
+    assert.equal(html.includes('123456'), flag === true);
+  }
+  context.syncStoreSettingsFromServer({});
+  assert.doesNotMatch(render(), /data-action="fill-login"|123456/);
+});
+
 test('RF-03 sync workflow limits privileges and publishes only a pinned source SHA via PR', () => {
   const workflow = parse(readFileSync(join(root, '.github/workflows/sync.yml'), 'utf8'));
   assert.deepEqual(workflow.permissions, {});
   assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch']);
-  assert.equal(workflow.on.workflow_dispatch.inputs.source_sha.required, true);
-  assert.equal(workflow.on.workflow_dispatch.inputs.source_sha.type, 'string');
+  assert.equal(workflow.on.workflow_dispatch.inputs.upstream_sha.required, true);
+  assert.equal(workflow.on.workflow_dispatch.inputs.upstream_sha.type, 'string');
   assert.deepEqual(Object.keys(workflow.jobs), ['sync']);
   const job = workflow.jobs.sync;
   assert.match(job.if, /github\.repository .*GlocalBan\/retail_store_system/);
   assert.match(job.if, /github\.ref .*refs\/heads\/main/);
   assert.deepEqual(job.permissions, { contents: 'write', 'pull-requests': 'write' });
   const [validate, checkout, propose] = job.steps;
-  assert.match(validate.env.SOURCE_SHA, /inputs\.source_sha/);
-  assert.match(validate.run, /\^\[0-9a-fA-F\]\{40\}\$/);
+  assert.deepEqual(Object.keys(workflow.on.workflow_dispatch.inputs), ['upstream_sha']);
+  for (const step of [validate, propose]) {
+    assert.equal(step.env.UPSTREAM_SHA, '${{ inputs.upstream_sha }}');
+    assert.doesNotMatch(step.run, /\$\{\{[^}]*\b(?:inputs|github\.event\.inputs)\b/);
+  }
+  assert.match(validate.run, /\[\[ ! "\$UPSTREAM_SHA" =~ \^\[0-9a-f\]\{40\}\$ \]\]; then[\s\S]*?exit 1/);
+  assert.match(propose.run, /^source_sha="\$UPSTREAM_SHA"$/m);
   assert.match(validate.run, /branches\/main.*--jq \.protected/);
   assert.equal(checkout.with.ref, 'refs/heads/main');
   assert.match(propose.run, /git fetch --no-tags https:\/\/github\.com\/GlocalBan\/cuahangbanle\.git "\$source_sha"/);

@@ -19,7 +19,11 @@ test('RF-08 pins every external action and limits persisted checkout credentials
   assert.deepEqual(ci.permissions, { contents: 'read' });
   assert.deepEqual(sync.permissions, {});
   assert.deepEqual(sync.jobs.sync.permissions, { contents: 'write', 'pull-requests': 'write' });
-  for (const [name, workflow] of Object.entries({ ci, cd, sync })) {
+  const workflows = Object.entries({ ci, cd, sync });
+  const totalActions = workflows.flatMap(([, workflow]) => Object.values(workflow.jobs))
+    .flatMap((job) => job.steps).filter((step) => step.uses).length;
+  assert.equal(totalActions, 17);
+  for (const [name, workflow] of workflows) {
     const steps = Object.values(workflow.jobs).flatMap((job) => job.steps);
     const sourcePins = workflowSource(name).match(/^\s*(?:-\s+)?uses: [\w/-]+@[a-f\d]{40} # v\d+\.\d+\.\d+$/gm) || [];
     const actions = steps.filter((step) => step.uses);

@@ -20,9 +20,9 @@
 
 | ID | Mức độ | Trạng thái bắt đầu | GitHub Issue | Nguồn bằng chứng | Wave |
 |---|---|---|---|---|---|
-| RF-01 | Critical | Open → Fixed trong working tree | [#26](https://github.com/GlocalBan/retail_store_system/issues/26) | `src/server/dal/database.js:1320`, `src/server/dal/database.js:1337`, `scripts/bootstrap-admin.cjs` | 1 |
-| RF-02 | High | Open → Fixed trong working tree | [#26](https://github.com/GlocalBan/retail_store_system/issues/26) | `src/server/bll/security.js:14`, `.env.example`, `tests/wave1-security-blockers.test.js` | 1 |
-| RF-03 | High | Open · bản vá cục bộ đã kiểm tĩnh | [#26](https://github.com/GlocalBan/retail_store_system/issues/26) | `.github/workflows/sync.yml:3`, `tests/wave1-security-blockers.test.js` | 1 |
+| RF-01 | Critical | Đã có bootstrap và guard production trên main | [#26](https://github.com/GlocalBan/retail_store_system/issues/26) | `src/server/dal/database.js:1320`, `src/server/dal/database.js:1337`, `scripts/bootstrap-admin.cjs` | 1 |
+| RF-02 | High | Đã có kiểm tra khóa JWT trên main | [#26](https://github.com/GlocalBan/retail_store_system/issues/26) | `src/server/bll/security.js:14`, `.env.example`, `tests/wave1-security-blockers.test.js` | 1 |
+| RF-03 | High | Open · chờ SHA nguồn được duyệt và bằng chứng CI của PR đồng bộ | [#26](https://github.com/GlocalBan/retail_store_system/issues/26) | `.github/workflows/sync.yml:3`, `tests/wave1-security-blockers.test.js` | 1 |
 | RF-04 | High | Đã kiểm bản vá trên baseline Wave 1. Chờ cấu hình `ghcr-release` và quyền package trước merge | [#27](https://github.com/GlocalBan/retail_store_system/issues/27) | `.github/workflows/cd.yml`, `tests/wave2-release-pos-security.test.js` | 2 |
 | RF-05 | High | Đã vá và kiểm cục bộ | [#27](https://github.com/GlocalBan/retail_store_system/issues/27) | `src/server/routes/api.js`, `src/server/bll/salesService.js`, `tests/wave2-release-pos-security.test.js` | 2 |
 | RF-06 | Medium | `L1_RUNTIME` · Compose cô lập | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `docker-compose.yml`, `docker/frontend/Dockerfile` | 3 |
@@ -66,8 +66,10 @@
 |---|---|
 | RF-01 | Smoke production trên SQLite tạm đạt health `200`, có `0` người dùng và `0` tài khoản ADMIN. Đăng nhập demo trả `401`. Sau bootstrap có đúng `1` ADMIN hoạt động và đăng nhập trả `200`. Mật khẩu yếu bị từ chối, chạy lặp không tạo thêm tài khoản, DB lịch sử giữ được người dùng hiện có và khóa ngoại sạch. Probe trong image backend production xác nhận CLI được đóng gói và tạo được quản trị viên đầu tiên. |
 | RF-02 | Placeholder hiện tại bị từ chối trước khi tạo SQLite. Kiểm thử cũng từ chối placeholder cũ, khóa thiếu, khóa ngắn, mẫu trong denylist và chuỗi lặp. Khóa ngẫu nhiên fixture được chấp nhận. Các smoke CI/CD dùng khóa tạo riêng cho mỗi lượt chạy. |
-| RF-03 | YAML đã qua kiểm thử cấu trúc và kiểm cú pháp phần shell. Job nhận SHA đầy đủ, kiểm bảo vệ `main`, chỉ push nhánh đồng bộ và tạo PR. Đã xác minh `main` được bảo vệ cho cả admin, bắt buộc PR và ba job CI của GitHub Actions. Quyền cho Actions tạo PR đã bật, quyền token mặc định vẫn là `read`. **[UNVERIFIED / OWNER ACTION]** Cần đưa workflow PR-only lên `main`, xác nhận SHA nguồn đã duyệt, rồi lưu bằng chứng một lượt đồng bộ và CI của PR sinh ra. |
+| RF-03 | YAML đã qua kiểm thử cấu trúc và kiểm cú pháp phần shell. Job chạy thủ công với `upstream_sha` gồm đúng 40 ký tự hex viết thường qua biến môi trường, kiểm bảo vệ `main`, chỉ push nhánh đồng bộ và tạo PR. Đã xác minh `main` được bảo vệ cho cả admin, bắt buộc PR và ba job CI của GitHub Actions. Quyền cho Actions tạo PR đã bật, quyền token mặc định vẫn là `read`. **[UNVERIFIED / OWNER ACTION]** Workflow PR-only đã có trên `main`. Chủ repo cần duyệt một SHA nguồn chưa tích hợp và xác nhận đích, người duyệt, quyền ghi và bypass. Cần lưu bằng chứng PR đồng bộ và ba required checks trên chính PR đó. |
 | Hồi quy | `npm run test:wave1` đạt 6/6. `npm test` đạt 208/208 với 0 fail và 0 skip, giữ đủ 202 ca baseline. `npm run lint` đạt 128 file JS. `npm run test:browser` đạt 93 dòng `PASS`, không có lỗi browser chưa xử lý. Verifier Compose ba tầng và B2B đều đạt và đã dọn project thử. |
+
+Màn hình đăng nhập chỉ hiển thị thông tin mẫu với `demoMode: true` do ERP xác nhận. Năm tài khoản seed ở bảng vai trò trong README thuộc ERP dev/test, kể cả `ncc01`. Gateway độc lập dùng thông tin vận hành được cấp riêng. Kiểm kê repo đã hoàn tất. Kiểm kê tài khoản mẫu trên DB đã triển khai cần chủ hệ thống duyệt phạm vi và cách xử lý.
 
 Production vẫn **BLOCKED**. Issue [#26](https://github.com/GlocalBan/retail_store_system/issues/26) và Epic [#29](https://github.com/GlocalBan/retail_store_system/issues/29) tiếp tục theo dõi bằng chứng vận hành.
 

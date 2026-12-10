@@ -148,7 +148,7 @@ Tham khảo [.env.example](.env.example). Nếu lưu cấu hình trong `.env`, c
 
 ## Vai trò và kịch bản demo
 
-Các tài khoản bên dưới dùng mật khẩu `123456` trên cơ sở dữ liệu mẫu mới khởi tạo ở dev/test.
+Các tài khoản bên dưới thuộc seed của ERP trên cơ sở dữ liệu mới ở dev/test. Màn hình đăng nhập chỉ hiện gợi ý tài khoản mẫu khi cấu hình API xác nhận chế độ demo. Production mới tạo quản trị viên qua CLI. Khi chuyển cơ sở dữ liệu đã từng chạy demo sang production, chủ hệ thống cần duyệt kiểm kê và xử lý tài khoản mẫu có sẵn. Supplier Gateway dùng mật khẩu vận hành do người triển khai cấp riêng.
 
 | Tài khoản | Vai trò | Thao tác chính |
 | --- | --- | --- |
@@ -259,7 +259,7 @@ npm audit --audit-level=high
 - `node scripts/verify-3tier-compose.cjs --browser` kiểm tra stack thật trên cổng host `8080`, gồm Nginx, SQLite, backup/restore và restart. `RETAILFLOW_VERIFY_PORT` đổi cổng thử. `node scripts/verify-b2b-compose.cjs` kiểm tra profile B2B, tình huống Gateway gián đoạn và image CD độc lập trên cổng nội bộ `3000`. Hai script dùng project và volume thử riêng rồi tự dọn.
 - [CI](.github/workflows/ci.yml) chạy lint, test, audit, E2E trên Chrome headless và production smoke. [CD](.github/workflows/cd.yml) build, smoke-test và phát hành target `standalone` của [Dockerfile backend](docker/backend/Dockerfile) vào GHCR khi CI trên `main` thành công. Target này phục vụ cả giao diện lẫn API ở cổng `3000`. CD gọi webhook triển khai khi có cấu hình `DEPLOY_WEBHOOK_URL`.
 
-Workflow [đồng bộ repo nguồn](.github/workflows/sync.yml) nhận SHA đã duyệt và đưa thay đổi vào PR. Trước khi sử dụng, chủ repo cần bảo vệ `main`, yêu cầu review và CI, rồi xác nhận quyền tạo PR bằng Actions. Người có quyền ghi phê duyệt lượt chạy CI đang chờ trên PR do workflow tạo.
+Chạy thủ công workflow [đồng bộ repo nguồn](.github/workflows/sync.yml) trên `main`. Nhập commit đã duyệt của `GlocalBan/cuahangbanle` vào `upstream_sha` dưới dạng đúng 40 ký tự hex viết thường. Workflow đưa thay đổi vào PR. Trước khi sử dụng, chủ repo cần bảo vệ `main`, yêu cầu review và CI, rồi xác nhận quyền tạo PR bằng Actions. Người có quyền ghi phê duyệt lượt chạy CI đang chờ trên PR do workflow tạo.
 
 ## Tài liệu tham chiếu
 

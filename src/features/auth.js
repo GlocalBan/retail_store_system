@@ -45,7 +45,7 @@ function loginScreen(initialError = '') {
     },
   ];
 
-  const demoMode = store?.data?.settings?.demoMode !== false;
+  const demoMode = store?.data?.settings?.demoMode === true;
 
   $('#root').innerHTML = `<main class="login">
     <section class="login-story">
