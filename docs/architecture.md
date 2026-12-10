@@ -26,6 +26,10 @@ Profile Compose `b2b` thêm Gateway lên mạng `retailflow-web` và dùng volum
 
 Stack mặc định gồm Nginx `frontend` ở host 8080, Node.js `backend` ở cổng nội bộ 3000 và dịch vụ `db` kiểm tra, sao lưu SQLite. Nginx phục vụ tài nguyên trình duyệt và chuyển `/api/` sang backend. Health của frontend đi qua cùng upstream để Docker đợi API sẵn sàng sau restart. SQLite nhúng trong backend mở volume `retailflow_db_data`, còn `db` sao lưu volume đó vào `retailflow_db_backups`. Mạng nội bộ `retailflow-net` nối backend và dịch vụ sao lưu. [Nginx](../docker/frontend/nginx.conf) · [Quản lý SQLite](../docker/db/entrypoint.sh)
 
+Nginx chạy bằng UID `101`, lắng nghe cổng nội bộ `8080`, dùng root filesystem chỉ đọc và bỏ toàn bộ Linux capability. Tiến trình chỉ ghi PID và tệp tạm vào hai mount `tmpfs` theo cấu hình Compose.
+
+Backend chạy dưới UID `1000` và bỏ toàn bộ Linux capability. Dịch vụ `db` chỉ được cấp `CHOWN` để sửa chủ sở hữu volume và `SETGID`/`SETUID` để chuyển sang UID/GID `1000`. Tiến trình SQLite và kiểm tra health chạy dưới UID/GID đó để đọc các tệp DB có quyền hạn chế.
+
 CD phát hành target `standalone` cho các triển khai dùng một image, giữ cả giao diện và API trên cổng 3000. Compose dùng target `backend` dành cho API. [Dockerfile backend](../docker/backend/Dockerfile)
 
 Startup production xác thực JWT secret trước khi mở DB và tạo lược đồ cùng cấu hình hệ thống. Tài khoản quản trị đầu tiên được tạo qua CLI trong một transaction SQLite. Seed tài khoản và giao dịch demo chỉ chạy ở dev/test. Hai verifier Compose chọn chế độ test chỉ cho backend thuộc project cô lập. [Bootstrap](../README.md#tạo-quản-trị-viên-production) · [Database startup](../src/server/dal/database.js)

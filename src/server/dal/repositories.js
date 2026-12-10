@@ -274,9 +274,7 @@ class AuditLogRepository {
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     const total = this.db.prepare(`SELECT COUNT(*) AS cnt FROM audit_logs ${where}`).get(...params).cnt;
-    const safeLimit = Math.min(Math.max(Number(limit) || 15, 1), 100);
-    const safePage = Math.max(Number(page) || 1, 1);
-    const offset = (safePage - 1) * safeLimit;
+    const offset = (page - 1) * limit;
     const items = this.db
       .prepare(
         `SELECT id, actor_id, actor_username, actor_name, actor_role, action, entity_type, entity_id, detail, created_at
@@ -285,7 +283,7 @@ class AuditLogRepository {
          ORDER BY created_at DESC, id DESC
          LIMIT ? OFFSET ?`,
       )
-      .all(...params, safeLimit, offset);
+      .all(...params, limit, offset);
     const actions = this.db
       .prepare('SELECT DISTINCT action FROM audit_logs ORDER BY action ASC')
       .all()
@@ -293,9 +291,9 @@ class AuditLogRepository {
     return {
       items,
       total,
-      page: safePage,
-      limit: safeLimit,
-      totalPages: Math.max(1, Math.ceil(total / safeLimit)),
+      page,
+      limit,
+      totalPages: Math.max(1, Math.ceil(total / limit)),
       actions,
     };
   }

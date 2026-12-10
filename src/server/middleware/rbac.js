@@ -1,6 +1,7 @@
 'use strict';
 const { verifyToken } = require('../bll/security.js');
 const { NghiepVuException, UnauthorizedException, ForbiddenException } = require('../bll/errors.js');
+const { isSqliteLockError } = require('../dal/dbAdapter.js');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
 const SECURITY_HEADERS = {
@@ -38,6 +39,15 @@ function sendError(res, err) {
       },
       err.headers || {},
     );
+  }
+  if (isSqliteLockError(err)) {
+    return sendJson(res, 503, {
+      error: {
+        code: 'DB_BUSY_RETRYABLE',
+        message: 'Cơ sở dữ liệu đang bận. Vui lòng thử lại sau.',
+        retryable: true,
+      },
+    }, { 'Retry-After': '1' });
   }
   console.error('[RetailFlow API Error]', err);
   return sendJson(res, 500, {

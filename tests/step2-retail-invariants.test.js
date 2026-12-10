@@ -9,7 +9,7 @@ const test = require('node:test');
 const { createServer } = require('../server.js');
 const { replayOrders } = require('../src/core/offline-pos.js');
 const { signedHeaders } = require('../src/server/b2b/protocol.js');
-const { openStorage, withTransaction } = require('../src/server/dal/dbAdapter.js');
+const { openStorage, withTransaction, isSqliteLockError } = require('../src/server/dal/dbAdapter.js');
 
 const MIDNIGHT = Date.parse('2032-02-01T17:00:00.000Z');
 const B2B = { partnerId: 'STEP2-NCC', secret: 'step2-local-fixture-signing-key-only', url: 'http://127.0.0.1:1' };
@@ -52,7 +52,7 @@ async function fixture(t, { file = false, b2b = {} } = {}) {
     });
     const json = await response.json();
     if (status !== null) assert.equal(response.status, status, `${method} ${path}: ${JSON.stringify(json.error)}`);
-    return { status: response.status, ...json };
+    return { status: response.status, retryAfter: response.headers.get('retry-after'), ...json };
   }
 
   async function login(username, password = '123456') {
@@ -103,6 +103,20 @@ function tenderRows(db, orderId) {
     .all(orderId).map((row) => [row.method, row.amount]);
 }
 
+function assertRetryableLock(response) {
+  assert.equal(response.error.code, 'DB_BUSY_RETRYABLE');
+  assert.equal(response.error.retryable, true);
+  assert.equal(response.retryAfter, '1');
+}
+
+test('RF-09 recognizes only SQLite lock codes as retryable', () => {
+  for (const code of ['SQLITE_BUSY', 'SQLITE_LOCKED']) assert.equal(isSqliteLockError({ code }), true);
+  for (const errcode of [5, 6, 517, 262]) assert.equal(isSqliteLockError({ code: 'ERR_SQLITE_ERROR', errcode }), true);
+  assert.equal(isSqliteLockError({ code: 'ERR_SQLITE_ERROR', errcode: 2067 }), false);
+  assert.equal(isSqliteLockError({ code: 'ERR_OTHER', errcode: 5 }), false);
+  assert.equal(isSqliteLockError(new Error('database is locked')), false);
+});
+
 test('STEP2-01 expiry writes contend on real WAL and post once per branch at Vietnam midnight', async (t) => {
   const { db, dbPath, request, login } = await fixture(t, { file: true });
   const [admin, manager, warehouse] = await Promise.all(['admin', 'quanly', 'kho'].map((username) => login(username)));
@@ -132,8 +146,8 @@ test('STEP2-01 expiry writes contend on real WAL and post once per branch at Vie
     lock.exec('BEGIN IMMEDIATE');
     assert.throws(() => withTransaction(db, () => assert.fail('The blocked transaction must not start')),
       { code: 'ERR_SQLITE_ERROR', errcode: 5 });
-    const blocked = await request('GET', detail, { token: manager, status: 500 });
-    assert.equal(blocked.error.code, 'INTERNAL_ERROR');
+    const blocked = await request('GET', detail, { token: manager, status: 503 });
+    assertRetryableLock(blocked);
     assert.deepEqual(quantities(), [6, 4]);
     assert.deepEqual(expiryLedger(), []);
   } finally {
@@ -147,6 +161,43 @@ test('STEP2-01 expiry writes contend on real WAL and post once per branch at Vie
   assert.deepEqual(expiryLedger(), [['CN01', 6, -6, 0], ['CN02', 4, -4, 0]]);
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM product_batches WHERE product_id = ? AND status = 'HetHan'")
     .get(product.id).n, 2);
+});
+
+test('RF-09 locked checkout retries and replays once with the original key', async (t) => {
+  const { db, dbPath, request, login } = await fixture(t, { file: true });
+  const [cashier, manager] = await Promise.all(['thungan', 'quanly'].map((username) => login(username)));
+  const product = await createProduct(request, manager);
+  const key = 'rf09-retry-checkout';
+  const paymentRef = 'RF09-CARD';
+  const body = cardSale(product.id, paymentRef);
+  const checkout = (status) => request('POST', '/api/pos/checkout', { token: cashier, body, key, status });
+  const orderCount = () => db.prepare('SELECT COUNT(*) AS n FROM orders WHERE idempotency_key = ?').get(key).n;
+  const tenderCount = () => db.prepare('SELECT COUNT(*) AS n FROM order_payments WHERE payment_ref = ?').get(paymentRef).n;
+  const before = balance(db, product.id);
+
+  using lock = openStorage(dbPath);
+  db.exec('PRAGMA busy_timeout = 20');
+  lock.exec('BEGIN IMMEDIATE');
+  try {
+    assertRetryableLock(await checkout(503));
+    assert.deepEqual(balance(db, product.id), before);
+    assert.deepEqual(saleMovements(db, product.id), []);
+    assert.equal(orderCount(), 0);
+    assert.equal(tenderCount(), 0);
+  } finally {
+    if (lock.isTransaction) lock.exec('ROLLBACK');
+    db.exec('PRAGMA busy_timeout = 5000');
+  }
+
+  const { item: sale } = await checkout(201);
+  const replay = await checkout(200);
+  assert.equal(replay.idempotentReplay, true);
+  assert.equal(replay.item.id, sale.id);
+  assert.equal(orderCount(), 1);
+  assert.equal(tenderCount(), 1);
+  assert.equal(balance(db, product.id).qty, before.qty - 1);
+  assert.deepEqual(saleMovements(db, product.id), [[sale.id, before.qty, -1, before.qty - 1]]);
+  assert.deepEqual(tenderRows(db, sale.id), [['CARD', sale.totalAmount]]);
 });
 
 test('STEP2-02 offline queue resumes after a lost response after commit across Vietnam midnight', async (t) => {

@@ -124,6 +124,24 @@ test('STEP3-04 JSON reserved keys and SQL filter boundaries preserve ordinary da
   assert.ok(audits.items.every((row, index, rows) => index === 0 || rows[index - 1].created_at >= row.created_at));
 });
 
+test('RF-12 audit pagination rejects invalid integers and preserves defaults and bounds', async (t) => {
+  const { request, login } = await fixture(t);
+  const token = await login('admin');
+  const path = '/api/audit-logs';
+  for (const query of ['page=1.5', 'limit=2.5', 'page=abc', 'limit=Infinity',
+    'page=9007199254740992', 'page=9007199254740991&limit=100', 'limit=1e1']) {
+    const response = await request(`${path}?${query}`, { token, status: 400 });
+    assert.equal(response.error.code, 'INVALID_AUDIT_PAGINATION', query);
+  }
+  const defaults = await request(path, { token });
+  assert.deepEqual([defaults.page, defaults.limit], [1, 15]);
+  const clipped = await request(`${path}?page=-2&limit=1000`, { token });
+  assert.deepEqual([clipped.page, clipped.limit], [1, 100]);
+  const valid = await request(`${path}?page=1&limit=1`, { token });
+  assert.deepEqual([valid.page, valid.limit, valid.items.length], [1, 1, 1]);
+  assert.equal(valid.items[0].id, defaults.items[0].id);
+});
+
 test('STEP3-05 B2B additive migration recreates a column before its index and survives two startups', (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'retailflow-step3-'));
   const path = join(directory, 'fixture.sqlite');
