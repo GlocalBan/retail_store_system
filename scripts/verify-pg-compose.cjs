@@ -11,7 +11,7 @@ const seconds = Number(process.env.COMMAND_TIMEOUT_SEC ?? 180);
 assert.ok(Number.isSafeInteger(seconds) && seconds > 0 && seconds <= 180);
 const secret = () => randomBytes(32).toString('hex');
 const env = { ...process.env, COMPOSE_DISABLE_ENV_FILE: '1', COMPOSE_PROJECT_NAME: project,
-  POSTGRES_PASSWORD: secret(), ERP_PASSWORD: secret(), GATEWAY_PASSWORD: secret() };
+  POSTGRES_PASSWORD: secret(), ERP_PASSWORD: secret(), GATEWAY_PASSWORD: secret(), JWT_SECRET: secret() };
 const cwd = resolve(__dirname, '..');
 function docker(args, capture = false) {
   return execFileSync('docker', args, { cwd, env, timeout: seconds * 1000, encoding: 'utf8',
@@ -42,7 +42,9 @@ try {
   assert.equal(internal, 'true');
   assert.deepEqual(JSON.parse(inspect('{{json .HostConfig.PortBindings}}')) ?? {}, {});
   console.log('PostgreSQL healthy, UID=70 ReadonlyRootfs=true CapDrop=[ALL] no-new-privileges:true internal=true publishedPorts=0');
-  compose(['--profile', 'verification', 'run', '--rm', '--no-deps', '-T', 'probe']);
+  const probe = ['--profile', 'verification', 'run', '--rm', '--no-deps', '-T', 'probe'];
+  compose([...probe, 'node', '--test', 'tests/pg-sprint2-runtime.test.js']);
+  compose(probe);
   console.log('Node probe exited 0');
 } finally {
   compose(['--profile', 'verification', 'down', '-v', '--remove-orphans']);

@@ -2,7 +2,7 @@
 
 ## Trạng thái
 
-RetailFlow chạy SQLite với `DB_CLIENT=sqlite`. Cấu hình client khác báo lỗi khi khởi động. PostgreSQL là phương án chuyển đổi khi nhiều quầy cần ghi đồng thời trên hạ tầng dùng chung. [Bộ điều hợp hiện tại](../../src/server/dal/dbAdapter.js)
+RetailFlow dùng SQLite mặc định. Sprint 2 hỗ trợ cấu hình Node.js `DB_CLIENT=postgres` cho các GET danh mục, lô và thẻ kho dùng JWT. Chuyển các luồng ghi nhiều quầy và phục hồi dữ liệu sang PostgreSQL thuộc những sprint sau. [Trạng thái triển khai](../database.md)
 
 ## Ranh giới hiện tại
 

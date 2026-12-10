@@ -65,4 +65,4 @@ Mỗi ASN gắn một hóa đơn và một GRN có hiệu lực. GRN đối chi�
 ## [MULTI-BRANCH ROADMAP]
 
 - [ROADMAP / ASSUMPTION] Regional-manager jurisdiction would need a regional assignment model and enforcement tests. Today's roles distinguish store assignments and HQ access.
-- [ROADMAP / ASSUMPTION] PostgreSQL requires its own adapter and migration/locking strategy. SQLite is the operational engine. [ADR 001](adr/001-multistore-postgres-readiness.md)
+- SQLite remains the operational engine. The PostgreSQL catalog read slice projects salable stock at the Vietnamese business date. Posting stock movements, transfers and sales on PostgreSQL belongs to the later write migration. [ADR 001](adr/001-multistore-postgres-readiness.md)

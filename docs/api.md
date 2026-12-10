@@ -44,3 +44,7 @@ Khi tranh chấp khóa SQLite làm yêu cầu thất bại, API trả `503 Servi
 | Cả hai | `GET /api/b2b/outbox`, `POST /api/b2b/outbox/{eventId}/replay` | ERP giới hạn theo chi nhánh và quyền mua/duyệt. Gateway giới hạn theo phiên vận hành của đối tác. Gửi lại mục `DEAD_LETTER` giữ nguyên event ID. |
 
 Chữ ký có dạng `sha256=<hex>` của HMAC SHA-256 trên chuỗi timestamp, dấu chấm và byte thân yêu cầu gốc. Cửa sổ thời gian ±300 giây. Nội dung trùng được xác nhận `200` kèm `duplicate: true`. Cùng khóa với nội dung khác trả `409`. Chữ ký sai hoặc timestamp quá hạn trả `401`. [Giao thức](../src/server/b2b/protocol.js)
+
+## GET trên PostgreSQL trong Sprint 2
+
+Các đường dẫn được hỗ trợ gồm `/api/products`, `/api/products/:id`, `/api/categories`, `/api/units`, `/api/suppliers`, `/api/suppliers/:id/history`, `/api/batches`, `/api/batches/near-expiry` và `/api/stock-movements`. Máy chủ kiểm tra Bearer JWT, hiệu lực tài khoản, quyền đọc, chi nhánh và quầy. Từ khóa tìm theo nghĩa đen, kể cả ký tự phần trăm và gạch dưới. Ngày lọc thẻ kho tính theo giờ Việt Nam. Giá vốn PostgreSQL có phần lẻ được trả dạng chuỗi thập phân để bảo toàn độ chính xác. [Kiểm thử HTTP hai engine](../tests/pg-sprint2-runtime.test.js)

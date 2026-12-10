@@ -1,4 +1,5 @@
 'use strict';
+const { literalSearch } = require('./catalogSearch');
 const { vnSqlDate, withTransaction } = require('./dbAdapter.js');
 const { globalStatement, currentBranch, currentRegister } = require('./branchScope.js');
 const { saveInventoryField } = require('./branchInventory.js');
@@ -38,9 +39,7 @@ class BatchRepository {
       params.push(categoryCode.trim());
     }
     if (search && search.trim()) {
-      const q = `%${search.trim().toLowerCase()}%`;
-      clauses.push('(lower(b.batch_code) LIKE ? OR lower(p.sku) LIKE ? OR lower(p.name) LIKE ?)');
-      params.push(q, q, q);
+      clauses.push(literalSearch(['b.batch_code','p.sku','p.name'], search, params));
     }
     if (status && status.trim()) {
       clauses.push('b.status = ?');

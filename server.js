@@ -44,8 +44,9 @@ function isAllowedStaticRelativePath(relativeTarget) {
 }
 
 function createServer(options = {}) {
-  const db = options.db || openDatabase(options.dbPath);
-  const handleApi = createApiRouter(db, options);
+  const postgres = options.db?.engine === 'postgres' || (!options.db && process.env.DB_CLIENT === 'postgres');
+  const db = options.db || (postgres ? require('./src/server/dal/asyncAdapter').createAsyncAdapter() : openDatabase(options.dbPath));
+  const handleApi = postgres ? require('./src/server/routes/catalogReadApi').createCatalogReadRouter(db) : createApiRouter(db, options);
   const apiOnly = options.apiOnly ?? (process.env.RETAILFLOW_API_ONLY === '1');
 
   const server = http.createServer((req, res) => {
@@ -119,6 +120,10 @@ function createServer(options = {}) {
   });
 
   server.db = db;
+  if (postgres) {
+    if (!options.db) server.on('close', () => { void db.close().catch(err => console.error(err.message)); });
+    return server;
+  }
   server.b2bTransport = handleApi.b2bTransport;
   if (options.b2bRuntime?.autoStart !== false) server.on('listening', () => server.b2bTransport.start());
   server.on('close', () => { void server.b2bTransport.stop(); });
@@ -129,7 +134,11 @@ if (require.main === module) {
   const port = Number(process.env.PORT || 3000);
   const host = process.env.HOST || '0.0.0.0';
   const server = createServer();
-  installShutdown(server, 'RetailFlow ERP');
+  if (server.db.engine === 'postgres') {
+    const stop = () => server.close();
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+  } else installShutdown(server, 'RetailFlow ERP');
   server.listen(port, host, () =>
     console.log(`RetailFlow 3-Tier Server running at http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`),
   );

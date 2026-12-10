@@ -269,6 +269,62 @@ function toMovementDto(row) {
   };
 }
 
+function validateProductFilters(filters) {
+  if (
+    filters.minPrice !== undefined &&
+    filters.minPrice !== '' &&
+    filters.maxPrice !== undefined &&
+    filters.maxPrice !== ''
+  ) {
+    const minP = Number(filters.minPrice);
+    const maxP = Number(filters.maxPrice);
+    assertRule(
+      !Number.isNaN(minP) && !Number.isNaN(maxP) && minP >= 0 && maxP >= 0,
+      'Khoảng giá lọc phải là số không âm.',
+      400,
+      'INVALID_PRICE_FILTER',
+    );
+    assertRule(
+      minP <= maxP,
+      'Khoảng giá không hợp lệ: "Giá từ" phải nhỏ hơn hoặc bằng "Giá đến".',
+      400,
+      'INVALID_PRICE_RANGE',
+    );
+  }
+}
+
+function addBadgeBatches(batchMap, batchRows, today) {
+  for (const b of batchRows) {
+    if (!batchMap.has(b.product_id)) {
+      batchMap.set(b.product_id, { earliestSalableExpiry: '', batches: [], expiredQty: 0 });
+    }
+    const entry = batchMap.get(b.product_id);
+    const qty = Number(b.qty_remaining) || 0;
+    if (b.status === 'HetHan' || (b.expiry_date && b.expiry_date <= today)) {
+      entry.expiredQty += qty;
+    } else {
+      entry.batches.push({ expiryDate: b.expiry_date || '', qty });
+      if (b.expiry_date && (!entry.earliestSalableExpiry || b.expiry_date < entry.earliestSalableExpiry)) {
+        entry.earliestSalableExpiry = b.expiry_date;
+      }
+    }
+  }
+}
+
+function addBadgePromos(activePromos, promoRows, ppRows) {
+  const ppMap = new Map();
+  for (const pp of ppRows) {
+    if (!ppMap.has(pp.promotion_id)) ppMap.set(pp.promotion_id, new Set());
+    ppMap.get(pp.promotion_id).add(pp.product_id);
+  }
+  for (const pr of promoRows) {
+    activePromos.push({
+      ...pr,
+      productIds: ppMap.get(pr.id) || new Set(),
+    });
+  }
+}
+
 class CatalogService {
   constructor(db, repos) {
     this.db = db;
@@ -293,27 +349,7 @@ class CatalogService {
   }
 
   listProducts(filters = {}, { canViewCost = false, actor = null } = {}) {
-    if (
-      filters.minPrice !== undefined &&
-      filters.minPrice !== '' &&
-      filters.maxPrice !== undefined &&
-      filters.maxPrice !== ''
-    ) {
-      const minP = Number(filters.minPrice);
-      const maxP = Number(filters.maxPrice);
-      assertRule(
-        !Number.isNaN(minP) && !Number.isNaN(maxP) && minP >= 0 && maxP >= 0,
-        'Khoảng giá lọc phải là số không âm.',
-        400,
-        'INVALID_PRICE_FILTER',
-      );
-      assertRule(
-        minP <= maxP,
-        'Khoảng giá không hợp lệ: "Giá từ" phải nhỏ hơn hoặc bằng "Giá đến".',
-        400,
-        'INVALID_PRICE_RANGE',
-      );
-    }
+    validateProductFilters(filters);
 
     const today = todayYmdVn();
     if (this.repos.batches && typeof this.repos.batches.sweepExpiredBatches === 'function') {
@@ -324,6 +360,10 @@ class CatalogService {
     const rows = this.repos.products.list(filters).filter((row) => !filters.stockLevel || !blindLocked.has(row.id));
     const enrichment = this._buildProductBadgeEnrichment(today);
     const rawSummary = this.repos.products.getSummary();
+    return this.productListResult(rows, rawSummary, canViewCost, blindLocked, enrichment, today);
+  }
+
+  productListResult(rows, rawSummary, canViewCost, blindLocked, enrichment, today) {
     const summary = {
       total: Number(rawSummary.total || 0),
       activeCount: Number(rawSummary.active_count || 0),
@@ -374,21 +414,7 @@ class CatalogService {
            WHERE qty_remaining > 0 AND status NOT IN ('DaHuy', 'DaHet')`,
         )
         .all();
-      for (const b of batchRows) {
-        if (!batchMap.has(b.product_id)) {
-          batchMap.set(b.product_id, { earliestSalableExpiry: '', batches: [], expiredQty: 0 });
-        }
-        const entry = batchMap.get(b.product_id);
-        const qty = Number(b.qty_remaining) || 0;
-        if (b.status === 'HetHan' || (b.expiry_date && b.expiry_date <= today)) {
-          entry.expiredQty += qty;
-        } else {
-          entry.batches.push({ expiryDate: b.expiry_date || '', qty });
-          if (b.expiry_date && (!entry.earliestSalableExpiry || b.expiry_date < entry.earliestSalableExpiry)) {
-            entry.earliestSalableExpiry = b.expiry_date;
-          }
-        }
-      }
+      addBadgeBatches(batchMap, batchRows, today);
     } catch {
       // ignore if table unavailable in isolated unit test
     }
@@ -406,17 +432,7 @@ class CatalogService {
         )
         .all(today, today);
       const ppRows = this.db.prepare('SELECT promotion_id, product_id FROM promotion_products').all();
-      const ppMap = new Map();
-      for (const pp of ppRows) {
-        if (!ppMap.has(pp.promotion_id)) ppMap.set(pp.promotion_id, new Set());
-        ppMap.get(pp.promotion_id).add(pp.product_id);
-      }
-      for (const pr of promoRows) {
-        activePromos.push({
-          ...pr,
-          productIds: ppMap.get(pr.id) || new Set(),
-        });
-      }
+      addBadgePromos(activePromos, promoRows, ppRows);
     } catch {
       // ignore
     }
@@ -1374,4 +1390,4 @@ class CatalogService {
   }
 }
 
-module.exports = { CatalogService, DOC_TYPE_LABELS, getAvailableProductImages };
+module.exports = { CatalogService, DOC_TYPE_LABELS, getAvailableProductImages, toCategoryDto, toSupplierDto, toProductDto, toUnitDto, toMovementDto, addBadgeBatches, addBadgePromos, validateProductFilters };
