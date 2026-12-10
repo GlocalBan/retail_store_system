@@ -210,6 +210,24 @@ async function main() {
     assert.equal(sqlite(liveDb, 'PRAGMA integrity_check;'), 'ok');
     await verifyHealthAfterRestart();
     console.log('PASS stopped-service SQLite restore recovered the selected snapshot');
+
+    if (process.argv.includes('--security')) {
+      compose(['stop', 'backend'], true);
+      for (const path of ['/api/health', '/healthz']) {
+        const unavailable = await fetch(url + path, {
+          headers: { Connection: 'close' },
+          signal: AbortSignal.timeout(10000),
+        });
+        const errorCodes = { 502: 'UPSTREAM_UNAVAILABLE', 504: 'UPSTREAM_TIMEOUT' };
+        assert.ok(errorCodes[unavailable.status], path + ' must return a proxy gateway error');
+        assert.match(unavailable.headers.get('content-type') || '', /^application\/json/);
+        assert.equal(unavailable.headers.get('cache-control'), 'no-store');
+        assert.equal(unavailable.headers.get('x-content-type-options'), 'nosniff');
+        assert.match(unavailable.headers.get('content-security-policy') || '', /object-src 'none'/);
+        assert.equal((await unavailable.json()).error.code, errorCodes[unavailable.status]);
+        console.log('PASS proxy upstream outage', path, unavailable.status, 'with security headers and no-store');
+      }
+    }
   } catch (error) {
     if (started) {
       try {

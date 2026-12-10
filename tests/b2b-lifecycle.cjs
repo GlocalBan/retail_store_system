@@ -35,7 +35,7 @@ async function supplierLogin(gateway, password) {
   return (await gateway('/api/auth/login', { method: 'POST', body: { password } })).token;
 }
 
-async function runLifecycle({ erp, gateway, password, gatewayWebhookUrl, partnerId, log = () => {} }) {
+async function runLifecycle({ erp, gateway, password, gatewayWebhookUrl, partnerId, log = () => {}, beforeReceipts }) {
   const branch = 'CN02';
   const [admin, manager, operator] = await Promise.all([
     erpLogin(erp, 'admin'), erpLogin(erp, 'quanly'), supplierLogin(gateway, password),
@@ -77,6 +77,7 @@ async function runLifecycle({ erp, gateway, password, gatewayWebhookUrl, partner
     const { asns } = (await erpDetail()).b2b;
     return asns.length === 2 && asns.every((row) => row.invoice_no);
   });
+  await beforeReceipts?.();
 
   for (const [index, receivedQty, rejectedQty] of [[1, 2, 0], [2, 3, 1]]) {
     const { item: grn } = await erpPost('/api/grns', warehouse, { purchaseId: po.id, asnNo: 'E2E-ASN-' + index,

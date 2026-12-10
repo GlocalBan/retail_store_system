@@ -29,8 +29,8 @@
 | RF-07 | Medium | Open | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `.github/workflows/ci.yml:43`, `.github/workflows/cd.yml:78`, `scripts/verify-3tier-compose.cjs:69` | 3 |
 | RF-08 | Medium | Open | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `.github/workflows/ci.yml:21`, `.github/workflows/cd.yml:32`, `.github/workflows/sync.yml:11` | 3 |
 | RF-09 | Medium | Open | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `src/server/dal/dbAdapter.js:12`, `src/server/middleware/rbac.js:27`, `tests/step2-retail-invariants.test.js:106` | 3 |
-| RF-10 | Medium | Unverified | [#28](https://github.com/GlocalBan/retail_store_system/issues/28) | `src/server/b2b/erpSchema.js:5`, `services/supplier-gateway/store.js`, `docker-compose.yml:93` | 4 |
-| RF-11 | Medium | Unverified | [#28](https://github.com/GlocalBan/retail_store_system/issues/28) | `docker/frontend/nginx.conf:26`, `docker/frontend/nginx.conf:36` | 4 |
+| RF-10 | Medium | `L2_TEST_PROOF` · Diễn tập hai chiều | [#28](https://github.com/GlocalBan/retail_store_system/issues/28) | `tests/b2b-dual-service.test.js` | 4 |
+| RF-11 | Medium | Proxy cô lập đã kiểm, ingress triển khai `NOT_VERIFIED` | [#28](https://github.com/GlocalBan/retail_store_system/issues/28) | `docker/frontend/nginx.conf`, `scripts/verify-3tier-compose.cjs` | 4 |
 | RF-12 | Low | Open | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `src/server/dal/repositories.js:277` | 3 |
 
 `tests/step2-retail-invariants.test.js` và `tests/step3-web-storage-controls.test.js` cung cấp bằng chứng hồi quy từ working tree của lần audit. Hai tệp này chưa nằm trong commit HEAD của baseline.
@@ -144,14 +144,15 @@ Production vẫn **BLOCKED**. Issue [#26](https://github.com/GlocalBan/retail_st
 
 #### RF-10 — Khôi phục ERP/Gateway lệch thời điểm
 
-- **Hiện trạng.** Round-trip ERP có dữ liệu trong 10 bảng B2B đã đạt. ERP và Gateway dùng hai SQLite riêng. Khôi phục hai phía từ hai mốc khác nhau đang `Unverified`.
+- **Hiện trạng · `L2_TEST_PROOF`.** Diễn tập dùng SQLite riêng xác nhận hai chiều lệch mốc trước khi bật worker. ERP cũ/Gateway mới có 0/2 GRN, 0 khoản AP và 0 đơn vị nhập kho tại ERP. ERP mới/Gateway cũ có 2/0 GRN, 2 khoản AP (2.000 và 3.000 VND), 5 đơn vị nhập kho. Mỗi phía có đúng một PO cùng định danh. Cả hai chiều lệch event ledger và đều đạt `integrity_check` và `foreign_key_check`. Hai snapshot mới khớp cả chứng từ và event ledger. Việc tự phục hồi hoặc phát lại trên cặp lệch mốc cần nghiệm thu riêng.
 - **Hợp đồng đích.** Có bảng đối soát theo partner, branch, correlation ID và event ID. Mỗi PO, ASN, GRN, công nợ và debit note có một kết quả nghiệp vụ hợp lệ. Cần phân loại rõ các sự kiện tự khôi phục được và các sự kiện cần can thiệp trước khi mở worker.
 - **Phạm vi tối thiểu.** Runbook phục hồi trong tài liệu, fixture B2B và `scripts/verify-b2b-compose.cjs` nếu cần mở rộng công cụ kiểm. Chỉ đề xuất sửa transport/schema sau khi diễn tập xác định sai lệch.
 - **Hồi quy và nghiệm thu.** Bắt đầu bằng `node scripts/verify-b2b-compose.cjs` trên project cô lập. Thực hiện diễn tập snapshot lệch mốc với dữ liệu tổng hợp, giữ worker tạm dừng đến khi đối soát. Ghi kết quả trước và sau cho lượng tồn, số chứng từ, số tiền và event. Hoàn tất khi reviewer xác nhận đối soát và tiêu chí bật lại worker được đáp ứng.
 
 #### RF-11 — Hợp đồng ingress và header lỗi proxy
 
-- **Hiện trạng.** Các probe chuẩn đã cho `308` ở `/api`, `404` ở các đường dẫn nội bộ đã kiểm và health `200`. Nginx tắt kế thừa header tại `/api/` và `/healthz`. Header lỗi do proxy sinh và hành vi ngoài hợp đồng của ingress vẫn `Unverified`.
+- **Hợp đồng proxy cục bộ.** `/api` chuyển hướng tương đối bằng `308`, health bình thường trả `200`, các đường dẫn nội bộ đã kiểm trả `404`. Nginx giữ header ứng dụng trên phản hồi từ backend. Nếu Nginx tự sinh `502` hoặc `504` tại `/api/` hoặc `/healthz`, phản hồi JSON dùng mã ổn định, `Cache-Control: no-store` và các header bảo vệ của frontend.
+- **Phạm vi xác minh.** Verifier dừng backend để kiểm trạng thái lỗi gateway và header tại hai đường dẫn. Nginx giới hạn thời gian kết nối tới backend ở 3 giây. Ingress triển khai và request ngoài hợp đồng vẫn `NOT_VERIFIED`.
 - **Hợp đồng đích.** Tài liệu mô tả phương thức, đường dẫn, phạm vi tài nguyên, header tin cậy và chính sách header cho phản hồi thành công hoặc lỗi proxy. Phạm vi HTTP/2 và TLS dựa trên cấu hình ingress thực tế đã được xác nhận.
 - **Phạm vi tối thiểu.** `docker/frontend/nginx.conf`, `scripts/verify-3tier-compose.cjs` và tài liệu kiến trúc/vận hành ingress. Phạm vi sửa cấu hình dựa trên kết quả xác minh.
 - **Hồi quy và nghiệm thu.** Chạy `node scripts/verify-3tier-compose.cjs --browser --security` tại môi trường cô lập. Xác nhận health, redirect, tài nguyên công khai, nhóm đường dẫn bị chặn và header của phản hồi proxy khi upstream tạm dừng có chủ đích. Hoàn tất khi hợp đồng ingress và kết quả kiểm được người chịu trách nhiệm vận hành duyệt.
