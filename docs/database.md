@@ -27,7 +27,11 @@
 3. Compare foreign keys, order/tender totals, base-unit quantities and lots after upgrade. For a snapshot round trip, use two disposable databases. [Backup/restore service](../src/server/bll/systemService.js)
 4. Snapshot export sweeps expiry across branches and reads the operational table allowlist in the same transaction, using one Vietnamese business date. Restore verifies the snapshot's balances against its export date before sweeping lots that expired later.
 
-The [PostgreSQL ADR](adr/001-multistore-postgres-readiness.md) records a proposed adapter. The executable adapter supports SQLite. See [domain rules](domain-rules.md) for valuation, branch and date constraints.
+RetailFlow v1 vẫn mở SQLite qua DAL đồng bộ. Sprint 1 của [ADR PostgreSQL](adr/001-multistore-postgres-readiness.md) bổ sung [adapter bất đồng bộ](../src/server/dal/asyncAdapter.js) để kiểm thử riêng. Các route và bảng nghiệp vụ tiếp tục dùng SQLite.
+
+Factory mới mặc định dùng `DB_CLIENT=sqlite`. Với `DB_CLIENT=postgres`, factory đọc `DATABASE_URL` cho ERP. Để kết nối Gateway, truyền `connectionString: process.env.GATEWAY_DATABASE_URL` khi tạo adapter riêng. Ví dụ URI cho hai kết nối là `postgresql://retailflow_erp_app:<password>@postgres/retailflow_erp` và `postgresql://retailflow_gateway_app:<password>@postgres/retailflow_gateway`. Trong callback giao dịch, dùng handle `tx` cho mọi truy vấn. Dùng `tx.transaction(fn, { savepoint: true })` khi cần hoàn tác một phần. Adapter gốc sở hữu kết nối và thực hiện `close()`.
+
+Sau `npm ci`, chạy `node scripts/verify-pg-compose.cjs` để tạo volume mới, kiểm tra quyền của hai tài khoản, chạy thử giao dịch rồi xóa fixture. Trình kiểm tra tự sinh mật khẩu và chạy client trên mạng Docker nội bộ. Các quy tắc định giá, chi nhánh và ngày nghiệp vụ được mô tả trong [quy tắc miền](domain-rules.md).
 
 ## Dữ liệu B2B và phục hồi
 
