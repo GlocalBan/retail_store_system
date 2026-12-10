@@ -4,6 +4,8 @@
 
 ### Added
 
+- Sprint 2 của #9 bổ sung migration PostgreSQL, phân quyền theo chi nhánh và các GET danh mục, lô, thẻ kho dùng JWT. Tìm kiếm trên các GET này coi `%`, `_` và dấu gạch chéo ngược trong từ khóa là ký tự thường.
+
 - Thêm adapter SQLite/PostgreSQL bất đồng bộ và kiểm thử PostgreSQL trên volume tạm với hai tài khoản riêng cho ERP và Gateway. Ứng dụng bán lẻ tiếp tục chạy SQLite.
 
 - Bổ sung luồng B2B hai chiều theo chi nhánh để gửi PO đã ký, xử lý nhiều ASN, QC, GRN, đối chiếu hóa đơn và đồng bộ debit/credit note qua Supplier Gateway có SQLite riêng.

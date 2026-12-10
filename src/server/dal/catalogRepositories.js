@@ -1,4 +1,5 @@
 'use strict';
+const { literalSearch } = require('./catalogSearch');
 const { vnSqlDate } = require('./dbAdapter.js');
 const { currentBranch, DEFAULT_BRANCH, globalStatement } = require('./branchScope.js');
 const { saveInventoryField } = require('./branchInventory.js');
@@ -17,9 +18,7 @@ class CategoryRepository {
     const clauses = [];
     const params = [];
     if (search && search.trim()) {
-      const q = `%${search.trim().toLowerCase()}%`;
-      clauses.push('(lower(c.code) LIKE ? OR lower(c.name) LIKE ? OR lower(c.description) LIKE ?)');
-      params.push(q, q, q);
+      clauses.push(literalSearch(['c.code','c.name','c.description'], search, params));
     }
     if (status && status.trim()) {
       clauses.push('c.status = ?');
@@ -104,9 +103,7 @@ class UnitRepository {
     const clauses = [];
     const params = [];
     if (search && search.trim()) {
-      const q = `%${search.trim().toLowerCase()}%`;
-      clauses.push('(lower(u.code) LIKE ? OR lower(u.name) LIKE ?)');
-      params.push(q, q);
+      clauses.push(literalSearch(['u.code','u.name'], search, params));
     }
     if (status && status.trim()) {
       clauses.push('u.status = ?');
@@ -188,11 +185,7 @@ class SupplierRepository {
     const clauses = [];
     const params = [];
     if (search && search.trim()) {
-      const q = `%${search.trim().toLowerCase()}%`;
-      clauses.push(
-        '(lower(s.id) LIKE ? OR lower(s.name) LIKE ? OR lower(s.phone) LIKE ? OR lower(s.category_group) LIKE ? OR lower(s.areas) LIKE ?)',
-      );
-      params.push(q, q, q, q, q);
+      clauses.push(literalSearch(['s.id','s.name','s.phone','s.category_group','s.areas'], search, params));
     }
     if (status && status.trim()) {
       clauses.push('s.status = ?');
@@ -335,11 +328,7 @@ class ProductRepository {
     const clauses = [];
     const params = [];
     if (search && search.trim()) {
-      const q = `%${search.trim().toLowerCase()}%`;
-      clauses.push(
-        '(lower(p.sku) LIKE ? OR lower(p.id) LIKE ? OR lower(p.name) LIKE ? OR lower(p.barcode) LIKE ? OR lower(p.brand) LIKE ?)',
-      );
-      params.push(q, q, q, q, q);
+      clauses.push(literalSearch(['p.sku','p.id','p.name','p.barcode','p.brand'], search, params));
     }
     if (categoryCode && categoryCode.trim()) {
       clauses.push('p.category_code = ?');
@@ -621,11 +610,7 @@ class StockMovementRepository {
     const clauses = [];
     const params = [];
     if (search && search.trim()) {
-      const q = `%${search.trim().toLowerCase()}%`;
-      clauses.push(
-        '(lower(p.sku) LIKE ? OR lower(p.name) LIKE ? OR lower(sm.doc_id) LIKE ? OR lower(sm.note) LIKE ? OR lower(sm.actor_name) LIKE ?)',
-      );
-      params.push(q, q, q, q, q);
+      clauses.push(literalSearch(['p.sku', 'p.name', 'sm.doc_id', 'sm.note', 'sm.actor_name'], search, params));
     }
     if (productId && productId.trim()) {
       clauses.push('sm.product_id = ?');

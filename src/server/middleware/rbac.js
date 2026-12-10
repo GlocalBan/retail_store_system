@@ -226,6 +226,29 @@ function extractToken(req) {
   return '';
 }
 
+function validateSessionUser(payload, user, options = {}) {
+  if (!user) {
+    throw new UnauthorizedException('Tài khoản không còn tồn tại trong hệ thống.');
+  }
+  if (user.status !== 'ACTIVE') {
+    throw new UnauthorizedException('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên.');
+  }
+  const currentTv = Number(user.token_version || 1);
+  const tokenTv = payload.tv !== undefined ? Number(payload.tv) : 1;
+  if (tokenTv !== currentTv) {
+    throw new UnauthorizedException(
+      'Phiên đăng nhập đã hết hiệu lực do tài khoản vừa đổi mật khẩu hoặc thay đổi phân quyền. Vui lòng đăng nhập lại.',
+    );
+  }
+  if (user.must_change_password && !options.allowMustChangePassword) {
+    throw new NghiepVuException(
+      'Tài khoản yêu cầu đổi mật khẩu trước khi tiếp tục sử dụng hệ thống.',
+      403,
+      'MUST_CHANGE_PASSWORD',
+    );
+  }
+}
+
 function createAuthGuards(repos) {
   function authenticate(req, options = {}) {
     const token = extractToken(req);
@@ -240,26 +263,7 @@ function createAuthGuards(repos) {
       throw new UnauthorizedException('Phiên đăng nhập đã kết thúc. Vui lòng đăng nhập lại.');
     }
     const user = repos.users.findById(payload.sub);
-    if (!user) {
-      throw new UnauthorizedException('Tài khoản không còn tồn tại trong hệ thống.');
-    }
-    if (user.status !== 'ACTIVE') {
-      throw new UnauthorizedException('Tài khoản của bạn đã bị khóa. Vui lòng liên hệ Quản trị viên.');
-    }
-    const currentTv = Number(user.token_version || 1);
-    const tokenTv = payload.tv !== undefined ? Number(payload.tv) : 1;
-    if (tokenTv !== currentTv) {
-      throw new UnauthorizedException(
-        'Phiên đăng nhập đã hết hiệu lực do tài khoản vừa đổi mật khẩu hoặc thay đổi phân quyền. Vui lòng đăng nhập lại.',
-      );
-    }
-    if (user.must_change_password && !options.allowMustChangePassword) {
-      throw new NghiepVuException(
-        'Tài khoản yêu cầu đổi mật khẩu trước khi tiếp tục sử dụng hệ thống.',
-        403,
-        'MUST_CHANGE_PASSWORD',
-      );
-    }
+    validateSessionUser(payload, user, options);
     const permissions = repos.roles.getPermissionsForRole(user.role_code);
     return {
       user,
@@ -300,5 +304,6 @@ module.exports = {
   getClientIp,
   createLoginRateLimiter,
   extractToken,
+  validateSessionUser,
   createAuthGuards,
 };

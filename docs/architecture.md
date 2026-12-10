@@ -69,3 +69,7 @@ Use Node.js 24 or later and npm. The CI dependency installation is `npm ci`. Sta
 | `npm run test:browser` | Real installed Chromium, Chrome or Edge via DevTools against a disposable application instance. The [runner](../tests/browser.cjs) writes screenshots into `preview/`. |
 
 There is no typecheck script in the manifest. [ROADMAP / ASSUMPTION] A dedicated type check would require a separate decision about typed sources or JavaScript annotations. Operational instructions for contributors live in [AGENTS.md](../AGENTS.md).
+
+## Chế độ đọc PostgreSQL
+
+Với Node.js, `DB_CLIENT=postgres` và `DATABASE_URL`, `createServer()` dùng router đọc cho danh mục và kho. Yêu cầu đầu có JWT hợp lệ khởi tạo migration ERP. Mỗi lần đọc dùng một snapshot giao dịch và một kết nối cho toàn bộ bước phân quyền và truy vấn. Chế độ này dùng tài khoản và JWT đã cấp sẵn. Đăng nhập, hạch toán và worker B2B vận hành trên SQLite. [Router đọc](../src/server/routes/catalogReadApi.js) · [Mô hình lưu trữ](database.md)

@@ -2831,6 +2831,10 @@ class WarehouseService {
       status: filters.status || '',
       includeEmpty: filters.includeEmpty === true || filters.includeEmpty === 'true',
     });
+    return this.batchListResult(rows, blindLocked, warnDays, today);
+  }
+
+  batchListResult(rows, blindLocked, warnDays, today) {
     const items = rows.map((r) => {
       const dto = this._toBatchDto(r, warnDays, today);
       if (blindLocked.has(dto.productId)) {
@@ -2863,6 +2867,10 @@ class WarehouseService {
       includeExpired: includeExp,
       refDate: today,
     });
+    return this.nearExpiryResult(rows, blindLocked, maxDays, today);
+  }
+
+  nearExpiryResult(rows, blindLocked, maxDays, today) {
     const rawItems = rows.map((r) => this._toBatchDto(r, maxDays, today));
     const items = rawItems.map((dto) =>
       blindLocked.has(dto.productId)

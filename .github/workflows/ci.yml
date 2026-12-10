@@ -61,7 +61,7 @@ jobs:
           cache: 'npm'
       - name: Install locked dependencies
         run: npm ci --ignore-scripts
-      - name: Verify isolated PostgreSQL adapter
+      - name: Verify PostgreSQL schema, scoped catalog reads and adapter isolation
         run: node scripts/verify-pg-compose.cjs
       - name: Tear down PostgreSQL fixture
         if: always()

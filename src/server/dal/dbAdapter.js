@@ -12,6 +12,7 @@ function isSqliteLockError(error) {
 function openStorage(path, client = process.env.DB_CLIENT || 'sqlite') {
   if (client !== 'sqlite') throw new Error(`DB_CLIENT ${client} is not supported. Use sqlite.`);
   const db = new DatabaseSync(path);
+  db.function('rf_lower', { deterministic: true }, value => value == null ? null : String(value).toLowerCase());
   db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
   return db;
 }

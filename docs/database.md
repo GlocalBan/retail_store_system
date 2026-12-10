@@ -27,7 +27,9 @@
 3. Compare foreign keys, order/tender totals, base-unit quantities and lots after upgrade. For a snapshot round trip, use two disposable databases. [Backup/restore service](../src/server/bll/systemService.js)
 4. Snapshot export sweeps expiry across branches and reads the operational table allowlist in the same transaction, using one Vietnamese business date. Restore verifies the snapshot's balances against its export date before sweeping lots that expired later.
 
-RetailFlow v1 vẫn mở SQLite qua DAL đồng bộ. Sprint 1 của [ADR PostgreSQL](adr/001-multistore-postgres-readiness.md) bổ sung [adapter bất đồng bộ](../src/server/dal/asyncAdapter.js) để kiểm thử riêng. Các route và bảng nghiệp vụ tiếp tục dùng SQLite.
+SQLite là mặc định cho vận hành. Sprint 2 thêm hai thư mục migration độc lập cho ERP và Gateway. Mỗi lần chạy, migrator xác minh tên database, lấy advisory lock trong giao dịch, áp dụng tệp còn thiếu theo phiên bản và ghi vào `schema_migrations`. Bộ kiểm thử đối chiếu cả tên bảng lẫn tên cột với hai SQLite khởi tạo trong bộ nhớ. [Migration PostgreSQL](../migrations/pg) · [Migrator](../src/server/dal/pgMigrator.js)
+
+Trong ERP, bảng có chủ sở hữu chi nhánh và bảng chi tiết kế thừa quyền qua chứng từ cha dùng `FORCE ROW LEVEL SECURITY`. Phiếu chuyển hiện cho phép đọc ở cả nơi gửi và nơi nhận. Phạm vi giao dịch đọc do máy chủ đặt sau khi kiểm tra JWT, tài khoản, quyền, chi nhánh và quầy. Trước khi chọn chi nhánh, chính sách tra cứu tài khoản cho phép đọc đúng ID đã xác thực từ JWT. [Chính sách](../migrations/pg/erp/003_branch_policies.sql)
 
 Factory mới mặc định dùng `DB_CLIENT=sqlite`. Với `DB_CLIENT=postgres`, factory đọc `DATABASE_URL` cho ERP. Để kết nối Gateway, truyền `connectionString: process.env.GATEWAY_DATABASE_URL` khi tạo adapter riêng. Ví dụ URI cho hai kết nối là `postgresql://retailflow_erp_app:<password>@postgres/retailflow_erp` và `postgresql://retailflow_gateway_app:<password>@postgres/retailflow_gateway`. Trong callback giao dịch, dùng handle `tx` cho mọi truy vấn. Dùng `tx.transaction(fn, { savepoint: true })` khi cần hoàn tác một phần. Adapter gốc sở hữu kết nối và thực hiện `close()`.
 

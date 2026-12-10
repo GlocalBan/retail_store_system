@@ -39,9 +39,14 @@ services:
     environment:
       - ERP_PASSWORD
       - GATEWAY_PASSWORD
+      - JWT_SECRET
     volumes:
       - ./node_modules:/fixture/node_modules:ro
-      - ./src/server/dal:/fixture/src/server/dal:ro
+      - ./src:/fixture/src:ro
+      - ./server.js:/fixture/server.js:ro
+      - ./services/supplier-gateway:/fixture/services/supplier-gateway:ro
+      - ./migrations:/fixture/migrations:ro
+      - ./tests/pg-sprint2-runtime.test.js:/fixture/tests/pg-sprint2-runtime.test.js:ro
       - ./tests/pg-sprint1-runtime.test.js:/fixture/tests/pg-sprint1-runtime.test.js:ro
     command: ["node", "--test", "tests/pg-sprint1-runtime.test.js"]
 
