@@ -12,7 +12,7 @@ const { StaffService } = require('../bll/staffService.js');
 const { SystemService } = require('../bll/systemService.js');
 const { CatalogService } = require('../bll/catalogService.js');
 const { WarehouseService } = require('../bll/warehouseService.js');
-const { SalesService } = require('../bll/salesService.js');
+const { SalesService, resolveCheckoutIdempotencyKey } = require('../bll/salesService.js');
 const { ReportService } = require('../bll/reportService.js');
 const { NghiepVuException, ForbiddenException, NotFoundException } = require('../bll/errors.js');
 const {
@@ -1328,10 +1328,13 @@ function createApiRouter(storage, options = {}) {
       }
 
       if (method === 'POST' && ['/api/pos/checkout', '/api/pos/offline-reconcile', '/api/orders'].includes(pathname)) {
-        const auth = authorize(req, 'POS_SELL');
+        if (!scope) authenticate(req);
         const data = await readJsonBody(req);
         const reconcile = pathname === '/api/pos/offline-reconcile';
         const body = reconcile ? data?.checkout : data;
+        const requestKey = req.headers['idempotency-key'];
+        resolveCheckoutIdempotencyKey(body?.idempotencyKey, requestKey);
+        const auth = authorize(req, 'POS_SELL');
         const requestedRedeem = Number(body?.redeemPoints ?? body?.pointsRedeemed ?? 0);
         if (Number.isFinite(requestedRedeem) && requestedRedeem > 0 && !auth.permissions.includes('LOYALTY_VIEW')) {
           try {
@@ -1347,12 +1350,11 @@ function createApiRouter(storage, options = {}) {
           }
           throw new ForbiddenException('Bạn không có quyền sử dụng tính năng quy đổi điểm khách hàng.');
         }
-        const headerKey = String(req.headers['idempotency-key'] || '').trim();
         const offlineReconciliation = reconcile
           ? await posControlService.authorizeOfflineReconciliation(auth.user, data?.approval)
           : null;
         const result = salesService.checkout(auth.user, body, {
-          idempotencyKey: headerKey || body?.idempotencyKey || '',
+          idempotencyKey: requestKey,
           offlineReconciliation,
         });
         if (result && result.idempotentReplay) {

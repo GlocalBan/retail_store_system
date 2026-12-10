@@ -23,8 +23,8 @@
 | RF-01 | Critical | Open → Fixed trong working tree | [#26](https://github.com/GlocalBan/retail_store_system/issues/26) | `src/server/dal/database.js:1320`, `src/server/dal/database.js:1337`, `scripts/bootstrap-admin.cjs` | 1 |
 | RF-02 | High | Open → Fixed trong working tree | [#26](https://github.com/GlocalBan/retail_store_system/issues/26) | `src/server/bll/security.js:14`, `.env.example`, `tests/wave1-security-blockers.test.js` | 1 |
 | RF-03 | High | Open · bản vá cục bộ đã kiểm tĩnh | [#26](https://github.com/GlocalBan/retail_store_system/issues/26) | `.github/workflows/sync.yml:3`, `tests/wave1-security-blockers.test.js` | 1 |
-| RF-04 | High | Open | [#27](https://github.com/GlocalBan/retail_store_system/issues/27) | `.github/workflows/cd.yml:18`, `.github/workflows/cd.yml:50` | 2 |
-| RF-05 | High | Open | [#27](https://github.com/GlocalBan/retail_store_system/issues/27) | `src/server/routes/api.js:1350`, `src/server/bll/salesService.js:1907` | 2 |
+| RF-04 | High | Đã kiểm bản vá trên baseline Wave 1. Chờ cấu hình `ghcr-release` và quyền package trước merge | [#27](https://github.com/GlocalBan/retail_store_system/issues/27) | `.github/workflows/cd.yml`, `tests/wave2-release-pos-security.test.js` | 2 |
+| RF-05 | High | Đã vá và kiểm cục bộ | [#27](https://github.com/GlocalBan/retail_store_system/issues/27) | `src/server/routes/api.js`, `src/server/bll/salesService.js`, `tests/wave2-release-pos-security.test.js` | 2 |
 | RF-06 | Medium | Open | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `docker-compose.yml`, `docker/frontend/Dockerfile` | 3 |
 | RF-07 | Medium | Open | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `.github/workflows/ci.yml:43`, `.github/workflows/cd.yml:78`, `scripts/verify-3tier-compose.cjs:69` | 3 |
 | RF-08 | Medium | Open | [#25](https://github.com/GlocalBan/retail_store_system/issues/25) | `.github/workflows/ci.yml:21`, `.github/workflows/cd.yml:32`, `.github/workflows/sync.yml:11` | 3 |
@@ -86,6 +86,22 @@ Production vẫn **BLOCKED**. Issue [#26](https://github.com/GlocalBan/retail_st
 - **Hợp đồng đích.** Mỗi checkout có một khóa hiệu lực. Giữ khả năng nhận khóa từ từng nguồn hợp lệ và replay phiếu offline cũ. Hai giá trị hợp lệ bất đồng trả lỗi xung đột trước khi ghi hóa đơn, khoản thanh toán, tồn hoặc điểm. Retry hợp lệ trả về đúng hóa đơn cũ.
 - **Phạm vi tối thiểu.** `src/server/routes/api.js`, `src/server/bll/salesService.js`, kiểm thử checkout, offline và tài liệu API.
 - **Hồi quy và nghiệm thu.** `npm run test:m4`, `npm run test:step2`, `npm test` và `npm run test:browser`. So các ca chỉ header, chỉ body, hai nguồn khớp hoặc bất đồng, cùng nội dung và nội dung thay đổi sau mất phản hồi. Kiểm cả quầy hoặc chi nhánh sai phạm vi. Hoàn tất khi dữ liệu đối soát chỉ có đúng một hóa đơn, tender bằng tổng đơn, tồn/lô khớp và sổ điểm ghi một lần.
+
+#### Bằng chứng Wave 2 trong working tree
+
+| Hạng mục | Kết quả |
+|---|---|
+| RF-04 | CD tự động chỉ nhận CI thành công từ push lên `main` của chính repo. Push tag `v*` chỉ chuyển tag và SHA sang workflow `workflow_dispatch` trên `main`. Job xác minh tải đủ lịch sử, đối chiếu tag với SHA nhận được và kiểm tra commit thuộc `origin/main`. Job publish đối chiếu lại `HEAD`, dùng credential của environment `ghcr-release` và ghi SHA cùng digest GHCR. Probe Bash với Git tạm qua các ca tag nhẹ, tag có chú thích, thiếu SHA, lệch SHA và tag ngoài `main`. **[UNVERIFIED]** Quyền package, giới hạn environment và digest phát hành cần xác minh trên GitHub. |
+| RF-05 | Header và trường body được trim, bỏ qua giá trị rỗng rồi so sánh trước giới hạn 128 ký tự. Route và service cùng dùng một quy tắc. `409 IDEMPOTENCY_KEY_MISMATCH` được trả trước các bước có thể ghi audit hoặc kiểm tra PIN đối chiếu offline. Kiểm thử SQLite trong bộ nhớ ghi nhận `total_changes()` không tăng khi hai khóa lệch. Replay hợp lệ giữ đúng một hóa đơn 80.000 ₫, hai tender tổng 80.000 ₫, một biến động kho và một phân bổ lô giảm hai đơn vị, cùng một bút toán cộng bốn điểm. Replay với giỏ hàng xung đột trả `409 IDEMPOTENCY_KEY_CONFLICT`. |
+| Hồi quy | Trên bản rebase, `npm run lint` kiểm 129 file JS, `npm run test:wave2` đạt 7/7 và `npm test` đạt 215/215 với 0 fail, 0 skip. Lượt Wave 2 trước rebase đã ghi 93 dòng `PASS` từ browser và 23 dòng `PASS` từ Compose ba tầng. |
+| Review và theo dõi | Review độc lập đang chờ. [#27](https://github.com/GlocalBan/retail_store_system/issues/27) và [#29](https://github.com/GlocalBan/retail_store_system/issues/29) giữ mở đến khi merge vào `main` và đối chiếu digest GHCR với SHA đã kiểm. |
+
+#### Cấu hình RF-04 trước khi squash-merge
+
+1. Trong **Settings → Environments**, tạo `ghcr-release`. Chọn **Selected branches and tags** và chỉ thêm rule kiểu branch `main`.
+2. Trong `ghcr-release`, đặt biến `GHCR_PUBLISH_USERNAME` bằng tài khoản publish. Đặt secret `GHCR_PUBLISH_TOKEN` bằng PAT classic của tài khoản đó với scope `write:packages` và quyền ghi package. Khi dùng webhook, đặt `DEPLOY_WEBHOOK_URL` ở cùng environment và thu hồi bản sao ở cấp repo hoặc tổ chức.
+3. Trong **Package settings** của `ghcr.io/glocalban/retail_store_system`, tắt quyền kế thừa từ repo nguồn và bỏ quyền Write/Admin của repo trong **Manage Actions access**. Giữ quyền Read nếu repo cần pull image. Credential publish chỉ tồn tại trong `ghcr-release`.
+4. Sau merge, lưu kết quả CI/CD và đối chiếu digest GHCR với SHA trong workflow summary. Đối chiếu lại đường chạy tự động, chạy thủ công và chạy qua tag trong môi trường được duyệt.
 
 ### Wave 3 — Runtime, CI, tranh khóa và validate đầu vào
 
