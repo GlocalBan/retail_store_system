@@ -46,7 +46,7 @@ function isAllowedStaticRelativePath(relativeTarget) {
 function createServer(options = {}) {
   const postgres = options.db?.engine === 'postgres' || (!options.db && process.env.DB_CLIENT === 'postgres');
   const db = options.db || (postgres ? require('./src/server/dal/asyncAdapter').createAsyncAdapter() : openDatabase(options.dbPath));
-  const handleApi = postgres ? require('./src/server/routes/catalogReadApi').createCatalogReadRouter(db) : createApiRouter(db, options);
+  const handleApi = postgres ? require('./src/server/routes/catalogReadApi').createCatalogReadRouter(db, options) : createApiRouter(db, options);
   const apiOnly = options.apiOnly ?? (process.env.RETAILFLOW_API_ONLY === '1');
 
   const server = http.createServer((req, res) => {

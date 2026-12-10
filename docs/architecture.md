@@ -70,6 +70,6 @@ Use Node.js 24 or later and npm. The CI dependency installation is `npm ci`. Sta
 
 There is no typecheck script in the manifest. [ROADMAP / ASSUMPTION] A dedicated type check would require a separate decision about typed sources or JavaScript annotations. Operational instructions for contributors live in [AGENTS.md](../AGENTS.md).
 
-## Chế độ đọc PostgreSQL
+## Danh mục và POS trên PostgreSQL
 
-Với Node.js, `DB_CLIENT=postgres` và `DATABASE_URL`, `createServer()` dùng router đọc cho danh mục và kho. Yêu cầu đầu có JWT hợp lệ khởi tạo migration ERP. Mỗi lần đọc dùng một snapshot giao dịch và một kết nối cho toàn bộ bước phân quyền và truy vấn. Chế độ này dùng tài khoản và JWT đã cấp sẵn. Đăng nhập, hạch toán và worker B2B vận hành trên SQLite. [Router đọc](../src/server/routes/catalogReadApi.js) · [Mô hình lưu trữ](database.md)
+Với `DB_CLIENT=postgres` và `DATABASE_URL`, máy chủ nhận JWT cấp sẵn, khởi tạo migration ERP và phục vụ các GET danh mục, kho cùng các route ca thu ngân và POS. Mỗi GET danh mục đọc một snapshot. Mỗi lần thử ghi POS kiểm tra lại tài khoản, quyền, chi nhánh và quầy trên kết nối của giao dịch. Hai engine dùng cùng mã tính khuyến mãi, thuế, thanh toán, tích điểm và chênh lệch két. Đăng nhập, trả hàng, chuyển kho, nhận hàng, B2B và sao lưu vận hành trên SQLite. [Router POS](../src/server/routes/pgPosApi.js) · [Nghiệp vụ bán hàng](../src/server/bll/salesService.js)

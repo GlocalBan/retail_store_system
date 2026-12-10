@@ -47,6 +47,8 @@ services:
       - ./services/supplier-gateway:/fixture/services/supplier-gateway:ro
       - ./migrations:/fixture/migrations:ro
       - ./tests/pg-sprint2-runtime.test.js:/fixture/tests/pg-sprint2-runtime.test.js:ro
+      - ./tests/pg-sprint3-pos-runtime.test.js:/fixture/tests/pg-sprint3-pos-runtime.test.js:ro
+      - ./tests/pg-sprint3-migration-runtime.test.js:/fixture/tests/pg-sprint3-migration-runtime.test.js:ro
       - ./tests/pg-sprint1-runtime.test.js:/fixture/tests/pg-sprint1-runtime.test.js:ro
     command: ["node", "--test", "tests/pg-sprint1-runtime.test.js"]
 

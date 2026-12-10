@@ -65,4 +65,4 @@ Mỗi ASN gắn một hóa đơn và một GRN có hiệu lực. GRN đối chi�
 ## [MULTI-BRANCH ROADMAP]
 
 - [ROADMAP / ASSUMPTION] Regional-manager jurisdiction would need a regional assignment model and enforcement tests. Today's roles distinguish store assignments and HQ access.
-- SQLite remains the operational engine. The PostgreSQL catalog read slice projects salable stock at the Vietnamese business date. Posting stock movements, transfers and sales on PostgreSQL belongs to the later write migration. [ADR 001](adr/001-multistore-postgres-readiness.md)
+- PostgreSQL khóa ca của thu ngân tại quầy trước khi bán, kể cả thanh toán thẻ. Thu ngân chỉ đối chiếu phiếu tiền mặt của ca gốc đã chốt khi thời điểm bán nằm trong ca và một quản lý khác xác nhận bằng PIN. Mỗi phiếu có một bút toán bổ sung, giữ nguyên số liệu chốt két. Checkout khóa các cặp chi nhánh–sản phẩm theo thứ tự xác định trước khi quét hạn và trừ lô theo FEFO. [Kiểm thử ca và sổ bán hàng](../tests/pg-sprint3-pos-runtime.test.js)

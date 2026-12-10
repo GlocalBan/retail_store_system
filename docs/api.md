@@ -48,3 +48,9 @@ Chữ ký có dạng `sha256=<hex>` của HMAC SHA-256 trên chuỗi timestamp, 
 ## GET trên PostgreSQL trong Sprint 2
 
 Các đường dẫn được hỗ trợ gồm `/api/products`, `/api/products/:id`, `/api/categories`, `/api/units`, `/api/suppliers`, `/api/suppliers/:id/history`, `/api/batches`, `/api/batches/near-expiry` và `/api/stock-movements`. Máy chủ kiểm tra Bearer JWT, hiệu lực tài khoản, quyền đọc, chi nhánh và quầy. Từ khóa tìm theo nghĩa đen, kể cả ký tự phần trăm và gạch dưới. Ngày lọc thẻ kho tính theo giờ Việt Nam. Giá vốn PostgreSQL có phần lẻ được trả dạng chuỗi thập phân để bảo toàn độ chính xác. [Kiểm thử HTTP hai engine](../tests/pg-sprint2-runtime.test.js)
+
+## Ghi POS trên PostgreSQL trong Wave 3A
+
+Với JWT đã cấp, thu ngân có thể mở ca, đọc ca hiện tại, liệt kê hoặc chốt ca và ghi thu chi két qua `/api/shifts`. Hai route `/api/promotions/validate` và `/api/vouchers/validate` dùng cùng bộ tính với SQLite. `POST /api/pos/checkout` và `POST /api/orders` trả 201 khi tạo hóa đơn. Cùng thu ngân, chi nhánh, quầy, khóa và nội dung nhận lại phản hồi đã lưu với HTTP 200. Khóa trong header khác khóa trong body sau khi bỏ khoảng trắng trả 409 trước khi xác minh PIN. Khi hết lượt thử vì tranh chấp khóa, API trả 503 `DB_BUSY_RETRYABLE` và `Retry-After: 1`.
+
+`POST /api/pos/offline-reconcile` nhận `checkout` và `approval`. Quản lý khác thu ngân xác nhận phiếu tiền mặt của ca gốc bằng PIN. Ca giữ nguyên số tiền thực đếm và chênh lệch đã chốt. Danh sách ca trả khoản bổ sung trong `offlineAdjustments`. [Bộ định tuyến](../src/server/routes/pgPosApi.js)

@@ -383,6 +383,20 @@ function expectedTill(openingCash, { cashSales, cashRefunds, paidIn = 0, paidOut
   return openingCash + cashSales + paidIn - cashRefunds - paidOut - cashDrop;
 }
 
+function closeShiftAmounts(actor, openingCash, metrics, actualCash, note) {
+  const expectedCash = expectedTill(openingCash, metrics);
+  const variance = actualCash - expectedCash;
+
+  if (variance !== 0) {
+    const varianceMsg =
+      actor.role_code === 'CASHIER'
+        ? 'Tiền mặt thực đếm cuối ca có chênh lệch so với hệ thống: bắt buộc nhập ghi chú giải trình tối thiểu 3 ký tự trước khi hoàn tất chốt ca.'
+        : `Tiền mặt cuối ca lệch ${variance > 0 ? `+${variance.toLocaleString('vi-VN')}` : variance.toLocaleString('vi-VN')} ₫ so với dự kiến (${expectedCash.toLocaleString('vi-VN')} ₫): bắt buộc nhập ghi chú giải trình tối thiểu 3 ký tự.`;
+    assertRule(note.length >= 3, varianceMsg, 400);
+  }
+  return { expectedCash, variance };
+}
+
 function toShiftDto(row, liveMetrics = null, { blind = false } = {}) {
   if (!row) return null;
   const openingCash = Number(row.opening_cash) || 0;
@@ -1468,17 +1482,7 @@ class SalesService {
       const actualCash = parseNonNegativeInt(input?.actualCash, 'Tiền mặt thực đếm cuối ca');
       const note = String(input?.note || '').trim().slice(0, 300);
       const metrics = this.repos.shifts.computeShiftMetrics(existing.id, existing.cashier_id, existing.opened_at);
-      const expectedCash = expectedTill(Number(existing.opening_cash), metrics);
-      const variance = actualCash - expectedCash;
-
-      if (variance !== 0) {
-        const varianceMsg =
-          actor.role_code === 'CASHIER'
-            ? 'Tiền mặt thực đếm cuối ca có chênh lệch so với hệ thống: bắt buộc nhập ghi chú giải trình tối thiểu 3 ký tự trước khi hoàn tất chốt ca.'
-            : `Tiền mặt cuối ca lệch ${variance > 0 ? `+${variance.toLocaleString('vi-VN')}` : variance.toLocaleString('vi-VN')} ₫ so với dự kiến (${expectedCash.toLocaleString('vi-VN')} ₫): bắt buộc nhập ghi chú giải trình tối thiểu 3 ký tự.`;
-        assertRule(note.length >= 3, varianceMsg, 400);
-      }
-
+      const { expectedCash, variance } = closeShiftAmounts(actor, Number(existing.opening_cash), metrics, actualCash, note);
       const finalNote = note || existing.note || '';
       const updated = this.repos.shifts.close(existing.id, {
         expectedCash,
@@ -1965,7 +1969,7 @@ class SalesService {
       }
     }
 
-    const txResult = withTransaction(this.db, () => {
+    const write = function* () {
       // F-08A: Kiểm tra Idempotency-Key trước khi khấu trừ kho hay tạo hóa đơn mới
       if (idempotencyKey && typeof this.repos.orders.findByIdempotencyKey === 'function') {
         const existingOrder = this.repos.orders.findByIdempotencyKey(idempotencyKey);
@@ -2022,7 +2026,7 @@ class SalesService {
             'Dữ liệu phiếu không khớp hóa đơn đã đồng bộ.', 409, 'OFFLINE_RECEIPT_CONFLICT');
           }
           if (offlineReceiptId) {
-            assertRule(this.repos.orders.attachOfflineReceipt(existingOrder.id, offlineReceiptId),
+            assertRule(yield this.repos.orders.attachOfflineReceipt(existingOrder.id, offlineReceiptId),
               'Mã phiếu offline đã được liên kết với giao dịch khác.', 409, 'OFFLINE_RECEIPT_CONFLICT');
             existingOrder.offline_receipt_id = offlineReceiptId;
           }
@@ -2103,7 +2107,7 @@ class SalesService {
 
         const saleUnitPrice = unit?.sale_price ?? product.sale_price;
         const unitPriceSnapshot = Math.round(saleUnitPrice / (unit?.conversion_factor ?? 1));
-        const unitCostSnapshot = Number(product.cost_price);
+        const unitCostSnapshot = product.cost_price;
         const lineGross = requestedQty * saleUnitPrice;
         assertRule(Number.isSafeInteger(lineGross), 'Thành tiền dòng hàng vượt giới hạn.', 400);
         assertRule(
@@ -2162,7 +2166,7 @@ class SalesService {
 
       // Bước 2: Tính Tạm tính, kiểm tra lại Voucher HOẶC Khuyến mãi (XOR) & tính VAT từ THAM_SO (BR-04)
       const discountApprovedBy = requiresDiscountApproval
-        ? consumeSupervisorOverride(this.repos, actor, 'LINE_DISCOUNT', input.overrideToken) : null;
+        ? (yield this.consumeLineDiscountApproval(actor, input.overrideToken)) : null;
       const baseSubtotal = resolvedLines.reduce(
         (sum, l) => sum + (l.lineGross - l.lineDiscount),
         0,
@@ -2309,7 +2313,7 @@ class SalesService {
           receivedAmount: cashReceived, changeAmount: cashChange },
       ];
       for (const leg of payments) {
-        const dupRef = leg.paymentRef && this.repos.orders.findByPaymentRef(leg.paymentRef);
+        const dupRef = leg.paymentRef && (yield this.repos.orders.findByPaymentRef(leg.paymentRef));
         assertRule(!dupRef, `Mã giao dịch "${leg.paymentRef}" đã được sử dụng${dupRef?.branch_id === currentBranch() ? ` cho hóa đơn "${dupRef.id}"` : ''}.`,
           409, 'DUPLICATE_PAYMENT_REF');
       }
@@ -2343,7 +2347,7 @@ class SalesService {
       }
 
       // Bước 4: Lưu Hóa đơn & Chi tiết hóa đơn (Price Snapshot + F-02 Scoped Line Allocation Snapshot)
-      const order = this.repos.orders.create(
+      const order = yield this.repos.orders.create(
         {
           customer_id: customerId,
           cashier_id: actor.id,
@@ -2389,15 +2393,15 @@ class SalesService {
         payments,
       );
       if (offlineReceiptId) {
-        assertRule(this.repos.orders.attachOfflineReceipt(order.id, offlineReceiptId),
+        assertRule(yield this.repos.orders.attachOfflineReceipt(order.id, offlineReceiptId),
           'Mã phiếu offline đã được liên kết với giao dịch khác.', 409, 'OFFLINE_RECEIPT_CONFLICT');
         order.offline_receipt_id = offlineReceiptId;
       }
       if (reconciliation) {
         const adjustment = { orderId: order.id, shiftId: saleShift.id, amount: offlineCashAmount,
           approvedBy: reconciliation.approvedBy, reason: reconciliation.reason, createdAt: order.created_at };
-        this.repos.posControl.addOfflineAdjustment(adjustment);
-        this.repos.auditLogs.append({ actor, action: 'OFFLINE_CASH_RECONCILED', entityType: 'CashierShift',
+        yield this.repos.posControl.addOfflineAdjustment(adjustment);
+        yield this.repos.auditLogs.append({ actor, action: 'OFFLINE_CASH_RECONCILED', entityType: 'CashierShift',
           entityId: saleShift.id, detail: offlineReceiptId, after: { ...adjustment, offlineReceiptId } });
       }
 
@@ -2409,9 +2413,9 @@ class SalesService {
           let runningStock = l.oldStock;
           for (const bd of l.batchDeductions) {
             const nextStatus = bd.afterQty === 0 ? 'DaHet' : bd.status;
-            this.repos.batches.updateQtyAndStatus(bd.batchId, bd.afterQty, nextStatus);
+            yield this.repos.batches.updateQtyAndStatus(bd.batchId, bd.afterQty, nextStatus);
             const afterStep = runningStock - bd.takeQty;
-            this.repos.stockMovements.append({
+            yield this.repos.stockMovements.append({
               productId: l.product.id,
               stockBefore: runningStock,
               delta: -bd.takeQty,
@@ -2435,10 +2439,10 @@ class SalesService {
             });
             runningStock = afterStep;
           }
-          this.repos.products.updateStock(l.product.id, l.newStock);
+          yield this.repos.products.updateStock(l.product.id, l.newStock);
         } else {
-          this.repos.products.updateStock(l.product.id, l.newStock);
-          this.repos.stockMovements.append({
+          yield this.repos.products.updateStock(l.product.id, l.newStock);
+          yield this.repos.stockMovements.append({
             productId: l.product.id,
             stockBefore: l.oldStock,
             delta: -l.qty,
@@ -2452,15 +2456,15 @@ class SalesService {
         }
       }
       if (orderBatchAllocations.length > 0 && typeof this.repos.orders.recordItemBatches === 'function') {
-        this.repos.orders.recordItemBatches(order.id, orderBatchAllocations);
+        yield this.repos.orders.recordItemBatches(order.id, orderBatchAllocations);
       }
 
       // Bước 7: Tăng lượt dùng khuyến mãi hoặc ghi nhận sử dụng Voucher
       if (appliedPromo) {
-        this.repos.promotions.incrementUsedCount(appliedPromo.id);
+        yield this.repos.promotions.incrementUsedCount(appliedPromo.id);
       }
       if (appliedVoucher) {
-        this.repos.vouchers.recordRedemption({
+        yield this.repos.vouchers.recordRedemption({
           voucherId: appliedVoucher.id,
           orderId: order.id,
           customerId,
@@ -2474,7 +2478,7 @@ class SalesService {
         let runningPts = Number(activeCust.loyalty_points) || 0;
         if (redeemPoints > 0) {
           runningPts -= redeemPoints;
-          this.repos.customerPoints.append({
+          yield this.repos.customerPoints.append({
             customerId: activeCust.id,
             type: 'REDEEM',
             deltaPoints: -redeemPoints,
@@ -2487,7 +2491,7 @@ class SalesService {
         }
         if (pointsEarned > 0) {
           runningPts += pointsEarned;
-          this.repos.customerPoints.append({
+          yield this.repos.customerPoints.append({
             customerId: activeCust.id,
             type: 'EARN',
             deltaPoints: pointsEarned,
@@ -2498,7 +2502,7 @@ class SalesService {
             note: `Tích ${pointsEarned} điểm từ HĐ ${order.id} (${pricing.totalAmount.toLocaleString('vi-VN')} ₫)`,
           });
         }
-        this.repos.customers.updatePoints(activeCust.id, runningPts);
+        yield this.repos.customers.updatePoints(activeCust.id, runningPts);
         customerBalanceAfter = runningPts;
       }
 
@@ -2508,7 +2512,7 @@ class SalesService {
       }
 
       const totalLineDiscount = resolvedLines.reduce((s, l) => s + l.lineDiscount, 0);
-      this.repos.auditLogs.append({
+      yield this.repos.auditLogs.append({
         actor,
         action: 'ORDER_CHECKOUT',
         entityType: 'Order',
@@ -2535,7 +2539,25 @@ class SalesService {
       });
 
       return { order, idempotentReplay: false, customerBalanceAfter };
+    }.bind(this);
+    return this.runCheckoutWrite(write, result => this.checkoutResponse(result));
+  }
+
+  consumeLineDiscountApproval(actor, token) {
+    return consumeSupervisorOverride(this.repos, actor, 'LINE_DISCOUNT', token);
+  }
+
+  runCheckoutWrite(write, project) {
+    const result = withTransaction(this.db, () => {
+      const steps = write();
+      let step = steps.next();
+      while (!step.done) step = steps.next(step.value);
+      return step.value;
     });
+    return project(result);
+  }
+
+  checkoutResponse(txResult) {
 
     const storeConfig = this.systemService ? this.systemService.getPublicStoreConfig() : null;
     const dto = toOrderDetailDto(txResult.order, { canViewCost: false, storeConfig });
@@ -3217,6 +3239,10 @@ class SalesService {
 module.exports = {
   SalesService,
   resolveCheckoutIdempotencyKey,
+  toShiftDto,
+  closeShiftAmounts,
+  parseNonNegativeInt,
+  parsePositiveInt,
   calculateOrderPricing,
   computePromotionDiscount,
   PROMO_STATUS_LABELS,
