@@ -4,6 +4,9 @@
 
 ### Added
 
+- Wave 3B của #9 hỗ trợ lập và duyệt trả hàng, điều chuyển giữa chi nhánh và nhận hàng theo PO trên PostgreSQL. Hoàn tiền mặt gắn với ca chi, hoàn tồn theo lô gốc, và duyệt GRN ghi tồn cùng công nợ trong một giao dịch.
+- Wave 3A của #9 bổ sung ca thu ngân, thu chi két, duyệt bằng PIN, thanh toán POS và đối chiếu phiếu offline trên PostgreSQL. Mỗi giao dịch ghi đồng thời hóa đơn, thanh toán, tồn lô và điểm. Phiếu tiền mặt bán trong ca đã chốt cần quản lý khác duyệt để ghi một bút toán bổ sung.
+
 - Sprint 2 của #9 bổ sung migration PostgreSQL, phân quyền theo chi nhánh và các GET danh mục, lô, thẻ kho dùng JWT. Tìm kiếm trên các GET này coi `%`, `_` và dấu gạch chéo ngược trong từ khóa là ký tự thường.
 
 - Thêm adapter SQLite/PostgreSQL bất đồng bộ và kiểm thử PostgreSQL trên volume tạm với hai tài khoản riêng cho ERP và Gateway. Ứng dụng bán lẻ tiếp tục chạy SQLite.

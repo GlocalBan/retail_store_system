@@ -48,3 +48,15 @@ Chữ ký có dạng `sha256=<hex>` của HMAC SHA-256 trên chuỗi timestamp, 
 ## GET trên PostgreSQL trong Sprint 2
 
 Các đường dẫn được hỗ trợ gồm `/api/products`, `/api/products/:id`, `/api/categories`, `/api/units`, `/api/suppliers`, `/api/suppliers/:id/history`, `/api/batches`, `/api/batches/near-expiry` và `/api/stock-movements`. Máy chủ kiểm tra Bearer JWT, hiệu lực tài khoản, quyền đọc, chi nhánh và quầy. Từ khóa tìm theo nghĩa đen, kể cả ký tự phần trăm và gạch dưới. Ngày lọc thẻ kho tính theo giờ Việt Nam. Giá vốn PostgreSQL có phần lẻ được trả dạng chuỗi thập phân để bảo toàn độ chính xác. [Kiểm thử HTTP hai engine](../tests/pg-sprint2-runtime.test.js)
+
+## Ghi POS trên PostgreSQL trong Wave 3A
+
+Với JWT đã cấp, thu ngân có thể mở ca, đọc ca hiện tại, liệt kê hoặc chốt ca và ghi thu chi két qua `/api/shifts`. Hai route `/api/promotions/validate` và `/api/vouchers/validate` dùng cùng bộ tính với SQLite. `POST /api/pos/checkout` và `POST /api/orders` trả 201 khi tạo hóa đơn. Cùng thu ngân, chi nhánh, quầy, khóa và nội dung nhận lại phản hồi đã lưu với HTTP 200. Khóa trong header khác khóa trong body sau khi bỏ khoảng trắng trả 409 trước khi xác minh PIN. Khi hết lượt thử vì tranh chấp khóa, API trả 503 `DB_BUSY_RETRYABLE` và `Retry-After: 1`.
+
+`POST /api/pos/offline-reconcile` nhận `checkout` và `approval`. Quản lý khác thu ngân xác nhận phiếu tiền mặt của ca gốc bằng PIN. Ca giữ nguyên số tiền thực đếm và chênh lệch đã chốt. Danh sách ca trả khoản bổ sung trong `offlineAdjustments`. [Bộ định tuyến](../src/server/routes/pgPosApi.js)
+
+## Ghi nghiệp vụ kho và trả hàng trên PostgreSQL trong Wave 3B
+
+Các lệnh POST gồm `/api/returns`, `/api/returns/:id/approve`, `/api/returns/:id/reject`, `/api/stock-transfers`, `/api/stock-transfers/:id/dispatch`, `/api/stock-transfers/:id/receive`, `/api/grns` và `/api/grns/:id/confirm`. Lệnh lập trả 201, lệnh xử lý trả 200. Khi có `Idempotency-Key`, yêu cầu lặp lại trong cùng tài khoản, chi nhánh và quầy trả 200 cùng kết quả đã lưu. Dùng lại khóa với nội dung khác trả 409.
+
+Phê duyệt trả hàng và GRN do người khác thực hiện. Điều chuyển yêu cầu quyền ở cả hai chi nhánh và đổi chi nhánh đang thao tác giữa bước xuất và nhận. GRN liên kết PO B2B trả `409 B2B_RECEIPT_REQUIRED` trên PostgreSQL. [Bộ định tuyến](../src/server/routes/pgOperationsApi.js)

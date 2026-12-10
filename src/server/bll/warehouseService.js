@@ -1,4 +1,6 @@
 'use strict';
+const { computeWeightedAverageCost } = require('../../domain/inventoryCost');
+const { runSqliteSteps } = require('../dal/transactionSteps');
 const { withTransaction } = require('../dal/database.js');
 const { resolveProductQuantity } = require('./productQuantities.js');
 const { ConflictException, ForbiddenException, NotFoundException, assertRule } = require('./errors.js');
@@ -117,21 +119,6 @@ function parseNonNegativeInt(value, fieldLabel) {
     400,
   );
   return num;
-}
-
-/**
- * BR-02: Tính giá vốn bình quân gia quyền khi xác nhận nhập kho (Confirmed).
- */
-function computeWeightedAverageCost(oldStock, oldCost, importQty, importCost) {
-  const safeOldStock = Math.max(0, Number(oldStock) || 0);
-  const safeOldCost = Math.max(0, Number(oldCost) || 0);
-  const safeQty = Math.max(0, Number(importQty) || 0);
-  const safeImportCost = Math.max(0, Number(importCost) || 0);
-  const totalQty = safeOldStock + safeQty;
-  if (totalQty <= 0 || safeOldStock === 0) {
-    return Math.round(safeImportCost);
-  }
-  return Math.round((safeOldStock * safeOldCost + safeQty * safeImportCost) / totalQty);
 }
 
 function addDaysYmd(ymd, days) {
@@ -363,6 +350,10 @@ function toAuditDetailDto(row, { blindMask = false } = {}) {
 }
 
 class WarehouseService {
+  runOpsTransaction(steps) { return runSqliteSteps(this.db, steps); }
+
+  projectOpsResult(result, project) { return project(result); }
+
   constructor(db, repos, b2b = null) {
     this.db = db;
     this.repos = repos;
@@ -1969,6 +1960,14 @@ class WarehouseService {
     return this._toGrnDto(found);
   }
 
+  findDirectPoPayable(id) {
+    return this.db.prepare('SELECT id FROM supplier_payables WHERE purchase_id = ? AND receipt_id IS NULL LIMIT 1').get(id);
+  }
+
+  setReceiptBatchCode(id, code) {
+    this.db.prepare('UPDATE purchase_receipt_items SET batch_code = ? WHERE id = ?').run(code, id);
+  }
+
   createGoodsReceipt(actor, input = {}) {
     const purchaseId = String(input?.purchaseId || input?.purchase_id || '').trim();
     assertRule(purchaseId.length > 0, 'Vui lòng chọn mã Đơn đặt hàng (PO) cần nhận hàng.', 400);
@@ -1976,8 +1975,8 @@ class WarehouseService {
     assertRule(rawItems.length >= 1, 'Phiếu nhận hàng (GRN) phải có tối thiểu 1 mặt hàng.', 400);
 
     const warnings = [];
-    const created = withTransaction(this.db, () => {
-      const po = this.repos.purchases.findById(purchaseId);
+    const created = this.runOpsTransaction(function* () {
+      const po = yield this.repos.purchases.findById(purchaseId);
       if (!po) throw new NotFoundException(`Không tìm thấy đơn đặt hàng mã "${purchaseId}".`);
       // F-01A: Disallow creating GRN against Draft, Cancelled, Confirmed, or unagreed POs
       if (!['DaThongNhat', 'DangNhanHang'].includes(po.status)) {
@@ -1985,9 +1984,7 @@ class WarehouseService {
           `PO "${purchaseId}" đang ở trạng thái ${po.status}. Chỉ được lập phiếu nhận hàng (GRN) cho PO đã thống nhất (DaThongNhat) hoặc đang nhận hàng (DangNhanHang) (F-01A).`,
         );
       }
-      const directPoPayable = this.db
-        .prepare('SELECT id FROM supplier_payables WHERE purchase_id = ? AND receipt_id IS NULL LIMIT 1')
-        .get(purchaseId);
+      const directPoPayable = yield this.findDirectPoPayable(purchaseId);
       if (directPoPayable) {
         throw new ConflictException(
           `PO "${purchaseId}" đã được xác nhận nhập kho trực tiếp (${directPoPayable.id}), không thể lập thêm GRN (F-01A).`,
@@ -1995,7 +1992,7 @@ class WarehouseService {
       }
 
       const poItemMap = new Map(po.items.map((i) => [i.product_id, i]));
-      const alreadyMap = this.repos.purchases.getCumulativeReceivedMap(purchaseId, { approvedOnly: false });
+      const alreadyMap = yield this.repos.purchases.getCumulativeReceivedMap(purchaseId, { approvedOnly: false });
       const warnPct = this._getPriceDeviationWarnPct();
       const today = todayYmdVn();
       const b2bGrn = this.b2b?.prepareGrn(po, input.asnNo, rawItems, today);
@@ -2006,11 +2003,14 @@ class WarehouseService {
         const productId = String(raw?.productId || raw?.product_id || '').trim();
         const poItem = poItemMap.get(productId);
         assertRule(Boolean(poItem), `Sản phẩm "${productId}" không thuộc đơn đặt hàng "${purchaseId}".`, 400);
-        const product = this.repos.products.findById(productId);
+        const product = yield this.repos.products.findById(productId);
 
-        const receivedQty = resolveProductQuantity(this.repos.products, productId,
+        const code = String(raw?.unitCode || '').trim().toUpperCase();
+        const unit = code ? (yield this.repos.products.findUnit(productId, code)) : null;
+        const units = { findUnit: () => unit };
+        const receivedQty = resolveProductQuantity(units, productId,
           parseNonNegativeInt(raw?.receivedQty ?? raw?.received_qty, `SL nhận của ${poItem.product_name}`), raw?.unitCode).baseQuantity;
-        const rejectedQty = resolveProductQuantity(this.repos.products, productId,
+        const rejectedQty = resolveProductQuantity(units, productId,
           parseNonNegativeInt(raw?.rejectedQty ?? raw?.rejected_qty ?? 0, `SL từ chối QC của ${poItem.product_name}`), raw?.unitCode).baseQuantity;
         assertRule(receivedQty + rejectedQty > 0, `Dòng "${poItem.product_name}" phải có SL nhận hoặc SL từ chối > 0.`, 400);
 
@@ -2061,7 +2061,7 @@ class WarehouseService {
         });
       }
 
-      const grn = this.repos.supplierOps.createGrn(
+      const grn = (yield this.repos.supplierOps.createGrn(
         {
           purchase_id: purchaseId,
           supplier_id: po.supplier_id,
@@ -2071,23 +2071,23 @@ class WarehouseService {
           note: String(input?.note || '').trim(),
         },
         normalized,
-      );
-      this.repos.auditLogs.append({
+      ));
+      (yield this.repos.auditLogs.append({
         actor,
         action: 'GRN_CREATE',
         entityType: 'GoodsReceipt',
         entityId: grn.id,
         detail: `Lập phiếu nhận hàng ${grn.id} cho PO ${purchaseId} (${normalized.length} dòng, giá trị ${totalReceivedAmount.toLocaleString('vi-VN')} ₫ — Chờ duyệt)`,
-      });
+      }));
       return grn;
-    });
+    }.bind(this));
 
-    return { ...this._toGrnDto(created), warnings };
+    return this.projectOpsResult(created, row => ({ ...this._toGrnDto(row), warnings }));
   }
 
   confirmGoodsReceipt(actor, id, options = {}) {
-    const confirmed = withTransaction(this.db, () => {
-      const grn = this.repos.supplierOps.findGrnById(id);
+    const confirmed = this.runOpsTransaction(function* () {
+      const grn = yield this.repos.supplierOps.findGrnById(id);
       if (!grn) throw new NotFoundException(`Không tìm thấy phiếu nhận hàng (GRN) mã "${id}".`);
       if (grn.status !== 'ChoDuyet') {
         throw new ConflictException(`Chỉ được duyệt GRN ở trạng thái Chờ duyệt. Phiếu "${id}" đang là ${grn.status}.`);
@@ -2098,7 +2098,7 @@ class WarehouseService {
           `Người lập phiếu nhận hàng "${id}" không được tự duyệt phiếu của chính mình (nguyên tắc tách bạch nhiệm vụ — F-01D). Vui lòng để Quản lý / Admin khác xác nhận.`,
         );
       }
-      const po = this.repos.purchases.findById(grn.purchase_id);
+      const po = yield this.repos.purchases.findById(grn.purchase_id);
       if (!po) throw new NotFoundException(`Không tìm thấy PO "${grn.purchase_id}".`);
       // F-01A: Re-validate PO status, mutual exclusion with direct PO AP, and cumulative received qty inside TX
       if (!['DaThongNhat', 'DangNhanHang'].includes(po.status)) {
@@ -2106,22 +2106,20 @@ class WarehouseService {
           `Không thể duyệt GRN "${id}" vì PO "${po.id}" đang ở trạng thái ${po.status} (yêu cầu DaThongNhat hoặc DangNhanHang) (F-01A).`,
         );
       }
-      const directPoPayable = this.db
-        .prepare('SELECT id FROM supplier_payables WHERE purchase_id = ? AND receipt_id IS NULL LIMIT 1')
-        .get(po.id);
+      const directPoPayable = yield this.findDirectPoPayable(po.id);
       if (directPoPayable) {
         throw new ConflictException(
           `PO "${po.id}" đã phát sinh công nợ từ duyệt trực tiếp (${directPoPayable.id}), không thể duyệt thêm GRN "${id}" (F-01A).`,
         );
       }
-      const existingGrnPayable = this.repos.supplierOps.findPayableByReceipt(id);
+      const existingGrnPayable = yield this.repos.supplierOps.findPayableByReceipt(id);
       if (existingGrnPayable) {
         throw new ConflictException(
           `GRN "${id}" đã phát sinh công nợ (${existingGrnPayable.id}), không thể duyệt lặp lại (F-01A).`,
         );
       }
       const poItemMap = new Map(po.items.map((pi) => [pi.product_id, pi]));
-      const approvedBeforeMap = this.repos.purchases.getCumulativeReceivedMap(po.id, { approvedOnly: true });
+      const approvedBeforeMap = yield this.repos.purchases.getCumulativeReceivedMap(po.id, { approvedOnly: true });
       for (const item of grn.items) {
         const receivedQty = Number(item.received_qty) || 0;
         if (receivedQty <= 0) continue;
@@ -2146,7 +2144,7 @@ class WarehouseService {
       for (const item of grn.items) {
         const receivedQty = Number(item.received_qty) || 0;
         if (receivedQty <= 0) continue;
-        const product = this.repos.products.findById(item.product_id);
+        const product = yield this.repos.products.findById(item.product_id);
         assertRule(Boolean(product), `Sản phẩm "${item.product_id}" không tồn tại.`, 400);
 
         const oldStock = Number(product.stock_qty) || 0;
@@ -2163,7 +2161,7 @@ class WarehouseService {
           else if (daysLeft <= warnDays) batchStatus = 'CanDate';
         }
         const batchCode = String(item.batch_code || '').trim() || `LO-${today.replace(/-/g, '')}-${id}-${product.sku}`;
-        const createdBatch = this.repos.batches.create({
+        const createdBatch = (yield this.repos.batches.create({
           batchCode,
           productId: product.id,
           mfgDate: item.mfg_date || '',
@@ -2174,14 +2172,14 @@ class WarehouseService {
           purchaseId: po.id,
           status: batchStatus,
           createdAt: nowIso,
-        });
+        }));
         if (!item.batch_code) {
-          this.db.prepare('UPDATE purchase_receipt_items SET batch_code = ? WHERE id = ?').run(createdBatch.batch_code, item.id);
+          yield this.setReceiptBatchCode(item.id, createdBatch.batch_code);
         }
 
-        this.repos.products.updateStock(product.id, newStock);
-        this.repos.products.update(product.id, { cost_price: newCost });
-        this.repos.stockMovements.append({
+        yield this.repos.products.updateStock(product.id, newStock);
+        yield this.repos.products.update(product.id, { cost_price: newCost });
+        (yield this.repos.stockMovements.append({
           productId: product.id,
           stockBefore: oldStock,
           delta: receivedQty,
@@ -2192,54 +2190,54 @@ class WarehouseService {
           actorId: actor.id,
           actorName: actor.full_name,
           note: `Duyệt GRN ${id} (PO ${po.id}) · Lô ${createdBatch.batch_code}${expDate ? ` (HSD ${expDate})` : ''} · Giá nhập ${importCost.toLocaleString('vi-VN')} ₫`,
-        });
+        }));
       }
 
       if (typeof options._beforeCommitHook === 'function') {
         options._beforeCommitHook();
       }
 
-      const finalGrn = this.repos.supplierOps.updateGrnStatus(id, 'DaDuyet', {
+      const finalGrn = (yield this.repos.supplierOps.updateGrnStatus(id, 'DaDuyet', {
         approved_by: actor.id,
         confirmed_at: nowIso,
-      });
+      }));
 
       // Tự động tạo công nợ phải trả NCC cho đợt giao hàng này (F-06D: hạn theo từng NCC, mặc định 30 ngày)
       if (Number(grn.total_received_amount) > 0 || b2bTerms) {
-        const grnSupplier = this.repos.suppliers.findById(grn.supplier_id);
+        const grnSupplier = yield this.repos.suppliers.findById(grn.supplier_id);
         const paymentTermsDays = b2bTerms?.payment_days ?? this._resolveSupplierPaymentTermsDays(grnSupplier);
-        this.repos.supplierOps.createPayable({
+        (yield this.repos.supplierOps.createPayable({
           supplierId: grn.supplier_id,
           purchaseId: grn.purchase_id,
           receiptId: id,
           totalAmount: Number(grn.total_received_amount),
           dueDate: addDaysYmd(today, paymentTermsDays),
           note: `Công nợ phát sinh từ GRN ${id} (PO ${grn.purchase_id})`,
-        });
+        }));
       }
       if (b2bTerms) this.b2b.confirmGrn(b2bTerms, finalGrn);
 
       // Kiểm tra PO đã nhận đủ 100% hay mới nhận một phần
-      const approvedReceivedMap = this.repos.purchases.getCumulativeReceivedMap(po.id, { approvedOnly: true });
+      const approvedReceivedMap = yield this.repos.purchases.getCumulativeReceivedMap(po.id, { approvedOnly: true });
       const fullyReceived = po.items.every(
         (pi) => (approvedReceivedMap.get(pi.product_id) || 0) >= Number(pi.qty),
       );
-      this.repos.purchases.updateStatus(po.id, fullyReceived ? 'Confirmed' : 'DangNhanHang', {
+      (yield this.repos.purchases.updateStatus(po.id, fullyReceived ? 'Confirmed' : 'DangNhanHang', {
         approved_by: actor.id,
         confirmed_at: fullyReceived ? nowIso : null,
-      });
+      }));
 
-      this.repos.auditLogs.append({
+      (yield this.repos.auditLogs.append({
         actor,
         action: 'GRN_CONFIRM',
         entityType: 'GoodsReceipt',
         entityId: id,
         detail: `Duyệt GRN ${id} (PO ${po.id} → ${fullyReceived ? 'Confirmed' : 'DangNhanHang'}), giá trị ${Number(grn.total_received_amount).toLocaleString('vi-VN')} ₫`,
-      });
+      }));
 
       return finalGrn;
-    });
-    return this._toGrnDto(confirmed);
+    }.bind(this));
+    return this.projectOpsResult(confirmed, row => this._toGrnDto(row));
   }
 
   // ─── SUPPLIER PAYABLES (CÔNG NỢ NCC — AP) ──────────────────────────────────

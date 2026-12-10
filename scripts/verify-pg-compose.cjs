@@ -43,7 +43,10 @@ try {
   assert.deepEqual(JSON.parse(inspect('{{json .HostConfig.PortBindings}}')) ?? {}, {});
   console.log('PostgreSQL healthy, UID=70 ReadonlyRootfs=true CapDrop=[ALL] no-new-privileges:true internal=true publishedPorts=0');
   const probe = ['--profile', 'verification', 'run', '--rm', '--no-deps', '-T', 'probe'];
+  compose([...probe, 'node', '--test', 'tests/pg-sprint3-migration-runtime.test.js']);
   compose([...probe, 'node', '--test', 'tests/pg-sprint2-runtime.test.js']);
+  compose([...probe, 'node', '--test', 'tests/pg-sprint3-pos-runtime.test.js']);
+  compose([...probe, 'node', '--test', 'tests/pg-sprint3-ops-runtime.test.js']);
   compose(probe);
   console.log('Node probe exited 0');
 } finally {

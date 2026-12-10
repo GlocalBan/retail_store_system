@@ -40,6 +40,8 @@ Server posting resolves product price, category, unit conversion and eligible lo
 
 Reuse the original `Idempotency-Key` on checkout retry. A matching replay returns the original sale. Sum `order_payments.amount` to the order total. A cash leg requires an open cashier shift at that register (`OPEN_SHIFT_REQUIRED`). Approved cash refunds belong to the disbursing `refund_shift_id`.
 
+Trên PostgreSQL, lệnh duyệt trả khóa ca chi trước khóa voucher, khách hàng và tồn kho. Lệnh điều chuyển khóa cặp chi nhánh–sản phẩm của cả hai đầu theo cùng thứ tự. GRN khóa PO và ghi lô, WAC, thẻ kho cùng công nợ khi duyệt. Người lập phiếu trả hoặc GRN không được tự duyệt. [Kiểm thử Wave 3B](../tests/pg-sprint3-ops-runtime.test.js)
+
 Expected till cash equals opening cash + cash sales + paid in − cash refunds − paid out − cash drops. Variance equals counted cash minus expected cash. Keep signed values. Shift sale totals use the branch and register on the shift itself, including when looking up legacy orders without a shift reference. Partial returns take account of the points and the monetary deductions already recovered for the order.
 
 A manager can approve an offline cash receipt for the original closed shift of the same seller and register. The receipt time must fall within that shift. Post the order and one supplemental entry for the cash leg in the same transaction. Preserve the closing figures and the original receipt and retry key. Stock, price, tax and payment checks still apply.
@@ -65,4 +67,4 @@ Mỗi ASN gắn một hóa đơn và một GRN có hiệu lực. GRN đối chi�
 ## [MULTI-BRANCH ROADMAP]
 
 - [ROADMAP / ASSUMPTION] Regional-manager jurisdiction would need a regional assignment model and enforcement tests. Today's roles distinguish store assignments and HQ access.
-- SQLite remains the operational engine. The PostgreSQL catalog read slice projects salable stock at the Vietnamese business date. Posting stock movements, transfers and sales on PostgreSQL belongs to the later write migration. [ADR 001](adr/001-multistore-postgres-readiness.md)
+- PostgreSQL khóa ca của thu ngân tại quầy trước khi bán, kể cả thanh toán thẻ. Thu ngân chỉ đối chiếu phiếu tiền mặt của ca gốc đã chốt khi thời điểm bán nằm trong ca và một quản lý khác xác nhận bằng PIN. Mỗi phiếu có một bút toán bổ sung, giữ nguyên số liệu chốt két. Checkout khóa các cặp chi nhánh–sản phẩm theo thứ tự xác định trước khi quét hạn và trừ lô theo FEFO. [Kiểm thử ca và sổ bán hàng](../tests/pg-sprint3-pos-runtime.test.js)

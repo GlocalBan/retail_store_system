@@ -35,6 +35,12 @@ Factory mới mặc định dùng `DB_CLIENT=sqlite`. Với `DB_CLIENT=postgres`
 
 Sau `npm ci`, chạy `node scripts/verify-pg-compose.cjs` để tạo volume mới, kiểm tra quyền của hai tài khoản, chạy thử giao dịch rồi xóa fixture. Trình kiểm tra tự sinh mật khẩu và chạy client trên mạng Docker nội bộ. Các quy tắc định giá, chi nhánh và ngày nghiệp vụ được mô tả trong [quy tắc miền](domain-rules.md).
 
+## Migration ERP 004 và ghi POS
+
+Migration 004 khởi tạo năm sequence cho hóa đơn, trả hàng, chuyển kho, GRN và ca thu ngân từ mã số lớn nhất trong dữ liệu hiện có của mọi chi nhánh. Rollback có thể để trống số chứng từ. Mỗi thu ngân chỉ có một ca `DangMo`. Các chính sách sở hữu chi nhánh có `WITH CHECK` tường minh. Hai index duy nhất từ migration 002 tiếp tục bảo vệ khóa checkout và mã phiếu offline. Checkout lưu dấu băm của yêu cầu và phản hồi đã trả trong cùng giao dịch với hóa đơn. [Migration 004](../migrations/pg/erp/004_write_policies_and_sequences.sql)
+
+Migration 005 bổ sung sequence công nợ `CNCC` và index duy nhất cho công nợ gắn với GRN. Dữ liệu phát lại cho các lệnh ghi Wave 3B được lưu trong nhật ký cùng giao dịch nghiệp vụ. Điều chuyển cấp mã `STO-` từ sequence. Các mã UUID đã lưu vẫn được đọc theo mã gốc. [Migration 005](../migrations/pg/erp/005_receipt_payable_sequence.sql)
+
 ## Dữ liệu B2B và phục hồi
 
 - ERP lưu điều khoản NCC theo SKU tại `supplier_catalog_terms` và điều khoản đã chụp khi gửi PO tại `b2b_purchase_terms`. `suppliers.payment_terms_days` là nguồn kỳ hạn hiện có. Các cột bổ sung được tạo trước index.

@@ -1,4 +1,6 @@
 'use strict';
+const { computeWeightedAverageCost } = require('../../domain/inventoryCost');
+const { runSqliteSteps } = require('../dal/transactionSteps');
 const { computeLines, summarizeTax } = require('../../domain/retailPricing.js');
 const { withTransaction } = require('../dal/database.js');
 const {
@@ -383,6 +385,20 @@ function expectedTill(openingCash, { cashSales, cashRefunds, paidIn = 0, paidOut
   return openingCash + cashSales + paidIn - cashRefunds - paidOut - cashDrop;
 }
 
+function closeShiftAmounts(actor, openingCash, metrics, actualCash, note) {
+  const expectedCash = expectedTill(openingCash, metrics);
+  const variance = actualCash - expectedCash;
+
+  if (variance !== 0) {
+    const varianceMsg =
+      actor.role_code === 'CASHIER'
+        ? 'Tiền mặt thực đếm cuối ca có chênh lệch so với hệ thống: bắt buộc nhập ghi chú giải trình tối thiểu 3 ký tự trước khi hoàn tất chốt ca.'
+        : `Tiền mặt cuối ca lệch ${variance > 0 ? `+${variance.toLocaleString('vi-VN')}` : variance.toLocaleString('vi-VN')} ₫ so với dự kiến (${expectedCash.toLocaleString('vi-VN')} ₫): bắt buộc nhập ghi chú giải trình tối thiểu 3 ký tự.`;
+    assertRule(note.length >= 3, varianceMsg, 400);
+  }
+  return { expectedCash, variance };
+}
+
 function toShiftDto(row, liveMetrics = null, { blind = false } = {}) {
   if (!row) return null;
   const openingCash = Number(row.opening_cash) || 0;
@@ -654,6 +670,10 @@ function toReturnDetailDto(row) {
 }
 
 class SalesService {
+  runOpsTransaction(steps) { return runSqliteSteps(this.db, steps); }
+
+  projectOpsResult(result, project) { return project(result); }
+
   constructor(db, repos, systemService) {
     this.db = db;
     this.repos = repos;
@@ -1468,17 +1488,7 @@ class SalesService {
       const actualCash = parseNonNegativeInt(input?.actualCash, 'Tiền mặt thực đếm cuối ca');
       const note = String(input?.note || '').trim().slice(0, 300);
       const metrics = this.repos.shifts.computeShiftMetrics(existing.id, existing.cashier_id, existing.opened_at);
-      const expectedCash = expectedTill(Number(existing.opening_cash), metrics);
-      const variance = actualCash - expectedCash;
-
-      if (variance !== 0) {
-        const varianceMsg =
-          actor.role_code === 'CASHIER'
-            ? 'Tiền mặt thực đếm cuối ca có chênh lệch so với hệ thống: bắt buộc nhập ghi chú giải trình tối thiểu 3 ký tự trước khi hoàn tất chốt ca.'
-            : `Tiền mặt cuối ca lệch ${variance > 0 ? `+${variance.toLocaleString('vi-VN')}` : variance.toLocaleString('vi-VN')} ₫ so với dự kiến (${expectedCash.toLocaleString('vi-VN')} ₫): bắt buộc nhập ghi chú giải trình tối thiểu 3 ký tự.`;
-        assertRule(note.length >= 3, varianceMsg, 400);
-      }
-
+      const { expectedCash, variance } = closeShiftAmounts(actor, Number(existing.opening_cash), metrics, actualCash, note);
       const finalNote = note || existing.note || '';
       const updated = this.repos.shifts.close(existing.id, {
         expectedCash,
@@ -1965,7 +1975,7 @@ class SalesService {
       }
     }
 
-    const txResult = withTransaction(this.db, () => {
+    const write = function* () {
       // F-08A: Kiểm tra Idempotency-Key trước khi khấu trừ kho hay tạo hóa đơn mới
       if (idempotencyKey && typeof this.repos.orders.findByIdempotencyKey === 'function') {
         const existingOrder = this.repos.orders.findByIdempotencyKey(idempotencyKey);
@@ -2022,7 +2032,7 @@ class SalesService {
             'Dữ liệu phiếu không khớp hóa đơn đã đồng bộ.', 409, 'OFFLINE_RECEIPT_CONFLICT');
           }
           if (offlineReceiptId) {
-            assertRule(this.repos.orders.attachOfflineReceipt(existingOrder.id, offlineReceiptId),
+            assertRule(yield this.repos.orders.attachOfflineReceipt(existingOrder.id, offlineReceiptId),
               'Mã phiếu offline đã được liên kết với giao dịch khác.', 409, 'OFFLINE_RECEIPT_CONFLICT');
             existingOrder.offline_receipt_id = offlineReceiptId;
           }
@@ -2103,7 +2113,7 @@ class SalesService {
 
         const saleUnitPrice = unit?.sale_price ?? product.sale_price;
         const unitPriceSnapshot = Math.round(saleUnitPrice / (unit?.conversion_factor ?? 1));
-        const unitCostSnapshot = Number(product.cost_price);
+        const unitCostSnapshot = product.cost_price;
         const lineGross = requestedQty * saleUnitPrice;
         assertRule(Number.isSafeInteger(lineGross), 'Thành tiền dòng hàng vượt giới hạn.', 400);
         assertRule(
@@ -2162,7 +2172,7 @@ class SalesService {
 
       // Bước 2: Tính Tạm tính, kiểm tra lại Voucher HOẶC Khuyến mãi (XOR) & tính VAT từ THAM_SO (BR-04)
       const discountApprovedBy = requiresDiscountApproval
-        ? consumeSupervisorOverride(this.repos, actor, 'LINE_DISCOUNT', input.overrideToken) : null;
+        ? (yield this.consumeLineDiscountApproval(actor, input.overrideToken)) : null;
       const baseSubtotal = resolvedLines.reduce(
         (sum, l) => sum + (l.lineGross - l.lineDiscount),
         0,
@@ -2309,7 +2319,7 @@ class SalesService {
           receivedAmount: cashReceived, changeAmount: cashChange },
       ];
       for (const leg of payments) {
-        const dupRef = leg.paymentRef && this.repos.orders.findByPaymentRef(leg.paymentRef);
+        const dupRef = leg.paymentRef && (yield this.repos.orders.findByPaymentRef(leg.paymentRef));
         assertRule(!dupRef, `Mã giao dịch "${leg.paymentRef}" đã được sử dụng${dupRef?.branch_id === currentBranch() ? ` cho hóa đơn "${dupRef.id}"` : ''}.`,
           409, 'DUPLICATE_PAYMENT_REF');
       }
@@ -2343,7 +2353,7 @@ class SalesService {
       }
 
       // Bước 4: Lưu Hóa đơn & Chi tiết hóa đơn (Price Snapshot + F-02 Scoped Line Allocation Snapshot)
-      const order = this.repos.orders.create(
+      const order = yield this.repos.orders.create(
         {
           customer_id: customerId,
           cashier_id: actor.id,
@@ -2389,15 +2399,15 @@ class SalesService {
         payments,
       );
       if (offlineReceiptId) {
-        assertRule(this.repos.orders.attachOfflineReceipt(order.id, offlineReceiptId),
+        assertRule(yield this.repos.orders.attachOfflineReceipt(order.id, offlineReceiptId),
           'Mã phiếu offline đã được liên kết với giao dịch khác.', 409, 'OFFLINE_RECEIPT_CONFLICT');
         order.offline_receipt_id = offlineReceiptId;
       }
       if (reconciliation) {
         const adjustment = { orderId: order.id, shiftId: saleShift.id, amount: offlineCashAmount,
           approvedBy: reconciliation.approvedBy, reason: reconciliation.reason, createdAt: order.created_at };
-        this.repos.posControl.addOfflineAdjustment(adjustment);
-        this.repos.auditLogs.append({ actor, action: 'OFFLINE_CASH_RECONCILED', entityType: 'CashierShift',
+        yield this.repos.posControl.addOfflineAdjustment(adjustment);
+        yield this.repos.auditLogs.append({ actor, action: 'OFFLINE_CASH_RECONCILED', entityType: 'CashierShift',
           entityId: saleShift.id, detail: offlineReceiptId, after: { ...adjustment, offlineReceiptId } });
       }
 
@@ -2409,9 +2419,9 @@ class SalesService {
           let runningStock = l.oldStock;
           for (const bd of l.batchDeductions) {
             const nextStatus = bd.afterQty === 0 ? 'DaHet' : bd.status;
-            this.repos.batches.updateQtyAndStatus(bd.batchId, bd.afterQty, nextStatus);
+            yield this.repos.batches.updateQtyAndStatus(bd.batchId, bd.afterQty, nextStatus);
             const afterStep = runningStock - bd.takeQty;
-            this.repos.stockMovements.append({
+            yield this.repos.stockMovements.append({
               productId: l.product.id,
               stockBefore: runningStock,
               delta: -bd.takeQty,
@@ -2435,10 +2445,10 @@ class SalesService {
             });
             runningStock = afterStep;
           }
-          this.repos.products.updateStock(l.product.id, l.newStock);
+          yield this.repos.products.updateStock(l.product.id, l.newStock);
         } else {
-          this.repos.products.updateStock(l.product.id, l.newStock);
-          this.repos.stockMovements.append({
+          yield this.repos.products.updateStock(l.product.id, l.newStock);
+          yield this.repos.stockMovements.append({
             productId: l.product.id,
             stockBefore: l.oldStock,
             delta: -l.qty,
@@ -2452,15 +2462,15 @@ class SalesService {
         }
       }
       if (orderBatchAllocations.length > 0 && typeof this.repos.orders.recordItemBatches === 'function') {
-        this.repos.orders.recordItemBatches(order.id, orderBatchAllocations);
+        yield this.repos.orders.recordItemBatches(order.id, orderBatchAllocations);
       }
 
       // Bước 7: Tăng lượt dùng khuyến mãi hoặc ghi nhận sử dụng Voucher
       if (appliedPromo) {
-        this.repos.promotions.incrementUsedCount(appliedPromo.id);
+        yield this.repos.promotions.incrementUsedCount(appliedPromo.id);
       }
       if (appliedVoucher) {
-        this.repos.vouchers.recordRedemption({
+        yield this.repos.vouchers.recordRedemption({
           voucherId: appliedVoucher.id,
           orderId: order.id,
           customerId,
@@ -2474,7 +2484,7 @@ class SalesService {
         let runningPts = Number(activeCust.loyalty_points) || 0;
         if (redeemPoints > 0) {
           runningPts -= redeemPoints;
-          this.repos.customerPoints.append({
+          yield this.repos.customerPoints.append({
             customerId: activeCust.id,
             type: 'REDEEM',
             deltaPoints: -redeemPoints,
@@ -2487,7 +2497,7 @@ class SalesService {
         }
         if (pointsEarned > 0) {
           runningPts += pointsEarned;
-          this.repos.customerPoints.append({
+          yield this.repos.customerPoints.append({
             customerId: activeCust.id,
             type: 'EARN',
             deltaPoints: pointsEarned,
@@ -2498,7 +2508,7 @@ class SalesService {
             note: `Tích ${pointsEarned} điểm từ HĐ ${order.id} (${pricing.totalAmount.toLocaleString('vi-VN')} ₫)`,
           });
         }
-        this.repos.customers.updatePoints(activeCust.id, runningPts);
+        yield this.repos.customers.updatePoints(activeCust.id, runningPts);
         customerBalanceAfter = runningPts;
       }
 
@@ -2508,7 +2518,7 @@ class SalesService {
       }
 
       const totalLineDiscount = resolvedLines.reduce((s, l) => s + l.lineDiscount, 0);
-      this.repos.auditLogs.append({
+      yield this.repos.auditLogs.append({
         actor,
         action: 'ORDER_CHECKOUT',
         entityType: 'Order',
@@ -2535,7 +2545,25 @@ class SalesService {
       });
 
       return { order, idempotentReplay: false, customerBalanceAfter };
+    }.bind(this);
+    return this.runCheckoutWrite(write, result => this.checkoutResponse(result));
+  }
+
+  consumeLineDiscountApproval(actor, token) {
+    return consumeSupervisorOverride(this.repos, actor, 'LINE_DISCOUNT', token);
+  }
+
+  runCheckoutWrite(write, project) {
+    const result = withTransaction(this.db, () => {
+      const steps = write();
+      let step = steps.next();
+      while (!step.done) step = steps.next(step.value);
+      return step.value;
     });
+    return project(result);
+  }
+
+  checkoutResponse(txResult) {
 
     const storeConfig = this.systemService ? this.systemService.getPublicStoreConfig() : null;
     const dto = toOrderDetailDto(txResult.order, { canViewCost: false, storeConfig });
@@ -2621,8 +2649,8 @@ class SalesService {
     assertRule(reason.length >= 3 && reason.length <= 300, 'Vui lòng nhập lý do trả hàng (tối thiểu 3 ký tự) (*).', 400);
     assertRule(Array.isArray(rawItems) && rawItems.length >= 1, 'Vui lòng chọn ít nhất 1 sản phẩm và số lượng cần trả (> 0).', 400);
 
-    const created = withTransaction(this.db, () => {
-      const order = this.repos.orders.findById(orderId);
+    const created = this.runOpsTransaction(function* () {
+      const order = yield this.repos.orders.findById(orderId);
       if (!order) throw new NotFoundException(`Không tìm thấy hóa đơn gốc mã "${orderId}".`);
       assertRule(
         ['DaThanhToan', 'TraMotPhan'].includes(order.status),
@@ -2633,10 +2661,10 @@ class SalesService {
       const refNow = options._createdAtOverride ? new Date(options._createdAtOverride) : new Date();
       this._assertWithinReturnWindow(order, refNow);
 
-      const pendingMap = this.repos.returns.getPendingQtyMap(orderId);
+      const pendingMap = yield this.repos.returns.getPendingQtyMap(orderId);
       const allocatedRefundMap =
         typeof this.repos.returns.getRefundedLineAmountMap === 'function'
-          ? this.repos.returns.getRefundedLineAmountMap(orderId, { includePending: true })
+          ? (yield this.repos.returns.getRefundedLineAmountMap(orderId, { includePending: true }))
           : new Map();
       const paidMap = allocateOrderPaidTotals(order);
       const orderItemMap = new Map((order.items || []).map((i) => [i.product_id, i]));
@@ -2654,7 +2682,7 @@ class SalesService {
         const orderItem = orderItemMap.get(productId);
         assertRule(Boolean(orderItem), `Sản phẩm "${productId}" không nằm trong hóa đơn "${orderId}".`, 400);
         // BƯỚC 3: Chặn trả hàng cho sản phẩm không hỗ trợ đổi trả (non_returnable = 1)
-        const prodRow = this.repos.products.findById(productId);
+        const prodRow = yield this.repos.products.findById(productId);
         assertRule(
           Number(orderItem.non_returnable) !== 1 && Number(prodRow?.non_returnable) !== 1,
           `Sản phẩm "${orderItem.product_name_snapshot}" thuộc nhóm không áp dụng đổi trả (hàng tươi sống / dễ hỏng / chính sách không đổi trả).`,
@@ -2690,7 +2718,7 @@ class SalesService {
         });
       }
 
-      const ret = this.repos.returns.create(
+      const ret = (yield this.repos.returns.create(
         {
           order_id: orderId,
           created_by: actor.id,
@@ -2700,21 +2728,21 @@ class SalesService {
           created_at: options._createdAtOverride || undefined,
         },
         returnLines,
-      );
+      ));
 
-      this.repos.auditLogs.append({
+      (yield this.repos.auditLogs.append({
         actor,
         action: 'RETURN_CREATE',
         entityType: 'Return',
         entityId: ret.id,
         detail: `Lập phiếu trả hàng ${ret.id} cho hóa đơn ${orderId} (${returnLines.length} mặt hàng, dự kiến hoàn ${totalRefund.toLocaleString('vi-VN')} ₫ — Chờ duyệt)`,
         after: { returnId: ret.id, orderId, restock, refundAmount: totalRefund, status: 'ChoDuyet' },
-      });
+      }));
 
       return ret;
-    });
+    }.bind(this));
 
-    return toReturnDetailDto(created);
+    return this.projectOpsResult(created, toReturnDetailDto);
   }
 
   /**
@@ -2725,8 +2753,8 @@ class SalesService {
    * (4) Chuyển phiếu trả sang DaXacNhan + ghi AuditLog (RETURN_APPROVE)
    */
   approveReturn(actor, id, options = {}) {
-    const approved = withTransaction(this.db, () => {
-      const existing = this.repos.returns.findById(id);
+    const approved = this.runOpsTransaction(function* () {
+      const existing = yield this.repos.returns.findById(id);
       if (!existing) throw new NotFoundException(`Không tìm thấy phiếu trả hàng mã "${id}".`);
       if (existing.status !== 'ChoDuyet') {
         throw new ConflictException(
@@ -2740,7 +2768,7 @@ class SalesService {
         );
       }
 
-      const order = this.repos.orders.findById(existing.order_id);
+      const order = yield this.repos.orders.findById(existing.order_id);
       if (!order) throw new NotFoundException(`Không tìm thấy hóa đơn gốc "${existing.order_id}".`);
       // M4 Patch (Điểm 2): Chốt hạn trả hàng theo thời điểm lập phiếu (existing.created_at) thay vì now
       this._assertWithinReturnWindow(order, new Date(existing.created_at));
@@ -2761,17 +2789,17 @@ class SalesService {
           400,
         );
 
-        this.repos.orders.incrementItemReturnedQty(order.id, item.product_id, qty);
+        yield this.repos.orders.incrementItemReturnedQty(order.id, item.product_id, qty);
 
         let restockedQty = 0;
         if (existing.restock) {
-          this.repos.batches?.sweepExpiredBatches(today, item.product_id);
-          const product = this.repos.products.findById(item.product_id);
+          yield this.repos.batches?.sweepExpiredBatches(today, item.product_id);
+          const product = yield this.repos.products.findById(item.product_id);
           assertRule(Boolean(product), `Sản phẩm "${item.product_id}" không tồn tại.`, 400);
-          const warnDays = Number(this.repos.thamSo?.findByCode?.('SoNgayCanhBaoCanDate')?.gia_tri) || 14;
+          const warnDays = Number((yield this.repos.thamSo?.findByCode?.('SoNgayCanhBaoCanDate'))?.gia_tri) || 14;
           const allocations =
             typeof this.repos.orders.findItemBatches === 'function'
-              ? this.repos.orders.findItemBatches(order.id, item.product_id)
+              ? (yield this.repos.orders.findItemBatches(order.id, item.product_id))
               : [];
 
           if (this.repos.batches && allocations.length > 0) {
@@ -2794,10 +2822,10 @@ class SalesService {
               const avail = Math.max(0, (Number(alloc.qty) || 0) - (Number(alloc.returned_qty) || 0));
               if (avail <= 0) continue;
               const restoreQty = Math.min(remain, avail);
-              const changed = this.repos.orders.incrementItemBatchReturnedQty(alloc.id, restoreQty);
+              const changed = yield this.repos.orders.incrementItemBatchReturnedQty(alloc.id, restoreQty);
               assertRule(changed === 1, `Xung đột hoàn lô "${alloc.batch_code}" (vượt số lượng đã bán).`, 409);
 
-              const origBatch = this.repos.batches.findById(alloc.batch_id);
+              const origBatch = yield this.repos.batches.findById(alloc.batch_id);
               const effExpiry = String(origBatch ? origBatch.expiry_date : alloc.expiry_date || '').trim();
               const isExpiredLot = effExpiry !== '' && effExpiry <= today;
               const lotCode = origBatch ? origBatch.batch_code : alloc.batch_code;
@@ -2805,17 +2833,17 @@ class SalesService {
               if (isExpiredLot) {
                 // Food-Safety Guard: Original batch has expired -> quarantine, NEVER inflate salable stock or fabricate expiry
                 if (origBatch) {
-                  this.repos.batches.updateQtyAndStatus(
+                  (yield this.repos.batches.updateQtyAndStatus(
                     origBatch.id,
                     (Number(origBatch.qty_remaining) || 0) + restoreQty,
                     'HetHan',
-                  );
+                  ));
                 }
                 if (typeof this.repos.products.addDamagedStock === 'function') {
-                  this.repos.products.addDamagedStock(product.id, restoreQty);
+                  yield this.repos.products.addDamagedStock(product.id, restoreQty);
                 }
-                const syncedStock = this.repos.batches.syncProductSalableStock(product.id, today);
-                this.repos.stockMovements.append({
+                const syncedStock = yield this.repos.batches.syncProductSalableStock(product.id, today);
+                (yield this.repos.stockMovements.append({
                   productId: product.id,
                   stockBefore: runningStock,
                   delta: 0,
@@ -2826,7 +2854,7 @@ class SalesService {
                   actorId: actor.id,
                   actorName: actor.full_name,
                   note: `Cách ly hàng trả đã quá hạn (${restoreQty} đv) · HĐ ${order.id} · Lô gốc ${lotCode} (HSD ${effExpiry}) không hoàn tồn bán được: ${existing.reason}`,
-                });
+                }));
                 restockChanges.push({
                   productId: product.id,
                   sku: product.sku,
@@ -2844,13 +2872,13 @@ class SalesService {
                 const daysLeft = effExpiry ? diffDaysYmd(today, effExpiry) : null;
                 const nextStatus = daysLeft !== null && daysLeft <= warnDays ? 'CanDate' : 'ConHan';
                 if (origBatch) {
-                  this.repos.batches.updateQtyAndStatus(
+                  (yield this.repos.batches.updateQtyAndStatus(
                     origBatch.id,
                     (Number(origBatch.qty_remaining) || 0) + restoreQty,
                     nextStatus,
-                  );
+                  ));
                 } else {
-                  this.repos.batches.create({
+                  (yield this.repos.batches.create({
                     batchCode: lotCode || `LO-TH-${id}-${product.sku}`,
                     productId: product.id,
                     mfgDate: '',
@@ -2859,10 +2887,10 @@ class SalesService {
                     qtyRemaining: restoreQty,
                     unitCost: Number(alloc.cost_price) || Number(product.cost_price) || 0,
                     status: nextStatus,
-                  });
+                  }));
                 }
-                const syncedStock = this.repos.batches.syncProductSalableStock(product.id, today);
-                this.repos.stockMovements.append({
+                const syncedStock = yield this.repos.batches.syncProductSalableStock(product.id, today);
+                (yield this.repos.stockMovements.append({
                   productId: product.id,
                   stockBefore: runningStock,
                   delta: restoreQty,
@@ -2873,7 +2901,7 @@ class SalesService {
                   actorId: actor.id,
                   actorName: actor.full_name,
                   note: `Xác nhận trả hàng nguyên vẹn ${id} từ hóa đơn ${order.id} · Hoàn đúng lô gốc ${lotCode}${effExpiry ? ` (HSD ${effExpiry})` : ''}: ${existing.reason}`,
-                });
+                }));
                 restockChanges.push({
                   productId: product.id,
                   sku: product.sku,
@@ -2894,18 +2922,18 @@ class SalesService {
             let restockBatchCode = '';
             let quarantinedLegacy = false;
             if (this.repos.batches) {
-              const salable = this.repos.batches.findSalableFefo(product.id, today);
+              const salable = yield this.repos.batches.findSalableFefo(product.id, today);
               if (Number(product.has_expiry) === 0) {
                 const noExpTarget = salable.find((b) => !b.expiry_date) || salable[0];
                 if (noExpTarget) {
-                  this.repos.batches.updateQtyAndStatus(
+                  (yield this.repos.batches.updateQtyAndStatus(
                     noExpTarget.id,
                     Number(noExpTarget.qty_remaining) + qty,
                     noExpTarget.status === 'DaHet' ? 'ConHan' : noExpTarget.status,
-                  );
+                  ));
                   restockBatchCode = noExpTarget.batch_code;
                 } else {
-                  const createdBatch = this.repos.batches.create({
+                  const createdBatch = (yield this.repos.batches.create({
                     batchCode: `LO-TH-${id}-${product.sku}`,
                     productId: product.id,
                     mfgDate: today,
@@ -2914,34 +2942,34 @@ class SalesService {
                     qtyRemaining: qty,
                     unitCost: Number(product.cost_price) || 0,
                     status: 'ConHan',
-                  });
+                  }));
                   restockBatchCode = createdBatch.batch_code;
                 }
-                this.repos.batches.syncProductSalableStock(product.id, today);
+                yield this.repos.batches.syncProductSalableStock(product.id, today);
               } else if (salable.length > 0) {
                 // Conservative FEFO: assign to earliest-expiry existing salable lot (never extend to farthest lot)
                 const targetBatch = salable[0];
-                this.repos.batches.updateQtyAndStatus(
+                (yield this.repos.batches.updateQtyAndStatus(
                   targetBatch.id,
                   Number(targetBatch.qty_remaining) + qty,
                   targetBatch.status === 'DaHet' ? 'ConHan' : targetBatch.status,
-                );
+                ));
                 restockBatchCode = targetBatch.batch_code;
-                this.repos.batches.syncProductSalableStock(product.id, today);
+                yield this.repos.batches.syncProductSalableStock(product.id, today);
               } else {
                 // No traceable lot and no active salable batch for perishable SKU -> quarantine (never fabricate expiry)
                 quarantinedLegacy = true;
                 if (typeof this.repos.products.addDamagedStock === 'function') {
-                  this.repos.products.addDamagedStock(product.id, qty);
+                  yield this.repos.products.addDamagedStock(product.id, qty);
                 }
-                this.repos.batches.syncProductSalableStock(product.id, today);
+                yield this.repos.batches.syncProductSalableStock(product.id, today);
               }
             } else {
-              this.repos.products.updateStock(product.id, oldStock + qty);
+              yield this.repos.products.updateStock(product.id, oldStock + qty);
             }
-            const newStock = Number(this.repos.products.findById(product.id)?.stock_qty) || 0;
+            const newStock = Number((yield this.repos.products.findById(product.id))?.stock_qty) || 0;
             restockedQty = quarantinedLegacy ? 0 : qty;
-            this.repos.stockMovements.append({
+            (yield this.repos.stockMovements.append({
               productId: product.id,
               stockBefore: oldStock,
               delta: quarantinedLegacy ? 0 : qty,
@@ -2954,7 +2982,7 @@ class SalesService {
               note: quarantinedLegacy
                 ? `Cách ly hàng trả không rõ lô/HSD (${qty} đv) từ HĐ ${order.id}: ${existing.reason}`
                 : `Xác nhận trả hàng nguyên vẹn ${id} từ hóa đơn ${order.id}${restockBatchCode ? ` · Lô ${restockBatchCode}` : ''}: ${existing.reason}`,
-            });
+            }));
             restockChanges.push({
               productId: product.id,
               sku: product.sku,
@@ -2968,30 +2996,30 @@ class SalesService {
             const stockBefore = Number(product.stock_qty) || 0;
             const costBefore = Number(product.cost_price) || 0;
             const returnedUnitCost = Number(orderItem.unit_cost_snapshot ?? costBefore);
-            this.repos.products.update(product.id, {
-              cost_price: Math.round((stockBefore * costBefore + restockedQty * returnedUnitCost) / (stockBefore + restockedQty)),
-            });
+            (yield this.repos.products.update(product.id, {
+              cost_price: computeWeightedAverageCost(stockBefore, costBefore, restockedQty, returnedUnitCost),
+            }));
           }
         } else {
           // Hàng lỗi/hư hỏng không nhập lại kho bán được -> cộng vào kho hàng lỗi (damaged_stock_qty)
           if (typeof this.repos.products.addDamagedStock === 'function') {
-            this.repos.products.addDamagedStock(item.product_id, qty);
+            yield this.repos.products.addDamagedStock(item.product_id, qty);
           }
         }
-        this.repos.returns.setItemRestockedQuantity(item.id, restockedQty);
+        yield this.repos.returns.setItemRestockedQuantity(item.id, restockedQty);
       }
 
-      const refreshedOrder = this.repos.orders.findById(order.id);
+      const refreshedOrder = yield this.repos.orders.findById(order.id);
       const allReturned = (refreshedOrder.items || []).every(
         (i) => Number(i.returned_qty) >= Number(i.qty),
       );
-      this.repos.orders.updateStatus(order.id, allReturned ? 'DaHoanTra' : 'TraMotPhan');
+      yield this.repos.orders.updateStatus(order.id, allReturned ? 'DaHoanTra' : 'TraMotPhan');
       if (allReturned && order.status !== 'DaHoanTra') {
         if (order.voucher_id && typeof this.repos.vouchers?.rollbackRedemptionForOrder === 'function') {
-          this.repos.vouchers.rollbackRedemptionForOrder(order.voucher_id, order.id);
+          yield this.repos.vouchers.rollbackRedemptionForOrder(order.voucher_id, order.id);
         }
         if (order.promotion_id && typeof this.repos.promotions?.decrementUsedCount === 'function') {
-          this.repos.promotions.decrementUsedCount(order.promotion_id);
+          yield this.repos.promotions.decrementUsedCount(order.promotion_id);
         }
       }
 
@@ -3006,9 +3034,9 @@ class SalesService {
       const orderPointsRedeemed = Number(order.points_redeemed) || 0;
       const orderPointsEarned = Number(order.points_earned) || 0;
       if (order.customer_id && (orderPointsRedeemed > 0 || orderPointsEarned > 0)) {
-        const cust = this.repos.customers.findById(order.customer_id);
+        const cust = yield this.repos.customers.findById(order.customer_id);
         if (cust) {
-          const prevTotals = this.repos.returns.getApprovedPointReturnTotals(order.id);
+          const prevTotals = yield this.repos.returns.getApprovedPointReturnTotals(order.id);
           const prevRestored = Number(prevTotals.restoredTotal) || 0;
           const prevClawed = Number(prevTotals.clawedTotal) || 0;
 
@@ -3031,7 +3059,7 @@ class SalesService {
           let runningBalance = Number(cust.loyalty_points) || 0;
           if (pointsRestored > 0) {
             runningBalance += pointsRestored;
-            this.repos.customerPoints.append({
+            (yield this.repos.customerPoints.append({
               customerId: cust.id,
               type: 'RETURN_RESTORE',
               deltaPoints: pointsRestored,
@@ -3041,7 +3069,7 @@ class SalesService {
               actorId: actor.id,
               actorName: actor.full_name || actor.username,
               note: `Hoàn lại ${pointsRestored} điểm đã đổi từ HĐ ${order.id} (phiếu trả ${id})`,
-            });
+            }));
           }
 
           actualClawback = Math.min(runningBalance, pointsClawbackTarget);
@@ -3050,7 +3078,7 @@ class SalesService {
 
           if (actualClawback > 0) {
             runningBalance -= actualClawback;
-            this.repos.customerPoints.append({
+            (yield this.repos.customerPoints.append({
               customerId: cust.id,
               type: 'RETURN_CLAWBACK',
               deltaPoints: -actualClawback,
@@ -3060,11 +3088,11 @@ class SalesService {
               actorId: actor.id,
               actorName: actor.full_name || actor.username,
               note: `Thu hồi ${actualClawback} điểm đã tích từ HĐ ${order.id} (phiếu trả ${id}${pointShortfallDeduction > 0 ? `, cấn trừ thiếu điểm ${pointShortfallDeduction.toLocaleString('vi-VN')} ₫` : ''})`,
-            });
+            }));
           }
 
           if (pointsRestored > 0 || actualClawback > 0) {
-            this.repos.customers.updatePoints(cust.id, runningBalance);
+            yield this.repos.customers.updatePoints(cust.id, runningBalance);
           }
           loyaltyBalanceAfter = runningBalance;
         }
@@ -3085,7 +3113,7 @@ class SalesService {
       if ((cashRefundAmount > 0 || (order.payment_method === 'CASH' && order.total_amount === 0)) && this.repos.shifts) {
         const requestedShiftId = String(options?.refundShiftId || '').trim();
         if (requestedShiftId) {
-          const explicitShift = this.repos.shifts.findById(requestedShiftId);
+          const explicitShift = yield this.repos.shifts.findById(requestedShiftId);
           if (!explicitShift || explicitShift.status !== 'DangMo') {
             throw new ConflictException(
               `Ca thu ngân "${requestedShiftId}" không tồn tại hoặc đã đóng, không thể nhận chi hoàn tiền mặt.`,
@@ -3093,17 +3121,17 @@ class SalesService {
           }
           refundShiftId = explicitShift.id;
         } else {
-          const actorOpenShift = this.repos.shifts.findOpenByCashier(actor.id);
+          const actorOpenShift = yield this.repos.shifts.findOpenByCashier(actor.id);
           const creatorOpenShift =
             !actorOpenShift && existing.created_by && existing.created_by !== actor.id
-              ? this.repos.shifts.findOpenByCashier(existing.created_by)
+              ? (yield this.repos.shifts.findOpenByCashier(existing.created_by))
               : null;
           if (actorOpenShift) {
             refundShiftId = actorOpenShift.id;
           } else if (creatorOpenShift) {
             refundShiftId = creatorOpenShift.id;
           } else {
-            const openShifts = this.repos.shifts.list({ status: 'DangMo', limit: 5 });
+            const openShifts = yield this.repos.shifts.list({ status: 'DangMo', limit: 5 });
             if (openShifts.length === 1) {
               refundShiftId = openShifts[0].id;
             } else if (openShifts.length > 1) {
@@ -3122,7 +3150,7 @@ class SalesService {
         }
       }
 
-      const returnedGross = this.repos.returns.getRefundedLineAmountMap(order.id, { includePending: false });
+      const returnedGross = yield this.repos.returns.getRefundedLineAmountMap(order.id, { includePending: false });
       const soldTaxLines = new Map(order.items.map((line) => [line.product_id, line]));
       for (const item of existing.items) {
         const sold = soldTaxLines.get(item.product_id);
@@ -3132,15 +3160,15 @@ class SalesService {
         const soldGross = sold.paid_line_total;
         const taxBaseAt = (gross) => soldGross > 0 ? Math.round(gross * sold.taxable_amount / soldGross) : 0;
         const taxableAmount = taxBaseAt(previousGross + amount) - taxBaseAt(previousGross);
-        this.repos.returns.setItemTaxSnapshot(item.id, {
+        (yield this.repos.returns.setItemTaxSnapshot(item.id, {
           taxRate: sold.tax_rate,
           taxCategory: sold.tax_category,
           taxableAmount,
           taxAmount: amount - taxableAmount,
-        });
+        }));
       }
 
-      const finalRet = this.repos.returns.updateStatus(id, 'DaXacNhan', {
+      const finalRet = (yield this.repos.returns.updateStatus(id, 'DaXacNhan', {
         approved_by: actor.id,
         resolved_at: new Date().toISOString(),
         refund_shift_id: refundShiftId,
@@ -3150,13 +3178,13 @@ class SalesService {
         points_restored: pointsRestored,
         points_clawback: actualClawback,
         point_shortfall_deduction: pointShortfallDeduction,
-      });
+      }));
 
       if (typeof options._beforeCommitHook === 'function') {
         options._beforeCommitHook();
       }
 
-      this.repos.auditLogs.append({
+      (yield this.repos.auditLogs.append({
         actor,
         action: 'RETURN_APPROVE',
         entityType: 'Return',
@@ -3175,17 +3203,17 @@ class SalesService {
           refundShiftId,
           restockChanges,
         },
-      });
+      }));
 
       return finalRet;
-    });
+    }.bind(this));
 
-    return toReturnDetailDto(approved);
+    return this.projectOpsResult(approved, toReturnDetailDto);
   }
 
   rejectReturn(actor, id, rejectReason = '') {
-    const rejected = withTransaction(this.db, () => {
-      const existing = this.repos.returns.findById(id);
+    const rejected = this.runOpsTransaction(function* () {
+      const existing = yield this.repos.returns.findById(id);
       if (!existing) throw new NotFoundException(`Không tìm thấy phiếu trả hàng mã "${id}".`);
       if (existing.status !== 'ChoDuyet') {
         throw new ConflictException(`Phiếu trả hàng "${id}" không ở trạng thái Chờ duyệt, không thể từ chối.`);
@@ -3193,13 +3221,13 @@ class SalesService {
       const clean = String(rejectReason || '').trim();
       const nextReason = clean ? `${existing.reason} · Lý do từ chối: ${clean}` : existing.reason;
 
-      const updated = this.repos.returns.updateStatus(id, 'TuChoi', {
+      const updated = (yield this.repos.returns.updateStatus(id, 'TuChoi', {
         approved_by: actor.id,
         resolved_at: new Date().toISOString(),
         reason: nextReason,
-      });
+      }));
 
-      this.repos.auditLogs.append({
+      (yield this.repos.auditLogs.append({
         actor,
         action: 'RETURN_REJECT',
         entityType: 'Return',
@@ -3207,16 +3235,20 @@ class SalesService {
         detail: `Từ chối phiếu trả hàng ${id} (HĐ ${existing.order_id})${clean ? `: ${clean}` : ''}`,
         before: { status: 'ChoDuyet' },
         after: { status: 'TuChoi', rejectReason: clean },
-      });
+      }));
       return updated;
-    });
-    return toReturnDetailDto(rejected);
+    }.bind(this));
+    return this.projectOpsResult(rejected, toReturnDetailDto);
   }
 }
 
 module.exports = {
   SalesService,
   resolveCheckoutIdempotencyKey,
+  toShiftDto,
+  closeShiftAmounts,
+  parseNonNegativeInt,
+  parsePositiveInt,
   calculateOrderPricing,
   computePromotionDiscount,
   PROMO_STATUS_LABELS,

@@ -34,10 +34,14 @@ class PosControlService {
     assertRule(actor.role_code === 'MANAGER', 'Chỉ tài khoản quản lý được thiết lập PIN.', 403);
     const pin = input?.pin;
     assertRule(typeof pin === 'string' && /^\d{4,6}$/.test(pin), 'PIN phải có 4–6 chữ số.', 400);
-    const user = this.repos.users.findById(actor.id);
+    const user = await this.repos.users.findById(actor.id);
     const validPassword = await verifyPasswordAsync(input?.currentPassword, user.password_hash);
     assertRule(validPassword, 'Mật khẩu hiện tại không hợp lệ.', 403);
     const hash = await hashPasswordAsync(`RetailFlow POS ${pin}`);
+    await this.savePin(actor, user, hash);
+  }
+
+  savePin(actor, user, hash) {
     withTransaction(this.db, () => {
       const current = this.repos.users.findById(actor.id);
       assertRule(current.status === 'ACTIVE' && current.role_code === 'MANAGER' && !current.must_change_password &&
@@ -54,12 +58,16 @@ class PosControlService {
     const { currentActor, current } = await this.verifySupervisor(actor, action, input);
     const token = randomBytes(32).toString('hex');
     const expiresAt = new Date(Date.now() + TOKEN_TTL_MS).toISOString();
+    await this.saveOverride(actor, currentActor, current, token, action, expiresAt);
+    return { token, expiresAt, action };
+  }
+
+  saveOverride(actor, currentActor, current, token, action, expiresAt) {
     withTransaction(this.db, () => {
       this.repos.posControl.issueOverride(hashToken(token), action, currentActor, current, expiresAt, new Date().toISOString());
       this.repos.auditLogs.append({ actor, action: 'SUPERVISOR_OVERRIDE_GRANTED', entityType: 'User',
         entityId: current.id, detail: action });
     });
-    return { token, expiresAt, action };
   }
 
   async authorizeOfflineReconciliation(actor, input) {
@@ -72,10 +80,31 @@ class PosControlService {
   async verifySupervisor(actor, action, input) {
     const login = String(input?.supervisorUsername || '').trim().toLowerCase();
     assertRule(['CASHIER', 'MANAGER'].includes(actor.role_code), 'Tài khoản không có quyền yêu cầu phê duyệt tại POS.', 403);
+    const supervisor = login.length <= 64 ? await this.repos.users.findByUsername(login) : null;
+    this.countPinAttempt(actor, login, supervisor);
+    const pin = input?.pin;
+    const valid = supervisor?.id !== actor.id && supervisor?.role_code === 'MANAGER' && supervisor.status === 'ACTIVE' &&
+      !supervisor.must_change_password && (supervisor.is_hq || supervisor.branch_id === currentBranch()) &&
+      typeof pin === 'string' && /^\d{4,6}$/.test(pin) &&
+      await verifyPasswordAsync(`RetailFlow POS ${pin}`, supervisor.supervisor_pin_hash);
+    if (!valid) {
+      await this.recordDenied(actor, action);
+      assertRule(false, 'Không thể xác nhận PIN của quản lý.', 403, 'SUPERVISOR_PIN_INVALID');
+    }
+    const currentActor = await this.repos.users.findById(actor.id);
+    const current = await this.repos.users.findById(supervisor.id);
+    assertRule(current?.supervisor_pin_hash === supervisor.supervisor_pin_hash && current.token_version === supervisor.token_version &&
+      current.status === 'ACTIVE' && current.role_code === 'MANAGER' && !current.must_change_password &&
+      (current.is_hq || current.branch_id === currentBranch()) && currentActor?.status === 'ACTIVE' &&
+      !currentActor.must_change_password && currentActor.token_version === actor.token_version,
+      'Phiên xác nhận đã thay đổi.', 403);
+    return { currentActor, current };
+  }
+
+  countPinAttempt(actor, login, supervisor) {
     const now = Date.now();
     for (const [key, value] of this.attempts) if (value.until <= now) this.attempts.delete(key);
     const keys = [`actor:${actor.id}`, `supervisor:${login}`];
-    const supervisor = login.length <= 64 ? this.repos.users.findByUsername(login) : null;
     if (!supervisor) keys.pop();
     assertRule(keys.every((key) => (this.attempts.get(key)?.count ?? 0) < 5),
       'Quá nhiều lần thử PIN. Vui lòng thử lại sau.', 429, 'SUPERVISOR_PIN_RATE_LIMIT');
@@ -84,27 +113,14 @@ class PosControlService {
       current.count += 1;
       this.attempts.set(key, current);
     }
-    const pin = input?.pin;
-    const valid = supervisor?.id !== actor.id && supervisor?.role_code === 'MANAGER' && supervisor.status === 'ACTIVE' &&
-      !supervisor.must_change_password && (supervisor.is_hq || supervisor.branch_id === currentBranch()) &&
-      typeof pin === 'string' && /^\d{4,6}$/.test(pin) &&
-      await verifyPasswordAsync(`RetailFlow POS ${pin}`, supervisor.supervisor_pin_hash);
-    if (!valid) {
-      withTransaction(this.db, () => {
+  }
+
+  recordDenied(actor, action) {
+    withTransaction(this.db, () => {
         this.repos.posControl.addException({ type: 'OVERRIDE_DENIED', actorId: actor.id,
           shiftId: this.repos.shifts.findOpenByCashier(actor.id)?.id, action, createdAt: new Date().toISOString() });
         this.repos.auditLogs.append({ actor, action: 'SUPERVISOR_OVERRIDE_DENIED', entityType: 'POS', detail: action });
       });
-      assertRule(false, 'Không thể xác nhận PIN của quản lý.', 403, 'SUPERVISOR_PIN_INVALID');
-    }
-    const currentActor = this.repos.users.findById(actor.id);
-    const current = this.repos.users.findById(supervisor.id);
-    assertRule(current?.supervisor_pin_hash === supervisor.supervisor_pin_hash && current.token_version === supervisor.token_version &&
-      current.status === 'ACTIVE' && current.role_code === 'MANAGER' && !current.must_change_password &&
-      (current.is_hq || current.branch_id === currentBranch()) && currentActor?.status === 'ACTIVE' &&
-      !currentActor.must_change_password && currentActor.token_version === actor.token_version,
-      'Phiên xác nhận đã thay đổi.', 403);
-    return { currentActor, current };
   }
 
   listExceptions(actor, filters) {
