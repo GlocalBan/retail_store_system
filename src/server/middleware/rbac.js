@@ -2,6 +2,7 @@
 const { verifyToken } = require('../bll/security.js');
 const { NghiepVuException, UnauthorizedException, ForbiddenException } = require('../bll/errors.js');
 const { isSqliteLockError } = require('../dal/dbAdapter.js');
+const { PgBusyError } = require('../dal/pgRetry.js');
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
 const SECURITY_HEADERS = {
@@ -40,7 +41,7 @@ function sendError(res, err) {
       err.headers || {},
     );
   }
-  if (isSqliteLockError(err)) {
+  if (isSqliteLockError(err) || err instanceof PgBusyError) {
     return sendJson(res, 503, {
       error: {
         code: 'DB_BUSY_RETRYABLE',
