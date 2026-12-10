@@ -36,5 +36,6 @@
 - Bỏ toàn bộ capability của backend Compose và giới hạn capability của dịch vụ SQLite cho bước chuẩn bị volume và hạ UID/GID.
 - Chạy kiểm tra Compose ba tầng trong CI và trước khi CD phát hành, pin GitHub Actions theo commit SHA và giới hạn checkout giữ thông tin xác thực cho job đồng bộ tạo PR.
 - Production dùng CLI để cấp quản trị viên đầu tiên, bỏ seed tài khoản và giao dịch demo, đồng thời từ chối placeholder JWT và khóa lặp đơn giản.
-- Luồng đồng bộ nguồn yêu cầu SHA và mở PR từ nhánh đồng bộ riêng. Workflow dừng khi nhánh đích thiếu bảo vệ.
+- Luồng đồng bộ nguồn chạy thủ công với `upstream_sha` gồm đúng 40 ký tự hex viết thường. Workflow mở PR từ nhánh đồng bộ riêng và dừng khi nhánh đích thiếu bảo vệ.
+- Màn hình đăng nhập chỉ hiển thị thông tin đăng nhập mẫu khi cấu hình API đặt `demoMode: true`.
 - Added project-scoped Codex sandbox, approval and shell environment defaults for trusted workspaces. See the [runtime configuration](.codex/config.toml).

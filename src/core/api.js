@@ -319,7 +319,7 @@ function syncStoreSettingsFromServer(storeConfig) {
     bankAccount: storeConfig.bankAccount || store.data.settings.bankAccount,
     bankOwner: storeConfig.bankOwner || store.data.settings.bankOwner,
     receiptNote: storeConfig.receiptNote ?? store.data.settings.receiptNote,
-    demoMode: storeConfig.demoMode !== undefined ? Boolean(storeConfig.demoMode) : store.data.settings.demoMode,
+    demoMode: storeConfig.demoMode === true,
     loyaltyEnabled: storeConfig.loyaltyEnabled !== undefined ? Boolean(storeConfig.loyaltyEnabled) : true,
     loyaltyEarnAmountPerPoint: Number(storeConfig.loyaltyEarnAmountPerPoint ?? 20000),
     loyaltyPointValue: Number(storeConfig.loyaltyPointValue ?? 1000),
