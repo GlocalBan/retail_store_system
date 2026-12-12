@@ -68,6 +68,7 @@ test('migration preserves integers, scale, empty dates, UTC+7 midnight and both 
   assert.equal(convert({ type: 'numeric' }, 42n), '42.0000');
   assert.throws(() => convert({ type: 'numeric' }, '1.23456'), /INVALID_DECIMAL/);
   assert.equal(convert({ type: 'date' }, ''), null);
+  assert.throws(() => convert({ type: 'numeric' }, '-0.5'), /INVALID_DECIMAL/);
   assert.equal(convert({ type: 'bool' }, 1n), 1);
   assert.equal(convert(stamp, '2030-02-02T00:00:00.123456+07:00'), '2030-02-01T17:00:00.123456Z');
   assert.equal(convert(stamp, '2026-01-01 00:00:00'), '2026-01-01T00:00:00.000Z');

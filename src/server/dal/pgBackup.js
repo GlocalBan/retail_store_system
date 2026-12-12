@@ -34,7 +34,7 @@ async function catalog(tx, migrationTrack) {
   const gateway = migrationTrack === 'gateway';
   const expected = gateway ? gatewayTables : tables;
   const rows = await tx.queryMany(`SELECT r.relname AS tab,a.attname AS name,t.typname AS type,
-    a.attnum=ANY(pk.indkey) AS pk,r.relrowsecurity AND r.relforcerowsecurity AS forced,
+    a.attnum=ANY(pk.indkey) AS pk,a.attnotnull AS required,r.relrowsecurity AND r.relforcerowsecurity AS forced,
     CASE WHEN a.attidentity <> '' THEN pg_get_serial_sequence(r.oid::regclass::text,a.attname) END AS seq
     FROM pg_class r JOIN pg_attribute a ON r.oid=a.attrelid JOIN pg_type t ON t.oid=a.atttypid
     LEFT JOIN pg_index pk ON pk.indrelid=r.oid AND pk.indisprimary

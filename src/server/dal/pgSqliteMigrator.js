@@ -89,7 +89,7 @@ function convert({ tab, name, type }, raw) {
     const decimal = normalize(type, typeof v === 'number' ? String(v) : v);
     const [whole, fraction = ''] = decimal.split('.');
     check(
-      fraction.length <= 4 && BigInt(whole) >= 0n && BigInt(whole) < 100000000000000n,
+      fraction.length <= 4 && !whole.startsWith('-') && BigInt(whole) < 100000000000000n,
       'INVALID_DECIMAL',
     );
     return BigInt(whole).toString() + '.' + fraction.padEnd(4, '0');
@@ -112,7 +112,13 @@ function convert({ tab, name, type }, raw) {
 }
 
 function normalized(def, row) {
-  return Object.fromEntries(def.columns.map((c) => [c.name, convert(c, row[c.name])]));
+  return Object.fromEntries(
+    def.columns.map((c) => {
+      const value = convert(c, row[c.name]);
+      check(!c.required || value !== null, 'MISSING_REQUIRED_VALUE');
+      return [c.name, value];
+    }),
+  );
 }
 
 function readSource(file, schema) {

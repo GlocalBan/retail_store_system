@@ -33,6 +33,8 @@ services:
     user: node
     working_dir: /fixture
     read_only: true
+    tmpfs:
+      - /tmp:uid=1000,gid=1000,mode=0700,nosuid,nodev,noexec
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     networks: [pg-private]
@@ -52,6 +54,9 @@ services:
       - ./tests/pg-sprint3-ops-runtime.test.js:/fixture/tests/pg-sprint3-ops-runtime.test.js:ro
       - ./tests/pg-sprint4-b2b-runtime.test.js:/fixture/tests/pg-sprint4-b2b-runtime.test.js:ro
       - ./tests/pg-sprint4-backup-runtime.test.js:/fixture/tests/pg-sprint4-backup-runtime.test.js:ro
+      - ./scripts/migrate-sqlite-to-pg.cjs:/fixture/scripts/migrate-sqlite-to-pg.cjs:ro
+      - ./tests/b2b-lifecycle.cjs:/fixture/tests/b2b-lifecycle.cjs:ro
+      - ./tests/pg-sprint5-migrator-runtime.test.js:/fixture/tests/pg-sprint5-migrator-runtime.test.js:ro
       - ./tests/pg-sprint1-runtime.test.js:/fixture/tests/pg-sprint1-runtime.test.js:ro
     command: ["node", "--test", "tests/pg-sprint1-runtime.test.js"]
 
