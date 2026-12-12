@@ -50,6 +50,39 @@ function sanitizeUser(userRow, permissions = []) {
   };
 }
 
+function validatePasswordChange({ currentPassword, newPassword, confirmPassword }) {
+  assertRule(typeof currentPassword === 'string' && currentPassword.length > 0, 'Vui lòng nhập mật khẩu hiện tại.', 400);
+  assertRule(typeof newPassword === 'string' && newPassword.length >= 6, 'Mật khẩu mới phải có tối thiểu 6 ký tự.', 400);
+  assertRule(newPassword.length <= 100, 'Mật khẩu mới không được vượt quá 100 ký tự.', 400);
+  assertRule(newPassword !== currentPassword, 'Mật khẩu mới phải khác mật khẩu hiện tại.', 400);
+  if (confirmPassword !== undefined) {
+    assertRule(newPassword === confirmPassword, 'Xác nhận mật khẩu mới không khớp.', 400);
+  }
+}
+
+function validateProfileFields(input) {
+  assertRule(input && typeof input === 'object' && !Array.isArray(input), 'Dữ liệu hồ sơ không hợp lệ.', 400);
+  for (const key of Object.keys(input)) {
+    if (FORBIDDEN_PROFILE_FIELDS.has(key)) {
+      throw new ForbiddenException(
+        `Không được phép tự thay đổi trường "${key}" qua chức năng cập nhật hồ sơ cá nhân.`,
+      );
+    }
+  }
+}
+
+function profileValues(existing, input) {
+  const rawName = input.fullName !== undefined ? input.fullName : input.name !== undefined ? input.name : existing.full_name;
+  const fullName = String(rawName ?? '').trim();
+  const phone = input.phone !== undefined ? String(input.phone ?? '').trim() : existing.phone || '';
+  const email = input.email !== undefined ? String(input.email ?? '').trim() : existing.email || '';
+
+  assertRule(fullName.length >= 2 && fullName.length <= 150, 'Họ và tên phải từ 2 đến 150 ký tự.', 400);
+  assertRule(PROFILE_PHONE_REGEX.test(phone), 'Số điện thoại không đúng định dạng hợp lệ.', 400);
+  assertRule(PROFILE_EMAIL_REGEX.test(email), 'Email không đúng định dạng hợp lệ.', 400);
+  return { fullName, phone, email };
+}
+
 class AuthService {
   constructor(db, repos) {
     this.db = db;
@@ -128,29 +161,13 @@ class AuthService {
   }
 
   updateOwnProfile(actor, input = {}) {
-    assertRule(input && typeof input === 'object' && !Array.isArray(input), 'Dữ liệu hồ sơ không hợp lệ.', 400);
-    for (const key of Object.keys(input)) {
-      if (FORBIDDEN_PROFILE_FIELDS.has(key)) {
-        throw new ForbiddenException(
-          `Không được phép tự thay đổi trường "${key}" qua chức năng cập nhật hồ sơ cá nhân.`,
-        );
-      }
-    }
-
+    validateProfileFields(input);
     const existing = this.repos.users.findById(actor.id);
     if (!existing || existing.status !== 'ACTIVE') {
       throw new UnauthorizedException('Tài khoản không tồn tại hoặc đã bị khóa.');
     }
 
-    const rawName = input.fullName !== undefined ? input.fullName : input.name !== undefined ? input.name : existing.full_name;
-    const fullName = String(rawName ?? '').trim();
-    const phone = input.phone !== undefined ? String(input.phone ?? '').trim() : existing.phone || '';
-    const email = input.email !== undefined ? String(input.email ?? '').trim() : existing.email || '';
-
-    assertRule(fullName.length >= 2 && fullName.length <= 150, 'Họ và tên phải từ 2 đến 150 ký tự.', 400);
-    assertRule(PROFILE_PHONE_REGEX.test(phone), 'Số điện thoại không đúng định dạng hợp lệ.', 400);
-    assertRule(PROFILE_EMAIL_REGEX.test(email), 'Email không đúng định dạng hợp lệ.', 400);
-
+    const { fullName, phone, email } = profileValues(existing, input);
     if (phone !== existing.phone || email !== existing.email) {
       assertSeparatedStaffContact(this.repos, actor, { roleCode: existing.role_code, phone, email, id: existing.id });
     }
@@ -177,13 +194,7 @@ class AuthService {
   }
 
   async changePassword(actor, { currentPassword, newPassword, confirmPassword }) {
-    assertRule(typeof currentPassword === 'string' && currentPassword.length > 0, 'Vui lòng nhập mật khẩu hiện tại.', 400);
-    assertRule(typeof newPassword === 'string' && newPassword.length >= 6, 'Mật khẩu mới phải có tối thiểu 6 ký tự.', 400);
-    assertRule(newPassword.length <= 100, 'Mật khẩu mới không được vượt quá 100 ký tự.', 400);
-    assertRule(newPassword !== currentPassword, 'Mật khẩu mới phải khác mật khẩu hiện tại.', 400);
-    if (confirmPassword !== undefined) {
-      assertRule(newPassword === confirmPassword, 'Xác nhận mật khẩu mới không khớp.', 400);
-    }
+    validatePasswordChange({ currentPassword, newPassword, confirmPassword });
 
     const user = this.repos.users.findById(actor.id);
     if (!user || user.status !== 'ACTIVE') {
@@ -247,4 +258,8 @@ class AuthService {
 module.exports = {
   AuthService,
   sanitizeUser,
+  validatePasswordChange,
+  validateProfileFields,
+  profileValues,
+  DUMMY_PASSWORD_HASH,
 };

@@ -126,6 +126,7 @@ function createApiRouter(storage, options = {}) {
         try {
           const result = await authService.login(body.username, body.password);
           result.branchContext = branchService.context(repos.users.findById(result.user.id));
+          req.branchId = result.branchContext.branchId;
           loginRateLimiter.reset(clientIp, body.username);
           return sendJson(res, 200, result);
         } catch (loginErr) {
@@ -134,6 +135,11 @@ function createApiRouter(storage, options = {}) {
           }
           throw loginErr;
         }
+      }
+
+      if (method === 'GET' && pathname === '/api/system/runtime-metrics') {
+        const { user } = authenticate(req);
+        return sendJson(res, 200, await require('../bll/runtimeMetrics').runtimeMetrics(storage, user, scope.branchId));
       }
 
       if (method === 'GET' && pathname === '/api/auth/me') {
@@ -1512,6 +1518,7 @@ function createApiRouter(storage, options = {}) {
       }
       const auth = authenticate(req, { allowMustChangePassword: true });
       const scope = branchService.context(auth.user, req.headers['x-branch-id'], req.headers['x-register-id']);
+      req.branchId = scope.branchId;
       return await withBranchScope(scope, () => dispatch(req, res, urlObj, scope));
     } catch (error) {
       return sendError(res, error);
