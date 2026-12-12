@@ -4,6 +4,8 @@
 
 ### Added
 
+- Wave 4A của #9 hỗ trợ gửi PO và nhận phản hồi, ASN, hóa đơn và credit qua Supplier Gateway trên PostgreSQL. ERP và Gateway dùng hai database riêng. Worker thu hồi lượt gửi hết hạn, chống ghi trùng và giữ thứ tự sự kiện theo PO.
+
 - Wave 3B của #9 hỗ trợ lập và duyệt trả hàng, điều chuyển giữa chi nhánh và nhận hàng theo PO trên PostgreSQL. Hoàn tiền mặt gắn với ca chi, hoàn tồn theo lô gốc, và duyệt GRN ghi tồn cùng công nợ trong một giao dịch.
 - Wave 3A của #9 bổ sung ca thu ngân, thu chi két, duyệt bằng PIN, thanh toán POS và đối chiếu phiếu offline trên PostgreSQL. Mỗi giao dịch ghi đồng thời hóa đơn, thanh toán, tồn lô và điểm. Phiếu tiền mặt bán trong ca đã chốt cần quản lý khác duyệt để ghi một bút toán bổ sung.
 

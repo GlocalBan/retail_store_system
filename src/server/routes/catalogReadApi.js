@@ -79,6 +79,8 @@ async function resolveRegister(scoped, req, branchId) {
 }
 
 function createCatalogReadRouter(adapter, options = {}) {
+  const b2b = require('./pgB2bApi').createPgB2bApi(adapter, { authorizePg, resolveRegister }, options);
+  const healthy = require('../b2b/runtime').readinessProbe(adapter, b2b.transport);
   const pos = require('./pgPosApi').createPgPosApi(
     adapter,
     { authorizePg, resolveRegister },
@@ -87,14 +89,29 @@ function createCatalogReadRouter(adapter, options = {}) {
   const operations = require('./pgOperationsApi').createPgOperationsApi(
     adapter,
     { authorizePg, resolveRegister },
-    options,
+    { ...options, transport: b2b.transport },
   );
   let migration;
-  return async (req, res, url) => {
+  function ready() {
+    return migration ??= migratePostgres(adapter, 'erp').catch(err => {
+      migration = undefined;
+      throw err;
+    });
+  }
+  async function handle(req, res, url) {
     try {
+      if (req.method === 'GET' && url.pathname === '/api/health') {
+        const ok = await ready().then(healthy, () => false);
+        return sendJson(res, ok ? 200 : 503, { status: ok ? 'ok' : 'unavailable', service: 'RetailFlow', layer: '3-tier-ood' });
+      }
+      const trade = b2b.match(req.method, url.pathname);
+      if (trade?.op === 'webhook') {
+        if (b2b.transport.config) await ready();
+        return await b2b.handle(req, res, null, trade);
+      }
       const posRoute = pos.match(req.method, url.pathname);
       const operation = operations.match(req.method, url.pathname);
-      if (!posRoute && !operation && req.method !== 'GET') throw new NotFoundException();
+      if (!trade && !posRoute && !operation && req.method !== 'GET') throw new NotFoundException();
       const product = /^\/api\/products\/([^/]+)$/.exec(url.pathname);
       const history = /^\/api\/suppliers\/([^/]+)\/history$/.exec(url.pathname);
       const route = product
@@ -102,16 +119,13 @@ function createCatalogReadRouter(adapter, options = {}) {
         : history
           ? ['supplierHistory', 'SUPPLIER_VIEW']
           : routes.get(url.pathname);
-      if (!route && !posRoute && !operation) throw new NotFoundException();
+      if (!trade && !route && !posRoute && !operation) throw new NotFoundException();
       const payload = verifyToken(extractToken(req));
       if (typeof payload?.sub !== 'string' || !payload.sub) throw new UnauthorizedException();
       const input = posRoute && (await pos.parse(req, posRoute, url));
       const operationInput = operation && (await operations.parse(req));
-      migration ??= migratePostgres(adapter, 'erp').catch((err) => {
-        migration = undefined;
-        throw err;
-      });
-      await migration;
+      await ready();
+      if (trade) return await b2b.handle(req, res, payload, trade);
       if (posRoute) return await pos.handle(req, res, payload, posRoute, input);
       if (operation) return await operations.handle(req, res, payload, operation, operationInput);
       const result = await adapter.transaction(async (tx) => {
@@ -153,7 +167,10 @@ function createCatalogReadRouter(adapter, options = {}) {
     } catch (err) {
       sendError(res, err);
     }
-  };
+  }
+  handle.b2bTransport = b2b.transport;
+  handle.ready = ready;
+  return handle;
 }
 
 module.exports = { createCatalogReadRouter };

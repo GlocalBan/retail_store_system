@@ -29,10 +29,18 @@ UPDATE b2b_outbox_events q SET
 FROM due WHERE q.event_id=due.event_id RETURNING q.*`;
 
 async function claim(db, config, limit) {
-  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new RangeError('Invalid batch size');
-  const rows = await withBranchScope(db, { global: true }, tx =>
-    tx.queryMany(claimSql, [limit, config.partnerId, randomUUID(), config.requestTimeoutMs + 5000, MAX_ATTEMPTS]));
-  return rows.filter(row => row.status === 'IN_PROGRESS');
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+    throw new RangeError('Invalid batch size');
+  const rows = await withBranchScope(db, { global: true }, (tx) =>
+    tx.queryMany(claimSql, [
+      limit,
+      config.partnerId,
+      randomUUID(),
+      config.requestTimeoutMs + 5000,
+      MAX_ATTEMPTS,
+    ]),
+  );
+  return rows.filter((row) => row.status === 'IN_PROGRESS');
 }
 
 function outcome(attempts, retryMs, failure) {
@@ -44,14 +52,17 @@ function outcome(attempts, retryMs, failure) {
 
 async function complete(db, config, row, failure) {
   const { status, delay } = outcome(toSafeInt(row.attempts), config.retryMs, failure);
-  const result = await withBranchScope(db, { global: true }, tx =>
-    tx.execute(`UPDATE b2b_outbox_events SET status=$1, last_error=$2,
+  const result = await withBranchScope(db, { global: true }, (tx) =>
+    tx.execute(
+      `UPDATE b2b_outbox_events SET status=$1, last_error=$2,
       next_attempt_at=now()+$3::bigint*interval '1 ms',
       delivered_at=CASE WHEN $1='DELIVERED' THEN now() END,
       lease_owner=NULL, lease_expires_at=NULL
       WHERE event_id=$4 AND lease_owner=$5 AND partner_id=$6
         AND status='IN_PROGRESS' AND lease_expires_at > clock_timestamp()`,
-    [status, failure ?? null, delay, row.event_id, row.lease_owner, config.partnerId]));
+      [status, failure ?? null, delay, row.event_id, row.lease_owner, config.partnerId],
+    ),
+  );
   return result.rowCount === 1;
 }
 

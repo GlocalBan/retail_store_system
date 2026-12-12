@@ -60,6 +60,8 @@ Apply `ensureColumn` before any new ordinary or unique index references the colu
 
 Hiệu lực PO B2B gắn phiên bản và chi nhánh đã gửi. Báo giá lại tạo vòng thương lượng mới. Khi có phản hồi đã ký, ERP mới cho chốt đúng phiên bản. Giao nhiều đợt được tính theo lượng ASN chưa nhận và lượng thực nhận của ASN đã duyệt. Số lượng từ chối có thể được giao bù. Hủy PO sau khi đã phát sinh GRN duyệt hoặc công nợ trả 409.
 
+Trên PostgreSQL, sự kiện chưa giao thành công chặn các sự kiện sau của cùng PO, kể cả khi đã hết lượt thử. Sau năm lần thất bại, người có quyền duyệt kiểm tra nguyên nhân và gửi lại sự kiện gốc. Người nhận chỉ ghi nhận một lần cho cùng đối tác và mã sự kiện. [Hàng đợi](../src/server/b2b/pgQueue.js)
+
 QC tính tỷ lệ hạn dùng còn lại bằng thời gian từ ngày nhận tại Việt Nam đến hạn dùng chia cho thời gian từ ngày sản xuất đến hạn dùng. Lô hết hạn bị chặn. Lô còn hạn dưới ngưỡng cần ghi lý do ngoại lệ và qua bước duyệt độc lập với người nhận. Chỉ lượng chấp nhận tham gia sổ tồn, giá vốn và giá trị nhận hàng.
 
 Mỗi ASN gắn một hóa đơn và một GRN có hiệu lực. GRN đối chiếu đúng hóa đơn của ASN và điều khoản PO. Dung sai mặc định bằng 0. Công nợ chỉ chi được ở trạng thái `MATCHED`. Giá trị hóa đơn đã đối chiếu gồm VAT theo chứng từ và credit được chấp nhận. Kỳ hạn tính từ ngày Việt Nam của thời điểm duyệt GRN cộng số ngày kỳ hạn đã chụp khi phát hành PO. Debit note tham chiếu duy nhất nguồn QC, sai lệch hóa đơn hoặc phiếu trả về NCC. Khi NCC chấp nhận credit cho phiếu trả, ERP ghi giảm công nợ đã đối chiếu hoặc ghi tín dụng NCC; phần đã trả thừa được lưu lại.

@@ -45,6 +45,7 @@ function signedHeaders(event, raw, secret, now = Date.now()) {
   return {
     'Content-Type': 'application/json',
     'X-B2B-Event-Id': event.eventId,
+    'X-B2B-Nonce': event.eventId,
     'X-Idempotency-Key': event.eventId,
     'X-Correlation-Id': event.correlationId,
     'X-B2B-Partner-Id': event.partnerId,
@@ -68,6 +69,7 @@ function verifyEnvelope(headers, raw, config, now = Date.now()) {
     Number.isFinite(Date.parse(event.occurredAt)) && TOKEN.test(event.eventId || '') &&
     TOKEN.test(event.correlationId || '') && event.eventId === headers['x-b2b-event-id'] &&
     event.eventId === headers['x-idempotency-key'] && event.correlationId === headers['x-correlation-id'] &&
+    (headers['x-b2b-nonce'] === undefined || headers['x-b2b-nonce'] === event.eventId) &&
     event.partnerId === partnerId && typeof event.payload?.branchId === 'string' && TOKEN.test(event.payload.branchId),
   'Envelope B2B không hợp lệ hoặc không khớp header.', 400, 'B2B_INVALID_ENVELOPE');
   return event;

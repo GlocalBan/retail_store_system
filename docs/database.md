@@ -43,6 +43,9 @@ Migration 005 bổ sung sequence công nợ `CNCC` và index duy nhất cho côn
 
 ## Dữ liệu B2B và phục hồi
 
+- Hai migration [ERP](../migrations/pg/erp/005_b2b_leases_and_restore.sql) và [Gateway](../migrations/pg/gateway/003_gateway_leases_and_indexes.sql) bổ sung `lease_owner`, `lease_expires_at`, trạng thái `IN_PROGRESS` và index cho hàng đợi. Migrator lưu cả tên tệp nên hai migration ERP có tiền tố 005 được theo dõi riêng. Các cột `lease_token` và `lease_until` vẫn tồn tại để đọc dữ liệu cũ.
+- PostgreSQL giữ 64 bảng nghiệp vụ ERP và 7 bảng Gateway. Inbox có khóa theo đối tác và mã sự kiện. Mỗi lần nhận kiểm tra mã băm nội dung khi trùng khóa. Chỉ giao dịch ghi thành công cả nghiệp vụ và inbox mới được xác nhận. Dùng `node scripts/verify-pg-compose.cjs` để kiểm tra trên hai database dùng một lần.
+
 - ERP lưu điều khoản NCC theo SKU tại `supplier_catalog_terms` và điều khoản đã chụp khi gửi PO tại `b2b_purchase_terms`. `suppliers.payment_terms_days` là nguồn kỳ hạn hiện có. Các cột bổ sung được tạo trước index.
 - `purchase_asns` và `purchase_asn_items` giữ chuyến giao và lô. GRN tham chiếu ASN và vị trí dòng kiểm hàng. Hóa đơn theo ASN nằm trong `supplier_invoices` và `supplier_invoice_items`. `three_way_matches` tham chiếu GRN, hóa đơn và công nợ, còn `debit_notes` giữ lý do, số tiền, nguồn và phản hồi credit. Các liên kết đi qua cùng chi nhánh PO.
 - Cả hai SQLite có `b2b_inbox_events` và `b2b_outbox_events`, chứa mã đối tác, mã chi nhánh, mã liên kết và trạng thái gửi. Gateway lưu thêm `gateway_orders`, `gateway_asns`, `gateway_invoices` và `gateway_debit_notes` trong volume riêng.

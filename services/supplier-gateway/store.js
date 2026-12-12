@@ -185,23 +185,23 @@ class GatewayStore {
   }
 
   *act(tx, branchId, purchaseId, kind, input) {
-      if (tx.engine === 'postgres') yield lock(tx, branchId + ':' + purchaseId);
-      const order = yield* this.order(tx, branchId, purchaseId);
-      const scope = { branchId, purchaseId };
-      if (kind === 'respond') {
-        assertRule(order.status === 'AWAITING_SUPPLIER' && Object.hasOwn(RESPONSES, input?.action),
-          'PO chưa chờ phản hồi hoặc hành động không hợp lệ.', 409, 'B2B_REPLY_NOT_ALLOWED');
-        const response = trade.responseInput(input, input.action);
-        assertRule(response.revision === order.revision && response.items?.every((row) =>
-          JSON.parse(order.terms_json).items.some((item) => item.productId === row.productId)) !== false,
-        'Phản hồi không khớp phiên bản hoặc sản phẩm của PO.', 409, 'B2B_STALE_REVISION');
-        const [type, status] = RESPONSES[input.action];
-        yield query(tx, 'run', 'UPDATE gateway_orders SET status = ?, response_json = ?, updated_at = ? WHERE branch_id = ? AND purchase_id = ?', status, JSON.stringify(response), this.now(), branchId, purchaseId);
-        return yield this.enqueue(tx, type, order.correlation_id, { ...response, ...scope });
-      }
-      if (kind === 'asns') return yield* this.createAsn(tx, order, scope, input);
-      if (kind === 'invoices') return yield* this.createInvoice(tx, order, scope, input);
-      return yield* this.resolveClaim(tx, order, scope, input);
+    if (tx.engine === 'postgres') yield lock(tx, branchId + ':' + purchaseId);
+    const order = yield* this.order(tx, branchId, purchaseId);
+    const scope = { branchId, purchaseId };
+    if (kind === 'respond') {
+      assertRule(order.status === 'AWAITING_SUPPLIER' && Object.hasOwn(RESPONSES, input?.action),
+        'PO chưa chờ phản hồi hoặc hành động không hợp lệ.', 409, 'B2B_REPLY_NOT_ALLOWED');
+      const response = trade.responseInput(input, input.action);
+      assertRule(response.revision === order.revision && response.items?.every((row) =>
+        JSON.parse(order.terms_json).items.some((item) => item.productId === row.productId)) !== false,
+      'Phản hồi không khớp phiên bản hoặc sản phẩm của PO.', 409, 'B2B_STALE_REVISION');
+      const [type, status] = RESPONSES[input.action];
+      yield query(tx, 'run', 'UPDATE gateway_orders SET status = ?, response_json = ?, updated_at = ? WHERE branch_id = ? AND purchase_id = ?', status, JSON.stringify(response), this.now(), branchId, purchaseId);
+      return yield this.enqueue(tx, type, order.correlation_id, { ...response, ...scope });
+    }
+    if (kind === 'asns') return yield* this.createAsn(tx, order, scope, input);
+    if (kind === 'invoices') return yield* this.createInvoice(tx, order, scope, input);
+    return yield* this.resolveClaim(tx, order, scope, input);
   }
 
   *createAsn(tx, order, scope, input) {

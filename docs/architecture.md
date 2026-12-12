@@ -72,4 +72,12 @@ There is no typecheck script in the manifest. [ROADMAP / ASSUMPTION] A dedicated
 
 ## Danh mục và POS trên PostgreSQL
 
-Với `DB_CLIENT=postgres` và `DATABASE_URL`, máy chủ nhận JWT cấp sẵn, khởi tạo migration ERP và phục vụ các GET danh mục, ca thu ngân, POS và các lệnh ghi Wave 3B. Mỗi lần thử ghi kiểm tra lại tài khoản, quyền, chi nhánh và quầy trên kết nối của giao dịch. Hai engine dùng cùng logic hoàn tiền, tính điểm, WAC và khấu trừ hoặc hoàn tồn theo lô. Đăng nhập, B2B và sao lưu vận hành trên SQLite. [Router ghi Wave 3B](../src/server/routes/pgOperationsApi.js)
+Với `DB_CLIENT=postgres` và `DATABASE_URL`, máy chủ nhận JWT cấp sẵn, khởi tạo migration ERP và phục vụ các GET danh mục, ca thu ngân, POS và các lệnh ghi Wave 3B. Mỗi lần thử ghi kiểm tra lại tài khoản, quyền, chi nhánh và quầy trên kết nối của giao dịch. Hai engine dùng cùng logic hoàn tiền, tính điểm, WAC và khấu trừ hoặc hoàn tồn theo lô. Đăng nhập ERP và sao lưu vẫn vận hành trên SQLite. [Router ghi Wave 3B](../src/server/routes/pgOperationsApi.js)
+
+## B2B trên PostgreSQL
+
+Khi chọn PostgreSQL, ERP dùng `retailflow_erp`. Gateway yêu cầu `GATEWAY_DATABASE_URL` cho `retailflow_gateway_app` trên `retailflow_gateway` và xác minh database, vai trò, schema trước khi chạy migration. Hàm `createSupplierGateway` trả Promise khi dùng PostgreSQL. SQLite vẫn là mặc định.
+
+Worker nhận việc trong giao dịch ngắn với phạm vi toàn hệ thống, commit rồi gửi HTTP đã ký. Giao dịch hoàn tất chỉ chấp nhận đúng lượt xử lý còn hiệu lực. Hết hạn thì worker khác có thể nhận lại. ERP kiểm tra chữ ký trước khi ghi inbox và xử lý chứng từ theo chi nhánh của sự kiện. [Giao vận PostgreSQL](../src/server/b2b/pgTransport.js)
+
+Chạy `node --expose-internals scripts/check-pg-concurrency.cjs` với Node 24 để kiểm tra AST của mã máy chủ và Gateway. Script dùng Acorn tích hợp trong Node. Quy tắc khóa bỏ qua dòng đang bận chỉ áp dụng cho truy vấn nhận việc của hàng đợi.

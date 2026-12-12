@@ -48,6 +48,7 @@ try {
   compose([...probe, 'node', '--test', 'tests/pg-sprint3-pos-runtime.test.js']);
   compose([...probe, 'node', '--test', 'tests/pg-sprint3-ops-runtime.test.js']);
   compose(probe);
+  compose([...probe, 'node', '--test', 'tests/pg-sprint4-b2b-runtime.test.js']);
   console.log('Node probe exited 0');
 } finally {
   compose(['--profile', 'verification', 'down', '-v', '--remove-orphans']);

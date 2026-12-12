@@ -7,10 +7,10 @@ function runSqliteSteps(db, createSteps) {
 }
 
 function runSyncSteps(createSteps) {
-    const steps = createSteps();
-    let step = steps.next();
-    while (!step.done) step = steps.next(step.value);
-    return step.value;
+  const steps = createSteps();
+  let step = steps.next();
+  while (!step.done) step = steps.next(step.value);
+  return step.value;
 }
 
 async function runPostgresSteps(createSteps) {

@@ -166,7 +166,7 @@ async function returns(tx, scope, op, body, id, base) {
   return service.approveReturn(actor, id, { refundShiftId: requestedId });
 }
 
-async function receiving(tx, scope, op, body, id, base) {
+async function receiving(tx, scope, op, body, id, base, adapter, transport) {
   const { branchId, actor } = scope;
   const repos = { ...base, ...receivingRepositories(tx, branchId) };
   const receipt = op === 'confirm' && (await repos.supplierOps.findGrnById(id));
@@ -183,14 +183,18 @@ async function receiving(tx, scope, op, body, id, base) {
     'SELECT 1 FROM b2b_purchase_terms WHERE purchase_id=$1 AND branch_id=$2',
     [purchaseId, branchId],
   );
-  assertRule(
-    !(body.asnNo || receipt?.b2b_asn_id || b2b),
-    'PO B2B cần quy trình đối chiếu ASN.',
-    409,
-    'B2B_RECEIPT_REQUIRED',
-  );
+  let trade;
+  if (body.asnNo || receipt?.b2b_asn_id || b2b) {
+    assertRule(b2b && transport?.config, 'PO B2B cần quy trình đối chiếu ASN.', 409, 'B2B_RECEIPT_REQUIRED');
+    const { pgStatements, pgTradeRepositories } = require('../b2b/pgErpRepository');
+    const { ErpB2bService } = require('../b2b/erp');
+    Object.assign(repos, pgTradeRepositories(adapter, tx, branchId));
+    trade = new ErpB2bService(pgStatements(tx), repos, transport);
+    const terms = await trade.repo.terms(purchaseId, branchId);
+    assertRule(terms.partner_id === transport.config.partnerId, 'Sai đối tác PO.', 403, 'B2B_SCOPE_MISMATCH');
+  }
   if (actor.role_code === 'WAREHOUSE') await checkBlindCount(tx, branchId);
-  const service = new PgReceiving(tx, repos);
+  const service = new PgReceiving(tx, repos, trade);
   service.branchId = branchId;
   if (op === 'create') return service.createGoodsReceipt(actor, body);
   assertRule(
@@ -276,7 +280,7 @@ async function transfer(tx, adapter, scope, op, body, id, base) {
   });
 }
 
-async function runOperation(tx, adapter, scope, { kind, op, id }, body) {
+async function runOperation(tx, adapter, scope, { kind, op, id }, body, transport) {
   const rows = await tx.queryMany('SELECT * FROM tham_so');
   const base = {
     ...createOperationsStock(tx, scope.branchId),
@@ -287,7 +291,7 @@ async function runOperation(tx, adapter, scope, { kind, op, id }, body) {
     },
   };
   if (kind === 'returns') return returns(tx, scope, op, body, id, base);
-  if (kind === 'grns') return receiving(tx, scope, op, body, id, base);
+  if (kind === 'grns') return receiving(tx, scope, op, body, id, base, adapter, transport);
   return transfer(tx, adapter, scope, op, body, id, base);
 }
 
