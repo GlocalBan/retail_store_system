@@ -1,7 +1,9 @@
 'use strict';
 
 const { verifyToken } = require('../bll/security');
-const { validateSessionUser, extractToken, sendJson, sendError } = require('../middleware/rbac');
+const { validateSessionUser, extractToken, sendJson, sendError, readJsonBody } = require('../middleware/rbac');
+const { SystemService } = require('../bll/systemService');
+const { requireAdmin } = require('../bll/pgBackupFormat');
 const {
   UnauthorizedException,
   ForbiddenException,
@@ -103,6 +105,24 @@ function createCatalogReadRouter(adapter, options = {}) {
       if (req.method === 'GET' && url.pathname === '/api/health') {
         const ok = await ready().then(healthy, () => false);
         return sendJson(res, ok ? 200 : 503, { status: ok ? 'ok' : 'unavailable', service: 'RetailFlow', layer: '3-tier-ood' });
+      }
+      const backup = req.method === 'GET' && url.pathname === '/api/system/backup';
+      const restore = req.method === 'POST' && url.pathname === '/api/system/restore';
+      if (backup || restore) {
+        const payload = verifyToken(extractToken(req));
+        if (typeof payload?.sub !== 'string' || !payload.sub) throw new UnauthorizedException();
+        const authorize = async tx => {
+          const { user } = await authorizePg(tx, req, payload, 'BACKUP_MANAGE');
+          requireAdmin(user);
+          return user;
+        };
+        await ready();
+        const actor = await adapter.transaction(authorize);
+        const service = new SystemService(adapter, { authorize, signingSecret: b2b.transport.config?.secret });
+        const result = backup
+          ? await service.exportBackupSnapshot(actor)
+          : await service.restoreBackupSnapshot(actor, await readJsonBody(req, 10 * 1024 * 1024));
+        return sendJson(res, 200, result);
       }
       const trade = b2b.match(req.method, url.pathname);
       if (trade?.op === 'webhook') {

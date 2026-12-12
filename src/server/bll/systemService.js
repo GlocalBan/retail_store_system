@@ -285,6 +285,32 @@ class SystemService {
   }
 
   exportBackupSnapshot(actor) {
+    if (this.db.engine === 'postgres') {
+      const format = require('./pgBackupFormat');
+      const storage = require('../dal/pgBackup');
+      format.requireAdmin(actor);
+      return this.db.transaction(async tx => {
+        await tx.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+        const current = await this.repos.authorize(tx);
+        format.requireAdmin(current);
+        const { now } = await tx.queryOne('SELECT transaction_timestamp() AS now');
+        const data = await storage.readSnapshot(tx);
+        const snapshot = {
+          schemaVersion: format.version,
+          exportedAt: now.toISOString(),
+          exportedBy: format.safeText('username', current.username),
+          storeConfig: this.pgStoreConfig(data),
+          userStubs: data.users.map(({ id,username,full_name,email,phone,role_code,supplier_id,branch_id,created_at,updated_at }) =>
+            ({ id,username,full_name,email,phone,role_code,supplier_id,branch_id,created_at,updated_at })),
+          counts: Object.fromEntries(Object.entries(data).map(([key,rows]) => [key,rows.length])),
+          data,
+        };
+        // The transport may receive its signing key directly instead of via the environment.
+        const key = this.repos.signingSecret;
+        format.valid(!key || !JSON.stringify(snapshot).includes(JSON.stringify(key).slice(1,-1)), 'UNSAFE_BACKUP_CONTENT');
+        return { ...snapshot, digest: format.digest(snapshot) };
+      }).catch(error => { throw storage.translateError(error); });
+    }
     return withTransaction(this.db, () => {
       const exportedAt = new Date();
       this._sweepBranchExpiry(vietnamDay(exportedAt.getTime()));
@@ -327,7 +353,26 @@ class SystemService {
     }
   }
 
+  pgStoreConfig(data) {
+    return new SystemService(this.db, { thamSo: { findAll: () => data.thamSo } }).getPublicStoreConfig();
+  }
+
   restoreBackupSnapshot(actor, snapshot) {
+    if (this.db.engine === 'postgres') {
+      const format = require('./pgBackupFormat');
+      const storage = require('../dal/pgBackup');
+      format.requireAdmin(actor);
+      format.validate(snapshot);
+      return this.db.transaction(async tx => {
+        await storage.restore(tx, snapshot, this.repos.authorize);
+        return {
+          restoredAt: new Date().toISOString(),
+          totalRows: Object.values(snapshot.counts).reduce((n,count) => n + count,0),
+          counts: snapshot.counts,
+          storeConfig: this.pgStoreConfig(snapshot.data),
+        };
+      }).catch(error => { throw storage.translateError(error); });
+    }
     assertRule(
       Boolean(snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)),
       'Tệp sao lưu không đúng định dạng JSON đối tượng.',

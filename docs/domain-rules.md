@@ -66,6 +66,12 @@ QC tính tỷ lệ hạn dùng còn lại bằng thời gian từ ngày nhận t
 
 Mỗi ASN gắn một hóa đơn và một GRN có hiệu lực. GRN đối chiếu đúng hóa đơn của ASN và điều khoản PO. Dung sai mặc định bằng 0. Công nợ chỉ chi được ở trạng thái `MATCHED`. Giá trị hóa đơn đã đối chiếu gồm VAT theo chứng từ và credit được chấp nhận. Kỳ hạn tính từ ngày Việt Nam của thời điểm duyệt GRN cộng số ngày kỳ hạn đã chụp khi phát hành PO. Debit note tham chiếu duy nhất nguồn QC, sai lệch hóa đơn hoặc phiếu trả về NCC. Khi NCC chấp nhận credit cho phiếu trả, ERP ghi giảm công nợ đã đối chiếu hoặc ghi tín dụng NCC; phần đã trả thừa được lưu lại.
 
+## Phục hồi toàn hệ thống trên PostgreSQL
+
+Dừng ghi ở các chi nhánh và chờ các lượt gửi B2B hoàn tất trước khi phục hồi ERP. Đối chiếu PO, ASN, GRN và công nợ với Gateway trước khi mở lại hàng đợi. Bản sao ERP giữ mã sự kiện, vô hiệu hóa mã duyệt cũ và loại thông tin xác thực của worker.
+
+Hệ thống giữ mật khẩu và PIN tại đích khi mã người dùng, tên đăng nhập, vai trò, chi nhánh, quyền trụ sở và nhà cung cấp đều khớp. Tài khoản lịch sử thiếu đối ứng hoặc đã khóa ở đích vẫn bị khóa. Quản trị viên thực hiện phải còn hoạt động và còn quyền sao lưu sau phục hồi.
+
 ## [MULTI-BRANCH ROADMAP]
 
 - [ROADMAP / ASSUMPTION] Regional-manager jurisdiction would need a regional assignment model and enforcement tests. Today's roles distinguish store assignments and HQ access.
