@@ -1,0 +1,185 @@
+# Chuyển ERP và Gateway từ SQLite sang PostgreSQL
+
+Chỉ người phụ trách phát hành được chuyển tuyến sau khi quản lý cửa hàng và người phụ trách dữ liệu ký xác nhận. Ghi lại thời điểm đóng ghi theo giờ Việt Nam, phiên bản ứng dụng, mã cặp sao lưu, kết quả đối chiếu và quyết định mở lại.
+
+**Phạm vi.** Profile `cutover` chạy API ERP ở `backend:3000` và Gateway ở `supplier-gateway:4174` trong mạng riêng. ERP cần JWT đã cấp, đúng người dùng và phiên bản token. Đăng nhập ERP, giao diện và các tuyến chưa chuyển vẫn phụ thuộc SQLite. Nếu điểm bán cần chúng và chưa có phương án xác thực, định tuyến nội bộ đã kiểm thử, dừng ở diễn tập. Không cho hai hệ thống cùng ghi.
+
+## 1. Chuẩn bị và đóng ghi
+
+- Chạy `npm ci --ignore-scripts` từ lockfile trên máy triển khai sạch có Node 24 và Docker Linux. Giữ nguyên mã và thư viện trong suốt ca chuyển. Kiểm tra đủ RAM, dung lượng tạm cho hai bản SQLite, đích trống và cửa sổ bảo trì bằng một lần chạy thử ở quy mô tương đương. `node scripts/verify-pg-compose.cjs` chỉ dùng cụm dùng một lần, tuyệt đối không trỏ vào cụm vận hành.
+- Nạp từ kho bí mật vào phiên riêng các biến `POSTGRES_PASSWORD`, `ERP_PASSWORD`, `GATEWAY_PASSWORD`, `JWT_SECRET`, `B2B_PARTNER_ID`, `B2B_WEBHOOK_SECRET`, `SUPPLIER_OPERATOR_PASSWORD`. Hai URL `DATABASE_URL` và `GATEWAY_DATABASE_URL` dùng máy `postgres`, cổng 5432, lần lượt là `retailflow_erp_app` trên `retailflow_erp` và `retailflow_gateway_app` trên `retailflow_gateway`. Mã hóa ký tự đặc biệt trong URL. Giữ đúng mã đối tác, khóa HMAC và khóa JWT hiện hành. Không in môi trường, URL, token, nội dung bản sao hoặc cấu hình đã nội suy.
+- Đồng bộ các hàng đợi POS offline, ghi nhận đơn còn treo, chốt ca và chặn yêu cầu mới từ quầy lẫn nhà cung cấp. Chờ worker hoàn tất, không còn lease đang chạy. Lưu bản sao ERP và Gateway cùng mốc, kiểm thử phục hồi trên bản sao riêng. Xác nhận tên dự án SQLite cũ trong `RF_SQLITE_PROJECT` và đường dẫn tuyệt đối của thư mục sao lưu riêng trong `RF_FROZEN_DIR`.
+- Các đoạn PowerShell dưới đây chạy nối tiếp trong cùng phiên tại gốc repo. Dùng đúng cấu hình và volume cũ cho SQLite. Mẫu này giả định dự án cũ dùng profile `b2b` và đã nhận đủ biến từ môi trường.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$env:COMPOSE_DISABLE_ENV_FILE = '1'
+if (!$env:RF_SQLITE_PROJECT -or !$env:RF_FROZEN_DIR -or $env:RF_SQLITE_PROJECT -eq 'rf-pg-live') { throw 'Kiểm tra lại dự án và thư mục' }
+$old = @('-p',$env:RF_SQLITE_PROJECT,'-f','docker-compose.yml','--profile','b2b')
+$pg = @('-p','rf-pg-live','-f','docker-compose.pg.yml','--profile','migration','--profile','cutover')
+function Invoke-RetailCompose {
+  docker compose @args
+  if ($LASTEXITCODE -ne 0) { throw 'Dừng chuyển đổi' }
+}
+Invoke-RetailCompose @pg config --quiet
+Invoke-RetailCompose @old ps
+Invoke-RetailCompose @old stop frontend backend supplier-gateway db
+Invoke-RetailCompose @old ps --all
+```
+
+Sau khi mọi tiến trình ghi đã dừng, chụp đồng thời hai volume SQLite bằng công cụ sao lưu đã phê duyệt. Giữ nguyên volume cũ. Xuất bản sao vật lý thành `erp.db` và `gateway.db` trong thư mục chỉ chứa cặp này, kèm mọi tệp `-wal`, `-shm` còn tồn tại theo cùng tên mới. Không xóa sidecar, không ép checkpoint. Dừng nếu có `-journal` hoặc bản kê khác với bản đã lưu. Khóa quyền ghi thư mục. Tính SHA-256 trước khi mở bất kỳ bản sao nào.
+
+```powershell
+function Get-RetailSeal {
+  $items = Get-ChildItem -LiteralPath $env:RF_FROZEN_DIR -File
+  foreach ($db in 'erp.db','gateway.db') {
+    if ($items.Name -notcontains $db) { throw 'Thiếu nguồn SQLite' }
+  }
+  if ($items.Name -notmatch '^(erp|gateway)\.db(-wal|-shm)?$') { throw 'Tệp nguồn ngoài danh sách' }
+  ($items | Sort-Object Name | ForEach-Object {
+    $_.Name + '=' + (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
+  }) -join ','
+}
+$seal = Get-RetailSeal
+$seal
+Invoke-RetailCompose @pg up -d --wait --wait-timeout 100 postgres
+Invoke-RetailCompose @pg ps
+```
+
+Lưu bản kê trong kho kiểm soát truy cập. PostgreSQL phải healthy, không có ánh xạ cổng host. Nếu đích đã có dữ liệu, giữ nguyên để điều tra và cấp đích trống khác.
+
+## 2. Chạy thử, chuyển dữ liệu và đối chiếu
+
+```powershell
+$job = @('run','--rm','--no-deps','-T','-v',($env:RF_FROZEN_DIR + ':/source:ro'),
+         'migrator','--erp-sqlite','/source/erp.db','--gateway-sqlite','/source/gateway.db')
+$plan = (Invoke-RetailCompose @pg @job --dry-run) | ConvertFrom-Json
+if (!$plan.ok -or !$plan.sourceUnchanged -or $plan.erp.order.Count -ne 64 -or $plan.gateway.order.Count -ne 7) { throw 'Kế hoạch không hợp lệ' }
+function Test-RetailReport($report) {
+  if (!$report.ok -or !$report.sourceUnchanged -or (Get-RetailSeal) -ne $seal) { throw 'Nguồn thay đổi hoặc đối chiếu lỗi' }
+  foreach ($track in 'erp','gateway') {
+    $expected = if ($track -eq 'erp') { 64 } else { 7 }
+    $pairs = @($report.$track.tables.PSObject.Properties)
+    if (!$report.$track.match -or $pairs.Count -ne $expected) { throw 'Thiếu bảng hoặc lệch tổng sổ' }
+    foreach ($pair in $pairs) {
+      if (!$pair.Value.match -or $pair.Value.source.count -ne $pair.Value.target.count -or $pair.Value.source.sha256 -cne $pair.Value.target.sha256) { throw $pair.Name }
+    }
+  }
+}
+$load = (Invoke-RetailCompose @pg @job) | ConvertFrom-Json
+Test-RetailReport $load
+$check = (Invoke-RetailCompose @pg @job --verify-only) | ConvertFrom-Json
+Test-RetailReport $check
+```
+
+Đọc báo cáo trước khi bật worker. Đối chiếu cả tồn theo lô, số dư công nợ, ca tiền, tổng đơn và số sự kiện hai chiều. `stockMismatches` phải bằng 0. Kiểm tra `$load.erp.sequences` có 14 identity, 6 chứng từ gồm `payable_doc_seq`, Gateway có 0 identity. Không dùng `--truncate-target` để xử lý lỗi vận hành. Hai database commit riêng rẽ. Nếu một bên thất bại, cô lập cả hai, bảo toàn chứng cứ, lập lại từ cặp nguồn đã niêm phong trên hai đích trống.
+
+Dùng phiên SQL của vai trò ứng dụng ERP mới, chưa đặt phạm vi. Cần 46 bảng ép RLS, cả hai số dòng bằng 0 và hai cờ đặc quyền đều false.
+
+```sql
+SELECT count(*) FROM pg_class
+WHERE relnamespace = current_schema()::regnamespace AND relkind = 'r'
+  AND relrowsecurity AND relforcerowsecurity;
+SELECT (SELECT count(*) FROM orders), (SELECT count(*) FROM product_batches);
+SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user;
+```
+
+## 3. Khởi động và kiểm tra trước khi mở ghi
+
+```powershell
+Invoke-RetailCompose @pg up -d --wait --wait-timeout 90 backend supplier-gateway
+Invoke-RetailCompose @pg ps
+foreach ($svc in 'backend','supplier-gateway') {
+  Invoke-RetailCompose @pg exec -T $svc node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/api/health',{signal:AbortSignal.timeout(5000)}).then(r=>{console.log(r.status);process.exit(r.status===200?0:1)})"
+}
+```
+
+- Ba dịch vụ healthy, không công bố cổng. Từ máy khách nội bộ được cấp quyền, kiểm tra `GET /api/shifts/current` và `GET /api/products` với JWT đúng quầy, `X-Branch-Id` đúng chi nhánh. Gateway dùng `POST /api/auth/login` rồi `GET /api/orders`. Quản trị ERP dùng `GET /api/system/backup`, kiểm tra digest và đủ 64 bảng. Mỗi yêu cầu hợp lệ phải trả 200. Bảo vệ dữ liệu sao lưu như dữ liệu thật.
+- Trong diễn tập riêng, mở ca, gọi `POST /api/pos/checkout` với khóa chống trùng, đối chiếu hóa đơn và lô FEFO. Gửi một PO, kiểm tra inbox bên nhận và callback. S5-P4 kiểm tra khi chờ khóa quá hạn phải trả `503 DB_BUSY_RETRYABLE` và `Retry-After: 1`, giữ nguyên sổ. Chỉ thử lại cùng nội dung và khóa sau thời gian chờ.
+- Trên dữ liệu thật, kiểm tra đọc trước. Sau khi có phê duyệt, chuyển tuyến nội bộ đã kiểm thử, mở ghi từng chi nhánh và đối chiếu giao dịch thật đầu tiên. Ghi lại thời điểm có thay đổi đầu tiên kể cả B2B. Không chạy lại so sánh với nguồn tĩnh sau khi hệ mới đã thay đổi.
+
+## 4. Phục hồi lệch mốc giữa hai database
+
+Đóng ghi và tạm dừng worker hai phía trước khi so sánh. Sao lưu trạng thái sự cố. Dùng `psql` với vai trò bảo trì đã được cấp quyền, đặt biến `corr`, `branch`, `po` bằng mã tương quan, chi nhánh và mã đơn thực tế. Chạy khối dưới riêng trên từng database. Chỉ dùng phạm vi toàn cục trong phiên bảo trì.
+
+```sql
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+SELECT set_config('app.scope_mode','global',true);
+SELECT partner_id, branch_id, correlation_id, event_id, idempotency_key,
+       event_type, status, attempts, lease_until,
+       encode(sha256(convert_to(raw_body,'UTF8')),'hex') AS digest
+FROM b2b_outbox_events
+WHERE branch_id=:'branch' AND correlation_id=:'corr'
+ORDER BY created_at,event_id;
+SELECT partner_id, branch_id, correlation_id, event_id, idempotency_key,
+       event_type, body_digest
+FROM b2b_inbox_events
+WHERE branch_id=:'branch' AND correlation_id=:'corr'
+ORDER BY received_at,event_id;
+COMMIT;
+```
+
+Ghép outbox bên gửi với inbox bên nhận theo đối tác, chi nhánh, sự kiện và khóa chống trùng. So sánh loại sự kiện, mã tương quan và digest. `DELIVERED` thiếu inbox là dấu hiệu lệch mốc. Inbox đã có nhưng bên gửi còn thử lại có thể do mất phản hồi. Nếu cùng khóa khác digest, thiếu chứng từ gốc, vẫn có lease hoặc trả 409, dừng và chuyển người phụ trách dữ liệu xử lý.
+
+**Kiểm tra ERP** theo từng phiếu nhập để tránh nhân đôi số tiền khi ghép bảng.
+
+```sql
+BEGIN READ ONLY;
+SELECT set_config('app.scope_mode','global',true);
+SELECT p.id,p.status,
+  (SELECT count(*) FROM purchase_negotiations n
+   WHERE n.purchase_id=p.id AND n.action='SUPPLIER_ACCEPT') AS accepts
+FROM purchases p WHERE p.branch_id=:'branch' AND p.id=:'po';
+SELECT r.id,r.status,r.b2b_asn_id,count(a.id) AS ap,
+       coalesce(sum(a.balance_amount),0) AS due
+FROM purchase_receipts r LEFT JOIN supplier_payables a ON a.receipt_id=r.id
+WHERE r.branch_id=:'branch' AND r.purchase_id=:'po'
+GROUP BY r.id,r.status,r.b2b_asn_id ORDER BY r.id;
+SELECT product_id,sum(initial_qty),sum(qty_remaining)
+FROM product_batches WHERE branch_id=:'branch' AND purchase_id=:'po'
+GROUP BY product_id ORDER BY product_id;
+COMMIT;
+```
+
+**Kiểm tra Gateway** theo cùng đơn và mã tương quan.
+
+```sql
+SELECT o.purchase_id,o.status,o.revision,a.asn_no,
+       a.receipt_json::jsonb->>'receiptId' AS grn
+FROM gateway_orders o LEFT JOIN gateway_asns a USING(branch_id,purchase_id)
+WHERE o.branch_id=:'branch' AND o.purchase_id=:'po' AND o.correlation_id=:'corr'
+ORDER BY a.asn_no;
+```
+
+| Hướng lệch | Cách đối soát và điều kiện kết thúc |
+| --- | --- |
+| ERP cũ, Gateway mới | Giữ nguyên PO. Cho worker gửi lại sự kiện gốc đang chờ. Gateway phải nhận ra bản trùng. Nếu ERP mất phản hồi chấp thuận, đối tác gửi lại đúng nội dung gốc có chữ ký mới theo quy trình được duyệt. Với một lần chấp thuận như S5-P5, chỉ có một PO, một `SUPPLIER_ACCEPT`, trạng thái `DaThongNhat` và `AGREED`. |
+| Gateway cũ, ERP mới | So khớp ASN, hóa đơn và GRN trước. Nếu Gateway thiếu xác nhận, phát lại `GRN_RECEIVED` từ ERP. Mã GRN bên Gateway phải khớp ERP. So sánh trước và sau từng phiếu, số dư AP và lô phải giữ nguyên. Không tạo lại GRN hoặc duyệt nhập lần hai. |
+
+Mở lại có kiểm soát từng luồng theo thứ tự chứng từ. Với `PENDING` hoặc `RETRYING`, chờ worker. Chỉ với `DEAD_LETTER`, gọi `POST /api/b2b/outbox/{eventId}/replay` trên bên gửi bằng phiên hợp lệ. ERP yêu cầu `PURCHASE_APPROVE` và `X-Branch-Id` đúng phạm vi, Gateway yêu cầu phiên nhà cung cấp. Đợi `DELIVERED` rồi chạy lại các truy vấn. Giữ nguyên `event_id`, khóa và nội dung. API không hỗ trợ phát lại tùy ý bản đã `DELIVERED`. S5-P5 dùng bộ gửi nội bộ trong môi trường thử. Nếu không thể lấy lại phản hồi đã ký an toàn, khôi phục cặp cùng mốc và đối soát phần phát sinh trước khi mở ghi. Không sửa tay trạng thái hoặc xóa inbox.
+
+## 5. Quay về SQLite
+
+Dừng ngay nếu lệch dù một bảng, một tổng sổ, một SHA-256 nguồn, sai quyền RLS, trùng chứng từ, âm tồn, lỗi khởi động sau 90 giây hoặc bất kỳ kiểm tra bắt buộc nào thất bại. Chặn lưu lượng và worker. Giữ lại PostgreSQL để điều tra. Không xóa volume.
+
+```powershell
+Invoke-RetailCompose @pg stop backend supplier-gateway
+Invoke-RetailCompose @pg ps --all
+if ((Get-RetailSeal) -ne $seal) { throw 'Cặp sao lưu thay đổi' }
+```
+
+**Điểm dừng bắt buộc.** Chỉ quay lại tức thời nếu chưa phát sinh giao dịch thật hoặc sự kiện mới cần giữ. Nếu đã phát sinh, sao lưu cả hai database PostgreSQL, lập danh sách chênh lệch từ lúc đóng ghi, đối soát từng đơn, ca, lô, AP, điểm và sự kiện với quản lý. Chỉ chuyển tuyến khi đã phục hồi, kiểm tra và ký duyệt toàn bộ phần chênh. CLI chỉ hỗ trợ chiều SQLite sang PostgreSQL.
+
+Trước khi chạy lại, xác minh volume cũ còn nguyên và đúng bản kê đã lưu. Kiểm tra `PRAGMA integrity_check` trả `ok` và `PRAGMA foreign_key_check` không có dòng trên bản sao làm việc của mỗi nguồn. Không mở tệp đã niêm phong để thử ghi. Dùng `start` cho đúng các container SQLite đã dừng ở bước 1.
+
+```powershell
+Invoke-RetailCompose @pg stop postgres
+Invoke-RetailCompose @old start --wait --wait-timeout 90 db backend supplier-gateway frontend
+Invoke-RetailCompose @old ps
+foreach ($svc in 'backend','supplier-gateway') {
+  Invoke-RetailCompose @old exec -T $svc node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/api/health',{signal:AbortSignal.timeout(5000)}).then(r=>{console.log(r.status);process.exit(r.status===200?0:1)})"
+}
+if ((Get-RetailSeal) -ne $seal) { throw 'Sai bản kê sau phục hồi' }
+```
+
+Đăng nhập lại ERP và Gateway, so sánh ca, hóa đơn cuối, tồn lô, công nợ và đơn nhà cung cấp với biên bản đóng ghi đã điều chỉnh. Chỉ mở lại tuyến SQLite sau khi xác nhận không còn worker PostgreSQL và không có giao dịch bị mất hoặc ghi hai lần.

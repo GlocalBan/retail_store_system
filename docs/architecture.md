@@ -82,4 +82,10 @@ Khi chọn PostgreSQL, ERP dùng `retailflow_erp`. Gateway yêu cầu `GATEWAY_D
 
 Worker nhận việc trong giao dịch ngắn với phạm vi toàn hệ thống, commit rồi gửi HTTP đã ký. Giao dịch hoàn tất chỉ chấp nhận đúng lượt xử lý còn hiệu lực. Hết hạn thì worker khác có thể nhận lại. ERP kiểm tra chữ ký trước khi ghi inbox và xử lý chứng từ theo chi nhánh của sự kiện. [Giao vận PostgreSQL](../src/server/b2b/pgTransport.js)
 
-Chạy `node --expose-internals scripts/check-pg-concurrency.cjs` với Node 24 để kiểm tra AST của mã máy chủ và Gateway. Script dùng Acorn tích hợp trong Node. Quy tắc khóa bỏ qua dòng đang bận chỉ áp dụng cho truy vấn nhận việc của hàng đợi.
+Chạy `node scripts/check-pg-concurrency.cjs` với Node 24 để kiểm tra AST của mã máy chủ và Gateway. Script tự bật `--expose-internals` trong tiến trình kiểm tra để dùng Acorn tích hợp. Quy tắc khóa bỏ qua dòng đang bận chỉ áp dụng cho truy vấn nhận việc của hàng đợi.
+
+## Chuyển đổi ERP và Gateway
+
+[CLI](../scripts/migrate-sqlite-to-pg.cjs) nhận hai đường dẫn SQLite và hai URL ứng dụng. [DAL chuyển đổi](../src/server/dal/pgSqliteMigrator.js) kiểm tra dấu vân tay của cả cặp, làm việc trên bản sao tạm và dùng lại mã chuẩn hóa, sắp xếp khóa ngoại và đặt số của chức năng phục hồi. Hai database có hai thời điểm commit riêng. Chỉ mở ghi khi cả hai đã qua đối chiếu sau commit.
+
+Trong [Compose PostgreSQL](../docker-compose.pg.yml), profile `migration` chạy CLI một lần, profile `cutover` khởi động API ERP và Gateway với `DB_CLIENT=postgres`. Chúng dùng mạng nội bộ và không công bố cổng. Profile `verification` dành cho dữ liệu hủy được. [Diễn tập Sprint 5](../tests/pg-sprint5-soak-cutover-runtime.test.js) giữ bản sao đọc nhất quán trong khi bán hàng, trả hàng, điều chuyển, nhận kho và giao sự kiện. Xem [hướng dẫn vận hành](pg-cutover-runbook.md) để xử lý lệch mốc phục hồi.

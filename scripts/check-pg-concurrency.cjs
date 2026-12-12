@@ -1,6 +1,13 @@
 'use strict';
 
-// Run with node --expose-internals scripts/check-pg-concurrency.cjs (Node 24).
+// Node 24 bundles Acorn behind this flag. Keep it scoped to the checker.
+if (!process.execArgv.includes('--expose-internals')) {
+  require('node:child_process').execFileSync(process.execPath, ['--expose-internals', __filename], {
+    stdio: 'inherit',
+    timeout: 120000,
+  });
+  return;
+}
 const { parse } = require('internal/deps/acorn/acorn/dist/acorn');
 const fs = require('node:fs');
 const path = require('node:path');

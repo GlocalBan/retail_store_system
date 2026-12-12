@@ -1,4 +1,71 @@
+x-cutover: &cutover
+  image: node:24-bookworm@sha256:9a870218441ce75f25e49dff2ab2a8eefd47004b77da810b4b51986adf4cffcc
+  user: node
+  init: true
+  read_only: true
+  working_dir: /app
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+  networks: [pg-private]
+  tmpfs:
+    - /tmp:uid=1000,gid=1000,mode=0700,nosuid,nodev,noexec
+  volumes:
+    - ./node_modules:/app/node_modules:ro
+    - ./src/server:/app/src/server:ro
+    - ./src/domain:/app/src/domain:ro
+    - ./migrations/pg:/app/migrations/pg:ro
+    - ./server.js:/app/server.js:ro
+    - ./services/supplier-gateway:/app/services/supplier-gateway:ro
+    - ./scripts/migrate-sqlite-to-pg.cjs:/app/scripts/migrate-sqlite-to-pg.cjs:ro
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+x-health: &health
+  test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:'+process.env.PORT+'/api/health',{signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+  interval: 5s
+  timeout: 4s
+  retries: 12
+
 services:
+  migrator:
+    <<: *cutover
+    profiles: [migration]
+    environment:
+      - DATABASE_URL
+      - GATEWAY_DATABASE_URL
+    entrypoint: ["node", "scripts/migrate-sqlite-to-pg.cjs"]
+  backend:
+    <<: *cutover
+    profiles: [cutover]
+    stop_grace_period: 20s
+    healthcheck: *health
+    environment:
+      - NODE_ENV=production
+      - DB_CLIENT=postgres
+      - RETAILFLOW_API_ONLY=1
+      - PORT=3000
+      - DATABASE_URL
+      - JWT_SECRET
+      - B2B_PARTNER_ID
+      - B2B_WEBHOOK_SECRET
+      - B2B_GATEWAY_URL=http://supplier-gateway:4174
+    command: ["node", "server.js"]
+  supplier-gateway:
+    <<: *cutover
+    profiles: [cutover]
+    stop_grace_period: 20s
+    healthcheck: *health
+    environment:
+      - NODE_ENV=production
+      - DB_CLIENT=postgres
+      - PORT=4174
+      - GATEWAY_DATABASE_URL
+      - SUPPLIER_OPERATOR_PASSWORD
+      - B2B_PARTNER_ID
+      - B2B_WEBHOOK_SECRET
+      - B2B_ERP_URL=http://backend:3000
+    command: ["node", "services/supplier-gateway/server.js"]
   postgres:
     image: postgres:17-alpine@sha256:cc4e2396139bef278ab10859a6c70354cdf388d845381a01ca0aadce12f104c0
     user: "70:70"
@@ -56,6 +123,8 @@ services:
       - ./tests/pg-sprint4-backup-runtime.test.js:/fixture/tests/pg-sprint4-backup-runtime.test.js:ro
       - ./scripts/migrate-sqlite-to-pg.cjs:/fixture/scripts/migrate-sqlite-to-pg.cjs:ro
       - ./tests/b2b-lifecycle.cjs:/fixture/tests/b2b-lifecycle.cjs:ro
+      - ./tests/pg-sprint5-fixtures.cjs:/fixture/tests/pg-sprint5-fixtures.cjs:ro
+      - ./tests/pg-sprint5-soak-cutover-runtime.test.js:/fixture/tests/pg-sprint5-soak-cutover-runtime.test.js:ro
       - ./tests/pg-sprint5-migrator-runtime.test.js:/fixture/tests/pg-sprint5-migrator-runtime.test.js:ro
       - ./tests/pg-sprint1-runtime.test.js:/fixture/tests/pg-sprint1-runtime.test.js:ro
     command: ["node", "--test", "tests/pg-sprint1-runtime.test.js"]
