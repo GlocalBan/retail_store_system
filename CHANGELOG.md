@@ -4,6 +4,9 @@
 
 ### Added
 
+- Sprint 5 hoàn tất phạm vi chuyển dữ liệu của #9. CLI `migrate:sqlite-to-pg` kiểm tra cặp SQLite, chuyển 64 bảng ERP và 7 bảng Gateway, đối chiếu SHA-256 và tổng sổ sau ghi. [Quy trình vận hành](docs/pg-cutover-runbook.md) nêu điều kiện chuyển API, phát lại sự kiện và quay về SQLite.
+- Bộ kiểm tra PostgreSQL bổ sung tải đồng thời với hai worker, phản hồi RF-09 khi hết lượt chờ khóa, phục hồi lệch mốc hai chiều và diễn tập chuyển đổi bằng dữ liệu tạm. SQLite vẫn là mặc định.
+
 - Wave 4B của #9 cho phép quản trị viên sao lưu và phục hồi 64 bảng ERP PostgreSQL. API kiểm tra SHA-256, giữ thông tin đăng nhập tại đích và khôi phục bộ đếm hóa đơn, ca, trả hàng, điều chuyển, nhập kho và công nợ trong cùng giao dịch.
 
 - Wave 4A của #9 hỗ trợ gửi PO và nhận phản hồi, ASN, hóa đơn và credit qua Supplier Gateway trên PostgreSQL. ERP và Gateway dùng hai database riêng. Worker thu hồi lượt gửi hết hạn, chống ghi trùng và giữ thứ tự sự kiện theo PO.

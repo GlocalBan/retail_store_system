@@ -227,7 +227,13 @@ Mã FR, UC, AD và SD trong bảng dưới đây giữ theo [báo cáo Nhóm 3, 
 
 - **Bán lẻ thực tế.** Cấu hình thuế GTGT và quy cách trong Sản phẩm, bán theo lốc/thùng tại POS, đối chiếu các nhóm VAT trên hóa đơn. Phương thức **Kết hợp phương thức** cho phép thu đủ một lần bằng nhiều cách. Két chỉ ghi phần tiền mặt. Quản lý thiết lập PIN tại POS, thu ngân dùng PIN cho giảm giá vượt hạn mức hoặc giao dịch chi két. Mã hóa đơn `PENDING_ISSUE` chờ nhà cung cấp dịch vụ phát hành. [Kiểm thử Stage B](tests/stage-b-retail-ops.test.js)
 - **Chi nhánh và POS offline.** Quản trị trụ sở tạo chi nhánh, quầy và phân công nhân viên ở màn hình Nhân viên. Kho dùng tab **Điều chuyển kho** để xuất và xác nhận nhận bằng hai tài khoản. POS đã tải danh mục có thể bán khi mất mạng, in phiếu tạm và đồng bộ khi có kết nối. Hàng chờ lưu tại trình duyệt theo nhân viên, chi nhánh và quầy. Khi phiếu tiền mặt bị vướng vì ca gốc đã chốt, quản lý dùng **Quản lý đối chiếu** và nhập PIN cùng lý do. Phần tiền mặt được ghi bổ sung vào ca gốc, số liệu chốt ca giữ nguyên và hàng chờ tiếp tục đồng bộ. [Kiểm thử Stage C](tests/stage-c-multistore-offline.test.js)
-- **Dữ liệu và vận hành.** SQLite là mô hình triển khai hiện tại. Kế hoạch chuyển PostgreSQL nêu hợp đồng giao dịch, cách cô lập chi nhánh và chênh lệch DDL. [ADR 001](docs/adr/001-multistore-postgres-readiness.md)
+- **Dữ liệu và vận hành.** SQLite vẫn là mặc định. Sprint 5 của #9 bổ sung công cụ chuyển đồng thời cặp nguồn ERP và Gateway sang hai database PostgreSQL. Đọc [quy trình chuyển đổi và quay về SQLite](docs/pg-cutover-runbook.md) trước khi dùng profile `migration` hoặc `cutover`. [ADR 001](docs/adr/001-multistore-postgres-readiness.md) ghi lại quyết định thiết kế.
+
+### Diễn tập PostgreSQL
+
+Với Node 24, các gói trong lockfile và Docker Linux, chạy `node scripts/check-pg-concurrency.cjs` rồi `node scripts/verify-pg-compose.cjs`. Bộ kiểm tra tự tạo và dọn cụm riêng, không mở cổng host. Sprint 5 kiểm tra 64 bảng ERP và 7 bảng Gateway, ghi đồng thời, phục hồi lệch thời điểm và quay về bản SQLite đã niêm phong.
+
+Lệnh `npm run migrate:sqlite-to-pg -- --erp-sqlite <erp> --gateway-sqlite <gateway> --dry-run` cần hai URL kết nối và hai bản sao đã dừng ghi. Chỉ chạy ở nơi phân giải được tên máy PostgreSQL. Với Compose, dùng dịch vụ `migrator` trong mạng riêng theo runbook. Profile `cutover` phục vụ API và Gateway, cần JWT ERP cấp sẵn. Giao diện và đăng nhập ERP của cấu hình mặc định vẫn dùng SQLite.
 
 ### Các bước thực hiện
 

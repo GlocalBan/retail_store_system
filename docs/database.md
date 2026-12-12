@@ -58,3 +58,11 @@ Migration 005 bổ sung sequence công nợ `CNCC` và index duy nhất cho côn
 - Mỗi lần xuất đọc 64 bảng nghiệp vụ trong cùng giao dịch `REPEATABLE READ READ ONLY`, với `app.scope_mode=global`. Bản sao giữ ngày dân sự, thời điểm UTC đến micro giây, boolean 0/1 và chuỗi số thập phân. Số nguyên vượt giới hạn chính xác của JSON trên JavaScript dùng chuỗi.
 - Phục hồi yêu cầu quyền quản trị trước khi nhận tệp và kiểm tra lại trong giao dịch. DAL khóa toàn bộ bảng bằng `NOWAIT`, xác minh lược đồ và 46 bảng bật `FORCE ROW LEVEL SECURITY`. Lệnh `TRUNCATE … RESTRICT` thay toàn bộ tập bảng cùng lúc, giữ nguyên các trigger bảo vệ sổ. Dữ liệu được nạp từ bảng cha đến bảng con theo khóa ngoại trong `pg_constraint`.
 - DAL dò cột identity bằng `pg_get_serial_sequence` và đối chiếu danh sách với `pg_sequences`. Hiện có 14 identity và 6 sequence chứng từ gồm `order_doc_seq`, `return_doc_seq`, `transfer_doc_seq`, `receipt_doc_seq`, `shift_doc_seq` và `payable_doc_seq`. Mỗi sequence dùng `ALTER SEQUENCE … RESTART` trong giao dịch trước khi gọi `setval` theo ID hoặc hậu tố số lớn nhất. Bảng trống bắt đầu từ 1. [Thử lỗi sau lần đặt số cuối](../tests/pg-sprint4-backup-runtime.test.js)
+
+## Chuyển cả cặp SQLite sang PostgreSQL
+
+[Dịch vụ chuyển dữ liệu](../src/server/dal/pgSqliteMigrator.js) đọc bản sao tạm của hai tệp và các tệp WAL, SHM đi kèm. `--dry-run` hủy giao dịch sau bước lập kế hoạch. Lần nạp thật từ chối đích có dữ liệu theo mặc định. Cả hai đích được kiểm tra trước khi ghi, mỗi database có một giao dịch. Gateway commit trước ERP. Nếu một commit lỗi, giữ trạng thái bảo trì và kiểm tra lại cả hai đích.
+
+- ERP có 64 bảng, 46 bảng ép RLS, 14 identity và 6 bộ đếm chứng từ. Gateway có 7 bảng, hiện có 0 identity. Danh sách được truy vấn từ catalog khi chạy.
+- Sau commit, công cụ đọc lại từng đích, đối chiếu số dòng và SHA-256 theo khóa chính sau chuẩn hóa. Tổng kiểm soát gồm tồn bán được theo lô và chi nhánh, hóa đơn, ca tiền, công nợ, inbox và outbox. `--verify-only` chạy lại bước đọc khi hai phía vẫn dừng ghi.
+- Bản sao API ERP không bao gồm Gateway. Giữ cặp sao lưu đồng thời và bản kê SHA-256 riêng. [Quy trình đối chiếu và phục hồi](pg-cutover-runbook.md).
