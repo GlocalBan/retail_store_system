@@ -54,7 +54,13 @@ test('SCAN-01: Offline ZXing vendor bundle, scanner script, and <dialog id="scan
   }
 });
 
-test('SCAN-02: Offline ZXing decodes real 1D EAN-13 bars & 2D QR codes, and UI scan hooks exist across all 4 modules', () => {
+test('SCAN-02: Offline ZXing decodes real 1D EAN-13 bars & 2D QR codes, and UI scan hooks exist across all 4 modules', (t) => {
+  // ZXing reports intermediate reader failures before the QR decoder succeeds.
+  // Preserve the diagnostic and line numbers without exposing the checkout root.
+  const warn = console.warn.bind(console);
+  t.mock.method(console, 'warn', (...args) => {
+    warn(require('node:util').format(...args).replaceAll(ROOT_DIR + path.sep, ''));
+  });
   const server = createServer({ dbPath: ':memory:' });
   try {
     const prod = server.db

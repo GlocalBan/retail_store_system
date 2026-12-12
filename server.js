@@ -49,7 +49,11 @@ function createServer(options = {}) {
   const handleApi = postgres ? require('./src/server/routes/catalogReadApi').createCatalogReadRouter(db, options) : createApiRouter(db, options);
   const apiOnly = options.apiOnly ?? (process.env.RETAILFLOW_API_ONLY === '1');
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer();
+  server.db = db;
+  server.b2bTransport = handleApi.b2bTransport;
+  const { attachHttpRuntime } = require('./src/server/b2b/httpRuntime');
+  attachHttpRuntime(server, 'erp', (req, res) => {
     let urlObj;
     try {
       urlObj = new URL(req.url, 'http://localhost');
@@ -61,8 +65,7 @@ function createServer(options = {}) {
     }
 
     if (urlObj.pathname.startsWith('/api/')) {
-      handleApi(req, res, urlObj);
-      return;
+      return handleApi(req, res, urlObj);
     }
 
     const pathname = urlObj.pathname;
@@ -117,14 +120,12 @@ function createServer(options = {}) {
         res.end(data);
       });
     });
-  });
+  }, { ...options, ready: handleApi.ready, gatewayHealthUrl: options.gatewayHealthUrl ?? process.env.GATEWAY_HEALTH_URL });
 
-  server.db = db;
-  server.b2bTransport = handleApi.b2bTransport;
   if (options.b2bRuntime?.autoStart !== false) server.on('listening', async () => {
     try {
       if (postgres && server.b2bTransport.config) await handleApi.ready();
-      if (server.listening) server.b2bTransport.start();
+      if (server.listening && !server.isDraining()) server.b2bTransport.start();
     } catch (err) {
       console.error('B2B startup failed:', err.code || err.name);
       server.close();
@@ -132,6 +133,7 @@ function createServer(options = {}) {
     }
   });
   server.on('close', () => {
+    if (server.isDraining()) return;
     void server.b2bTransport.stop().then(() => {
       if (postgres && !options.db) return db.close();
     }).catch(err => console.error('Shutdown failed:', err.code || err.name));
@@ -143,11 +145,7 @@ if (require.main === module) {
   const port = Number(process.env.PORT || 3000);
   const host = process.env.HOST || '0.0.0.0';
   const server = createServer();
-  if (server.db.engine === 'postgres') {
-    const stop = () => server.close();
-    process.once('SIGINT', stop);
-    process.once('SIGTERM', stop);
-  } else installShutdown(server, 'RetailFlow ERP');
+  installShutdown(server, 'RetailFlow ERP');
   server.listen(port, host, () =>
     console.log(`RetailFlow 3-Tier Server running at http://${host === '0.0.0.0' ? 'localhost' : host}:${port}`),
   );

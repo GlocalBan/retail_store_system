@@ -97,6 +97,7 @@ function verifyCluster(migration) {
     if (migration) {
       compose([...probe, 'node', '--test', 'tests/pg-sprint5-migrator-runtime.test.js']);
       compose([...probe, 'node', '--test', 'tests/pg-sprint5-soak-cutover-runtime.test.js']);
+      compose([...probe, 'node', '--test', 'tests/pg-hardening-runtime.test.js']);
       verifyCutover();
       return;
     }

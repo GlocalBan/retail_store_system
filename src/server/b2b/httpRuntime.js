@@ -56,7 +56,7 @@ function correlate(req, res, engine, write) {
       status,
       duration_ms: Math.round((performance.now() - start) * 100) / 100,
       db_client: engine,
-      branch_id: req.branchId ?? null,
+      branch_id: /^CN[A-Z0-9]{2,10}$/.test(req.branchId) ? req.branchId : null,
     };
     write(JSON.stringify(record));
   });
@@ -96,7 +96,7 @@ function reply(res, code, value) {
 
 function attachHttpRuntime(server, track, dispatch, options = {}) {
   const { db, b2bTransport: worker } = server;
-  const write = options.requestLogger ?? ((line) => console.log(line));
+  const write = options.requestLogger ?? ((line) => console.error(line));
   let draining = false,
     stopping,
     probe;

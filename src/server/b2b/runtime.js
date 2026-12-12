@@ -35,28 +35,24 @@ function readinessProbe(db, transport) {
 }
 
 function installShutdown(server, name) {
-  let stopping = false;
-  const shutdown = async () => {
-    if (stopping) return;
-    stopping = true;
-    const worker = server.b2bTransport.stop();
-    const timeout = setTimeout(() => server.closeAllConnections(), 8000);
-    timeout.unref();
-    try {
-      await Promise.all([new Promise((resolve) => server.close(resolve)), worker]);
-      if (server.db.engine === 'postgres') return;
-      server.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-      console.log(`${name} shutdown: HTTP closed, outbox stopped, WAL checkpointed.`);
-    } catch (error) {
-      console.error(`${name} shutdown failed: ${error.code || error.name}`);
+  let pending;
+  function shutdown() {
+    return pending ??= server.shutdown().then(() => {
+      const message = server.db.engine === 'postgres' ? 'pool closed.' : 'WAL checkpointed.';
+      console.log(JSON.stringify({ timestamp: new Date().toISOString(), level: 'info',
+        message: name + ' shutdown: HTTP closed, outbox stopped, ' + message }));
+    }, () => {
+      console.error(JSON.stringify({ timestamp: new Date().toISOString(), level: 'error',
+        message: name + ' shutdown failed' }));
       process.exitCode = 1;
-    } finally {
-      clearTimeout(timeout);
-      await server.db.close();
-    }
+    });
+  }
+  process.on('SIGINT', shutdown);
+  process.on('SIGTERM', shutdown);
+  return () => {
+    process.off('SIGINT', shutdown);
+    process.off('SIGTERM', shutdown);
   };
-  process.once('SIGINT', shutdown);
-  process.once('SIGTERM', shutdown);
 }
 
 module.exports = { readinessProbe, installShutdown };

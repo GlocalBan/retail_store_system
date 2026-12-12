@@ -50,7 +50,7 @@ function sendError(res, err) {
       },
     }, { 'Retry-After': '1' });
   }
-  console.error('[RetailFlow API Error]', err);
+  // The HTTP completion logger records this 500. Driver errors can contain credentials.
   return sendJson(res, 500, {
     error: {
       code: 'INTERNAL_ERROR',
