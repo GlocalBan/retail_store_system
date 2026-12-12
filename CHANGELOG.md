@@ -23,6 +23,8 @@
 
 ### Changed
 
+- Khi khởi động SQLite, hệ thống gộp tạo lược đồ, nâng cấp và chuẩn hóa chi nhánh vào một giao dịch để giảm số lần đồng bộ WAL trên ổ đĩa chậm.
+
 - Tách stack Docker mặc định thành Nginx, API Node.js và dịch vụ kiểm tra, sao lưu SQLite. Supplier Gateway dùng profile `b2b`. CD phát hành target `standalone` ở cổng 3000.
 
 ### Fixed

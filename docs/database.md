@@ -2,6 +2,8 @@
 
 [Database initialization](../src/server/dal/database.js) defines the tables, additive upgrades and seed data. The [adapter](../src/server/dal/dbAdapter.js) opens SQLite through Node's `DatabaseSync` with foreign keys enabled, WAL and a busy timeout. Transactions use `BEGIN IMMEDIATE`, commit once and roll back on failure. Transaction callbacks are synchronous.
 
+SQLite creates the schema, applies additive migrations and normalizes the branch catalog in one transaction before seeding. A failure in any of these three steps rolls back all three.
+
 ## Ownership and relationships
 
 | Area | Tables and relationships | Read/write boundary |
