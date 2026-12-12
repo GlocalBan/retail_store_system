@@ -101,7 +101,7 @@ function createPgOperationsApi(adapter, { authorizePg, resolveRegister }, option
         }
         await tx.queryOne("SELECT set_config('app.authenticated_subject',$1,true)", [user.id]);
         const item = await withBranchScope(scope, () =>
-          runOperation(tx, adapter, scope, route, body),
+          runOperation(tx, adapter, scope, route, body, options.transport),
         );
         if (replayId)
           await writeAudit(tx, {

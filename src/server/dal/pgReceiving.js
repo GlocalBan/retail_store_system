@@ -16,10 +16,16 @@ function receivingRepositories(tx, branchId) {
     );
     if (!header) return null;
     header.items = await lines(
-      `SELECT i.*,p.sku,p.name AS product_name,u.name AS unit_name FROM purchase_receipt_items i
+      `SELECT i.*,p.sku,p.name AS product_name,p.has_expiry,u.name AS unit_name FROM purchase_receipt_items i
       JOIN products p ON p.id=i.product_id JOIN units u ON u.code=p.unit_code WHERE i.receipt_id=$1 ORDER BY i.id`,
       [id],
     );
+    if (header.b2b_asn_id) {
+      for (const row of header.items) {
+        for (const key of ['received_qty','rejected_qty','b2b_asn_line_no','unit_cost'])
+          row[key] = toSafeInt(String(row[key]).replace(/\.0+$/, ''));
+      }
+    }
     return header;
   }
   return {

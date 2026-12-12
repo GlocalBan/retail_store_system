@@ -1,6 +1,6 @@
 'use strict';
 const { computeWeightedAverageCost } = require('../../domain/inventoryCost');
-const { runSqliteSteps } = require('../dal/transactionSteps');
+const { runSqliteSteps, runSyncSteps } = require('../dal/transactionSteps');
 const { withTransaction } = require('../dal/database.js');
 const { resolveProductQuantity } = require('./productQuantities.js');
 const { ConflictException, ForbiddenException, NotFoundException, assertRule } = require('./errors.js');
@@ -350,6 +350,7 @@ function toAuditDetailDto(row, { blindMask = false } = {}) {
 }
 
 class WarehouseService {
+  runPurchaseSteps(steps) { return runSyncSteps(steps); }
   runOpsTransaction(steps) { return runSqliteSteps(this.db, steps); }
 
   projectOpsResult(result, project) { return project(result); }
@@ -391,12 +392,16 @@ class WarehouseService {
   }
 
   _hydratePurchaseDetail(found) {
-    const receivedMap = this.repos.purchases.getCumulativeReceivedMap(found.id, { approvedOnly: true });
-    const negotiations = this.repos.supplierOps ? this.repos.supplierOps.listNegotiations(found.id) : [];
-    const receipts = this.repos.supplierOps ? this.repos.supplierOps.listGrns({ purchaseId: found.id }) : [];
-    const payable = this.repos.supplierOps ? this.repos.supplierOps.findPayableByPurchase(found.id) : null;
+    return this.runPurchaseSteps(() => this._hydratePurchaseDetailSteps(found));
+  }
+
+  *_hydratePurchaseDetailSteps(found) {
+    const receivedMap = yield this.repos.purchases.getCumulativeReceivedMap(found.id, { approvedOnly: true });
+    const negotiations = this.repos.supplierOps ? yield this.repos.supplierOps.listNegotiations(found.id) : [];
+    const receipts = this.repos.supplierOps ? yield this.repos.supplierOps.listGrns({ purchaseId: found.id }) : [];
+    const payable = this.repos.supplierOps ? yield this.repos.supplierOps.findPayableByPurchase(found.id) : null;
     const detail = toPurchaseDetailDto(found, { receivedMap, negotiations, receipts, payable });
-    const b2b = this.b2b?.detail(found);
+    const b2b = yield this.b2b?.detail(found);
     return b2b ? { ...detail, b2b } : detail;
   }
 
@@ -407,9 +412,13 @@ class WarehouseService {
   }
 
   _validatePurchasePayload(supplierId, rawItems) {
+    return this.runPurchaseSteps(() => this._validatePurchasePayloadSteps(supplierId, rawItems));
+  }
+
+  *_validatePurchasePayloadSteps(supplierId, rawItems) {
     const cleanSupplierId = String(supplierId || '').trim();
     assertRule(cleanSupplierId.length > 0, 'Vui lòng chọn nhà cung cấp (*).', 400);
-    const supplier = this.repos.suppliers.findById(cleanSupplierId);
+    const supplier = yield this.repos.suppliers.findById(cleanSupplierId);
     assertRule(Boolean(supplier), `Nhà cung cấp "${cleanSupplierId}" không tồn tại.`, 400);
     assertRule(
       supplier.status === 'HoatDong',
@@ -433,7 +442,7 @@ class WarehouseService {
       assertRule(!seen.has(productId), `Sản phẩm "${productId}" bị trùng lặp dòng trong cùng phiếu nhập.`, 400);
       seen.add(productId);
 
-      const product = this.repos.products.findById(productId);
+      const product = yield this.repos.products.findById(productId);
       assertRule(Boolean(product), `Sản phẩm mã "${productId}" không tồn tại.`, 400);
       assertRule(
         product.status === 'DangKinhDoanh',
@@ -495,45 +504,45 @@ class WarehouseService {
   }
 
   createPurchase(actor, input) {
+    return this.runOpsTransaction(() => this.createPurchaseSteps(actor, input));
+  }
+
+  *createPurchaseSteps(actor, input) {
     const note = String(input?.note || '').trim();
     const expectedDeliveryDate = String(input?.expectedDeliveryDate || input?.expected_delivery_date || '').trim();
     if (expectedDeliveryDate) {
       assertRule(isValidIsoYmd(expectedDeliveryDate), 'Ngày giao dự kiến không đúng định dạng YYYY-MM-DD.', 400);
     }
-    const { supplier, normalizedItems, totalAmount } = this._validatePurchasePayload(
+    const { supplier, normalizedItems, totalAmount } = yield this._validatePurchasePayload(
       input?.supplierId,
       input?.items,
     );
 
-    const created = withTransaction(this.db, () => {
-      const po = this.repos.purchases.create(
-        {
-          supplier_id: supplier.id,
-          created_by: actor.id,
-          total_amount: totalAmount,
-          expected_delivery_date: expectedDeliveryDate,
-          note,
-        },
-        normalizedItems,
-      );
-      this.repos.auditLogs.append({
-        actor,
-        action: 'PURCHASE_CREATE',
-        entityType: 'Purchase',
-        entityId: po.id,
-        detail: `Tạo phiếu nhập nháp ${po.id} từ NCC ${supplier.name} (${normalizedItems.length} mặt hàng, tổng ${totalAmount.toLocaleString('vi-VN')} ₫ — chưa cộng tồn kho)`,
-        after: {
-          id: po.id,
-          supplierId: supplier.id,
-          status: po.status,
-          totalAmount,
-          itemCount: normalizedItems.length,
-        },
-      });
-      return po;
+    const po = yield this.repos.purchases.create(
+      {
+        supplier_id: supplier.id,
+        created_by: actor.id,
+        total_amount: totalAmount,
+        expected_delivery_date: expectedDeliveryDate,
+        note,
+      },
+      normalizedItems,
+    );
+    yield this.repos.auditLogs.append({
+      actor,
+      action: 'PURCHASE_CREATE',
+      entityType: 'Purchase',
+      entityId: po.id,
+      detail: `Tạo phiếu nhập nháp ${po.id} từ NCC ${supplier.name} (${normalizedItems.length} mặt hàng, tổng ${totalAmount.toLocaleString('vi-VN')} ₫ — chưa cộng tồn kho)`,
+      after: {
+        id: po.id,
+        supplierId: supplier.id,
+        status: po.status,
+        totalAmount,
+        itemCount: normalizedItems.length,
+      },
     });
-
-    return this._hydratePurchaseDetail(created);
+    return yield this._hydratePurchaseDetail(po);
   }
 
   updateDraftPurchase(actor, id, input) {
@@ -749,65 +758,65 @@ class WarehouseService {
   }
 
   cancelPurchase(actor, id, reason = '') {
-    const cancelled = withTransaction(this.db, () => {
-      const existing = this.repos.purchases.findById(id);
-      if (!existing) throw new NotFoundException(`Không tìm thấy phiếu nhập mã "${id}".`);
-      if (existing.status === 'Confirmed') {
-        throw new ConflictException(
-          `Phiếu nhập "${id}" đã được xác nhận nhập kho (Confirmed) và bị khóa vĩnh viễn, không thể hủy (BR-02).`,
-        );
-      }
-      if (existing.status === 'Cancelled') {
-        throw new ConflictException(`Phiếu nhập "${id}" đã bị hủy trước đó.`);
-      }
+    return this.runOpsTransaction(() => this.cancelPurchaseSteps(actor, id, reason));
+  }
 
-      // F-01B: Block cancellation once partial/full receipt or AP payable exists
-      const approvedReceivedMap = this.repos.purchases.getCumulativeReceivedMap(id, { approvedOnly: true });
-      let totalApprovedReceivedQty = 0;
-      for (const qty of approvedReceivedMap.values()) totalApprovedReceivedQty += Number(qty) || 0;
-      const existingGrns = this.repos.supplierOps ? this.repos.supplierOps.listGrns({ purchaseId: id }) : [];
-      const hasApprovedGrn = existingGrns.some((g) => g.status === 'DaDuyet');
-      const existingPayable = this.repos.supplierOps ? this.repos.supplierOps.findPayableByPurchase(id) : null;
-      if (existing.status === 'DangNhanHang' || totalApprovedReceivedQty > 0 || hasApprovedGrn || existingPayable) {
-        throw new ConflictException(
-          `Phiếu nhập "${id}" đã phát sinh nhận hàng (SL đã nhận: ${totalApprovedReceivedQty}) hoặc công nợ NCC${existingPayable ? ` (${existingPayable.id})` : ''}, không thể hủy sang trạng thái Cancelled để tránh mồ côi tồn kho và công nợ (F-01B).`,
-        );
-      }
+  *cancelPurchaseSteps(actor, id, reason = '') {
+    const existing = yield this.repos.purchases.findById(id);
+    if (!existing) throw new NotFoundException(`Không tìm thấy phiếu nhập mã "${id}".`);
+    if (existing.status === 'Confirmed') {
+      throw new ConflictException(
+        `Phiếu nhập "${id}" đã được xác nhận nhập kho (Confirmed) và bị khóa vĩnh viễn, không thể hủy (BR-02).`,
+      );
+    }
+    if (existing.status === 'Cancelled') {
+      throw new ConflictException(`Phiếu nhập "${id}" đã bị hủy trước đó.`);
+    }
 
-      // Cancel any remaining unapproved (ChoDuyet) GRNs atomically so none linger on a Cancelled PO
-      for (const pendingGrn of existingGrns.filter((g) => g.status === 'ChoDuyet')) {
-        this.repos.supplierOps.updateGrnStatus(pendingGrn.id, 'DaHuy', {
-          approved_by: actor.id,
-          confirmed_at: new Date().toISOString(),
-        });
-      }
+    // F-01B: Block cancellation once partial/full receipt or AP payable exists
+    const approvedReceivedMap = yield this.repos.purchases.getCumulativeReceivedMap(id, { approvedOnly: true });
+    let totalApprovedReceivedQty = 0;
+    for (const qty of approvedReceivedMap.values()) totalApprovedReceivedQty += Number(qty) || 0;
+    const existingGrns = this.repos.supplierOps ? yield this.repos.supplierOps.listGrns({ purchaseId: id }) : [];
+    const hasApprovedGrn = existingGrns.some((g) => g.status === 'DaDuyet');
+    const existingPayable = this.repos.supplierOps ? yield this.repos.supplierOps.findPayableByPurchase(id) : null;
+    if (existing.status === 'DangNhanHang' || totalApprovedReceivedQty > 0 || hasApprovedGrn || existingPayable) {
+      throw new ConflictException(
+        `Phiếu nhập "${id}" đã phát sinh nhận hàng (SL đã nhận: ${totalApprovedReceivedQty}) hoặc công nợ NCC${existingPayable ? ` (${existingPayable.id})` : ''}, không thể hủy sang trạng thái Cancelled để tránh mồ côi tồn kho và công nợ (F-01B).`,
+      );
+    }
 
-      const cleanReason = String(reason || '').trim();
-      const nextNote = cleanReason
-        ? `${existing.note ? `${existing.note} · ` : ''}Lý do hủy: ${cleanReason}`
-        : existing.note;
-
-      const updated = this.repos.purchases.updateStatus(id, 'Cancelled', {
+    // Cancel any remaining unapproved (ChoDuyet) GRNs atomically so none linger on a Cancelled PO
+    for (const pendingGrn of existingGrns.filter((g) => g.status === 'ChoDuyet')) {
+      yield this.repos.supplierOps.updateGrnStatus(pendingGrn.id, 'DaHuy', {
         approved_by: actor.id,
         confirmed_at: new Date().toISOString(),
-        note: nextNote,
       });
+    }
 
-      this.repos.auditLogs.append({
-        actor,
-        action: 'PURCHASE_CANCEL',
-        entityType: 'Purchase',
-        entityId: id,
-        detail: `Hủy phiếu nhập ${id} (từ ${existing.status})${cleanReason ? ` (Lý do: ${cleanReason})` : ''}`,
-        before: { status: existing.status },
-        after: { status: 'Cancelled', reason: cleanReason },
-      });
-      this.b2b?.sendChangedPurchase(updated);
+    const cleanReason = String(reason || '').trim();
+    const nextNote = cleanReason
+      ? `${existing.note ? `${existing.note} · ` : ''}Lý do hủy: ${cleanReason}`
+      : existing.note;
 
-      return updated;
+    const updated = yield this.repos.purchases.updateStatus(id, 'Cancelled', {
+      approved_by: actor.id,
+      confirmed_at: new Date().toISOString(),
+      note: nextNote,
     });
 
-    return toPurchaseDetailDto(cancelled);
+    yield this.repos.auditLogs.append({
+      actor,
+      action: 'PURCHASE_CANCEL',
+      entityType: 'Purchase',
+      entityId: id,
+      detail: `Hủy phiếu nhập ${id} (từ ${existing.status})${cleanReason ? ` (Lý do: ${cleanReason})` : ''}`,
+      before: { status: existing.status },
+      after: { status: 'Cancelled', reason: cleanReason },
+    });
+    yield this.b2b?.sendChangedPurchase(updated);
+
+    return toPurchaseDetailDto(updated);
   }
 
   getRestockSuggestions({ actor = null } = {}) {
@@ -1568,48 +1577,49 @@ class WarehouseService {
   }
 
   sendPurchaseToSupplier(actor, id, input = {}) {
-    const updated = withTransaction(this.db, () => {
-      const existing = this.repos.purchases.findById(id);
-      if (!existing) throw new NotFoundException(`Không tìm thấy đơn đặt hàng (PO) mã "${id}".`);
-      if (existing.status !== 'Draft') {
-        throw new ConflictException(`Chỉ có thể gửi NCC từ trạng thái Nháp (Draft). PO "${id}" đang là ${existing.status}.`);
-      }
-      const expectedDeliveryDate = String(
-        input?.expectedDeliveryDate ?? existing.expected_delivery_date ?? '',
-      ).trim();
-      if (expectedDeliveryDate) {
-        assertRule(isValidIsoYmd(expectedDeliveryDate), 'Ngày giao dự kiến không đúng định dạng YYYY-MM-DD.', 400);
-      }
-      const note = String(input?.note || '').trim();
-      const po = this.repos.purchases.updateNegotiationTerms(id, {
-        status: 'GuiNCC',
-        expected_delivery_date: expectedDeliveryDate,
-      });
-      this.repos.supplierOps.addNegotiation({
-        purchaseId: id,
-        roundNo: 1,
-        actorId: actor.id,
-        actorRole: actor.role_code,
-        actorName: actor.full_name,
-        action: 'SEND_TO_SUPPLIER',
-        proposedItemsJson: JSON.stringify(
-          existing.items.map((i) => ({ productId: i.product_id, sku: i.sku, qty: i.qty, unitCost: i.unit_cost })),
-        ),
-        expectedDeliveryDate,
-        note: note || 'Gửi đơn đặt hàng cho Nhà cung cấp xác nhận',
-      });
-      this.repos.auditLogs.append({
-        actor,
-        action: 'PURCHASE_SEND_SUPPLIER',
-        entityType: 'Purchase',
-        entityId: id,
-        detail: `Gửi PO ${id} cho NCC ${existing.supplier_name} (Draft → GuiNCC)`,
-        after: { status: 'GuiNCC', expectedDeliveryDate },
-      });
-      this.b2b?.dispatch(po);
-      return po;
+    return this.runOpsTransaction(() => this.sendPurchaseToSupplierSteps(actor, id, input));
+  }
+
+  *sendPurchaseToSupplierSteps(actor, id, input = {}) {
+    const existing = yield this.repos.purchases.findById(id);
+    if (!existing) throw new NotFoundException(`Không tìm thấy đơn đặt hàng (PO) mã "${id}".`);
+    if (existing.status !== 'Draft') {
+      throw new ConflictException(`Chỉ có thể gửi NCC từ trạng thái Nháp (Draft). PO "${id}" đang là ${existing.status}.`);
+    }
+    const expectedDeliveryDate = String(
+      input?.expectedDeliveryDate ?? existing.expected_delivery_date ?? '',
+    ).trim();
+    if (expectedDeliveryDate) {
+      assertRule(isValidIsoYmd(expectedDeliveryDate), 'Ngày giao dự kiến không đúng định dạng YYYY-MM-DD.', 400);
+    }
+    const note = String(input?.note || '').trim();
+    const po = yield this.repos.purchases.updateNegotiationTerms(id, {
+      status: 'GuiNCC',
+      expected_delivery_date: expectedDeliveryDate,
     });
-    return this._hydratePurchaseDetail(updated);
+    yield this.repos.supplierOps.addNegotiation({
+      purchaseId: id,
+      roundNo: 1,
+      actorId: actor.id,
+      actorRole: actor.role_code,
+      actorName: actor.full_name,
+      action: 'SEND_TO_SUPPLIER',
+      proposedItemsJson: JSON.stringify(
+        existing.items.map((i) => ({ productId: i.product_id, sku: i.sku, qty: i.qty, unitCost: i.unit_cost })),
+      ),
+      expectedDeliveryDate,
+      note: note || 'Gửi đơn đặt hàng cho Nhà cung cấp xác nhận',
+    });
+    yield this.repos.auditLogs.append({
+      actor,
+      action: 'PURCHASE_SEND_SUPPLIER',
+      entityType: 'Purchase',
+      entityId: id,
+      detail: `Gửi PO ${id} cho NCC ${existing.supplier_name} (Draft → GuiNCC)`,
+      after: { status: 'GuiNCC', expectedDeliveryDate },
+    });
+    yield this.b2b?.dispatch(po);
+    return yield this._hydratePurchaseDetail(po);
   }
 
   listSupplierPortalPurchases(actor, filters = {}) {
@@ -1650,249 +1660,252 @@ class WarehouseService {
   }
 
   respondToPurchase(actor, id, input = {}, { verifiedB2b = false } = {}) {
-    const respond = () => {
-      const existing = this.repos.purchases.findById(id);
-      if (!existing) throw new NotFoundException(`Không tìm thấy đơn đặt hàng mã "${id}".`);
-      if (actor.role_code === 'SUPPLIER' && existing.supplier_id !== actor.supplier_id) {
-        throw new ForbiddenException(`Nhà cung cấp không được phép phản hồi đơn hàng "${id}" của nhà cung cấp khác.`);
-      }
-      assertRule(!this.b2b?.repo.terms(id, existing.branch_id) || verifiedB2b,
-        'PO B2B phải được phản hồi qua cổng nhà cung cấp đã xác thực.', 409, 'B2B_REPLY_REQUIRED');
-      if (!['GuiNCC', 'ThuongLuong'].includes(existing.status)) {
-        throw new ConflictException(
-          `PO "${id}" đang ở trạng thái ${existing.status}, không thể gửi phản hồi nhà cung cấp.`,
-        );
-      }
+    const steps = () => this.respondToPurchaseSteps(actor, id, input, { verifiedB2b });
+    return verifiedB2b ? this.runPurchaseSteps(steps) : this.runOpsTransaction(steps);
+  }
 
-      const action = String(input?.action || 'ACCEPT').trim().toUpperCase();
-      assertRule(['ACCEPT', 'COUNTER', 'REJECT'].includes(action), 'Hành động phản hồi phải là ACCEPT / COUNTER / REJECT.', 400);
-      const note = String(input?.note || '').trim();
-      const expectedDeliveryDate = String(
-        input?.expectedDeliveryDate ?? existing.expected_delivery_date ?? '',
-      ).trim();
-      if (expectedDeliveryDate) {
-        assertRule(isValidIsoYmd(expectedDeliveryDate), 'Ngày giao dự kiến không đúng định dạng YYYY-MM-DD.', 400);
-      }
-
-      const prevRounds = this.repos.supplierOps.listNegotiations(id);
-      const roundNo = prevRounds.length + 1;
-
-      if (action === 'REJECT') {
-        assertRule(note.length >= 3, 'Từ chối đơn hàng bắt buộc nhập lý do (tối thiểu 3 ký tự).', 400);
-        const po = this.repos.purchases.updateNegotiationTerms(id, {
-          status: 'Cancelled',
-          note: `${existing.note ? `${existing.note} · ` : ''}NCC từ chối: ${note}`,
-        });
-        this.repos.supplierOps.addNegotiation({
-          purchaseId: id,
-          roundNo,
-          actorId: actor.id,
-          actorRole: actor.role_code,
-          actorName: actor.full_name,
-          action: 'SUPPLIER_REJECT',
-          proposedItemsJson: '[]',
-          expectedDeliveryDate,
-          note,
-        });
-        this.repos.auditLogs.append({
-          actor,
-          action: 'PURCHASE_SUPPLIER_REJECT',
-          entityType: 'Purchase',
-          entityId: id,
-          detail: `NCC từ chối PO ${id}: ${note}`,
-        });
-        return po;
-      }
-
-      if (action === 'ACCEPT') {
-        const po = this.repos.purchases.updateNegotiationTerms(id, {
-          status: 'DaThongNhat',
-          expected_delivery_date: expectedDeliveryDate,
-        });
-        this.repos.supplierOps.addNegotiation({
-          purchaseId: id,
-          roundNo,
-          actorId: actor.id,
-          actorRole: actor.role_code,
-          actorName: actor.full_name,
-          action: 'SUPPLIER_ACCEPT',
-          proposedItemsJson: JSON.stringify(
-            existing.items.map((i) => ({ productId: i.product_id, sku: i.sku, qty: i.qty, unitCost: i.unit_cost })),
-          ),
-          expectedDeliveryDate,
-          note: note || 'Nhà cung cấp đồng ý giao đủ theo điều khoản PO',
-        });
-        this.repos.auditLogs.append({
-          actor,
-          action: 'PURCHASE_SUPPLIER_ACCEPT',
-          entityType: 'Purchase',
-          entityId: id,
-          detail: `NCC xác nhận đồng ý PO ${id} (→ DaThongNhat)`,
-        });
-        return po;
-      }
-
-      // action === 'COUNTER' (đề xuất giá / số lượng / ngày giao mới -> NCCPhanHoi)
-      const proposedRaw = Array.isArray(input?.items) && input.items.length > 0 ? input.items : existing.items;
-      const mergedItems = existing.items.map((orig) => {
-        const override = proposedRaw.find((x) => (x.productId || x.product_id) === orig.product_id);
-        const qty = override?.qty !== undefined ? parsePositiveInt(override.qty, `SL đề xuất ${orig.product_name}`) : orig.qty;
-        const unitCost =
-          override?.unitCost !== undefined || override?.unit_cost !== undefined
-            ? parsePositiveInt(override.unitCost ?? override.unit_cost, `Đơn giá đề xuất ${orig.product_name}`)
-            : orig.unit_cost;
-        return {
-          product_id: orig.product_id,
-          qty,
-          unit_cost: unitCost,
-          batch_code: orig.batch_code || '',
-          mfg_date: orig.mfg_date || '',
-          expiry_date: orig.expiry_date || '',
-        };
-      });
-      const totalAmount = mergedItems.reduce((s, i) => s + i.qty * i.unit_cost, 0);
-      const po = this.repos.purchases.updateNegotiationTerms(
-        id,
-        {
-          status: 'NCCPhanHoi',
-          total_amount: totalAmount,
-          expected_delivery_date: expectedDeliveryDate,
-        },
-        mergedItems,
+  *respondToPurchaseSteps(actor, id, input = {}, { verifiedB2b = false } = {}) {
+    const existing = yield this.repos.purchases.findById(id);
+    if (!existing) throw new NotFoundException(`Không tìm thấy đơn đặt hàng mã "${id}".`);
+    if (actor.role_code === 'SUPPLIER' && existing.supplier_id !== actor.supplier_id) {
+      throw new ForbiddenException(`Nhà cung cấp không được phép phản hồi đơn hàng "${id}" của nhà cung cấp khác.`);
+    }
+    assertRule(!(yield this.b2b?.repo.terms(id, existing.branch_id)) || verifiedB2b,
+      'PO B2B phải được phản hồi qua cổng nhà cung cấp đã xác thực.', 409, 'B2B_REPLY_REQUIRED');
+    if (!['GuiNCC', 'ThuongLuong'].includes(existing.status)) {
+      throw new ConflictException(
+        `PO "${id}" đang ở trạng thái ${existing.status}, không thể gửi phản hồi nhà cung cấp.`,
       );
-      this.repos.supplierOps.addNegotiation({
+    }
+
+    const action = String(input?.action || 'ACCEPT').trim().toUpperCase();
+    assertRule(['ACCEPT', 'COUNTER', 'REJECT'].includes(action), 'Hành động phản hồi phải là ACCEPT / COUNTER / REJECT.', 400);
+    const note = String(input?.note || '').trim();
+    const expectedDeliveryDate = String(
+      input?.expectedDeliveryDate ?? existing.expected_delivery_date ?? '',
+    ).trim();
+    if (expectedDeliveryDate) {
+      assertRule(isValidIsoYmd(expectedDeliveryDate), 'Ngày giao dự kiến không đúng định dạng YYYY-MM-DD.', 400);
+    }
+
+    const prevRounds = yield this.repos.supplierOps.listNegotiations(id);
+    const roundNo = prevRounds.length + 1;
+
+    if (action === 'REJECT') {
+      assertRule(note.length >= 3, 'Từ chối đơn hàng bắt buộc nhập lý do (tối thiểu 3 ký tự).', 400);
+      const po = yield this.repos.purchases.updateNegotiationTerms(id, {
+        status: 'Cancelled',
+        note: `${existing.note ? `${existing.note} · ` : ''}NCC từ chối: ${note}`,
+      });
+      yield this.repos.supplierOps.addNegotiation({
         purchaseId: id,
         roundNo,
         actorId: actor.id,
         actorRole: actor.role_code,
         actorName: actor.full_name,
-        action: 'SUPPLIER_COUNTER',
-        proposedItemsJson: JSON.stringify(mergedItems),
+        action: 'SUPPLIER_REJECT',
+        proposedItemsJson: '[]',
         expectedDeliveryDate,
-        note: note || 'NCC gửi đề xuất điều chỉnh giá/số lượng',
+        note,
       });
-      this.repos.auditLogs.append({
+      yield this.repos.auditLogs.append({
         actor,
-        action: 'PURCHASE_SUPPLIER_COUNTER',
+        action: 'PURCHASE_SUPPLIER_REJECT',
         entityType: 'Purchase',
         entityId: id,
-        detail: `NCC phản hồi thương lượng vòng ${roundNo} cho PO ${id} (tổng mới ${totalAmount.toLocaleString('vi-VN')} ₫)`,
+        detail: `NCC từ chối PO ${id}: ${note}`,
       });
-      return po;
-    };
-    const updated = verifiedB2b ? respond() : withTransaction(this.db, respond);
-    return this._hydratePurchaseDetail(updated);
+      return yield this._hydratePurchaseDetail(po);
+    }
+
+    if (action === 'ACCEPT') {
+      const po = yield this.repos.purchases.updateNegotiationTerms(id, {
+        status: 'DaThongNhat',
+        expected_delivery_date: expectedDeliveryDate,
+      });
+      yield this.repos.supplierOps.addNegotiation({
+        purchaseId: id,
+        roundNo,
+        actorId: actor.id,
+        actorRole: actor.role_code,
+        actorName: actor.full_name,
+        action: 'SUPPLIER_ACCEPT',
+        proposedItemsJson: JSON.stringify(
+          existing.items.map((i) => ({ productId: i.product_id, sku: i.sku, qty: i.qty, unitCost: i.unit_cost })),
+        ),
+        expectedDeliveryDate,
+        note: note || 'Nhà cung cấp đồng ý giao đủ theo điều khoản PO',
+      });
+      yield this.repos.auditLogs.append({
+        actor,
+        action: 'PURCHASE_SUPPLIER_ACCEPT',
+        entityType: 'Purchase',
+        entityId: id,
+        detail: `NCC xác nhận đồng ý PO ${id} (→ DaThongNhat)`,
+      });
+      return yield this._hydratePurchaseDetail(po);
+    }
+
+    // action === 'COUNTER' (đề xuất giá / số lượng / ngày giao mới -> NCCPhanHoi)
+    const proposedRaw = Array.isArray(input?.items) && input.items.length > 0 ? input.items : existing.items;
+    const mergedItems = existing.items.map((orig) => {
+      const override = proposedRaw.find((x) => (x.productId || x.product_id) === orig.product_id);
+      const qty = override?.qty !== undefined ? parsePositiveInt(override.qty, `SL đề xuất ${orig.product_name}`) : orig.qty;
+      const unitCost =
+        override?.unitCost !== undefined || override?.unit_cost !== undefined
+          ? parsePositiveInt(override.unitCost ?? override.unit_cost, `Đơn giá đề xuất ${orig.product_name}`)
+          : orig.unit_cost;
+      return {
+        product_id: orig.product_id,
+        qty,
+        unit_cost: unitCost,
+        batch_code: orig.batch_code || '',
+        mfg_date: orig.mfg_date || '',
+        expiry_date: orig.expiry_date || '',
+      };
+    });
+    const totalAmount = mergedItems.reduce((s, i) => s + i.qty * i.unit_cost, 0);
+    const po = yield this.repos.purchases.updateNegotiationTerms(
+      id,
+      {
+        status: 'NCCPhanHoi',
+        total_amount: totalAmount,
+        expected_delivery_date: expectedDeliveryDate,
+      },
+      mergedItems,
+    );
+    yield this.repos.supplierOps.addNegotiation({
+      purchaseId: id,
+      roundNo,
+      actorId: actor.id,
+      actorRole: actor.role_code,
+      actorName: actor.full_name,
+      action: 'SUPPLIER_COUNTER',
+      proposedItemsJson: JSON.stringify(mergedItems),
+      expectedDeliveryDate,
+      note: note || 'NCC gửi đề xuất điều chỉnh giá/số lượng',
+    });
+    yield this.repos.auditLogs.append({
+      actor,
+      action: 'PURCHASE_SUPPLIER_COUNTER',
+      entityType: 'Purchase',
+      entityId: id,
+      detail: `NCC phản hồi thương lượng vòng ${roundNo} cho PO ${id} (tổng mới ${totalAmount.toLocaleString('vi-VN')} ₫)`,
+    });
+    return yield this._hydratePurchaseDetail(po);
   }
 
   counterPurchase(actor, id, input = {}) {
-    const updated = withTransaction(this.db, () => {
-      const existing = this.repos.purchases.findById(id);
-      if (!existing) throw new NotFoundException(`Không tìm thấy đơn đặt hàng mã "${id}".`);
-      if (existing.status !== 'NCCPhanHoi') {
-        throw new ConflictException(`Chỉ gửi thương lượng ngược khi PO đang ở trạng thái NCC phản hồi (NCCPhanHoi).`);
-      }
-      const proposedRaw = Array.isArray(input?.items) && input.items.length > 0 ? input.items : existing.items;
-      const mergedItems = existing.items.map((orig) => {
-        const override = proposedRaw.find((x) => (x.productId || x.product_id) === orig.product_id);
-        const qty = override?.qty !== undefined ? parsePositiveInt(override.qty, `SL thương lượng ${orig.product_name}`) : orig.qty;
-        const unitCost =
-          override?.unitCost !== undefined || override?.unit_cost !== undefined
-            ? parsePositiveInt(override.unitCost ?? override.unit_cost, `Đơn giá thương lượng ${orig.product_name}`)
-            : orig.unit_cost;
-        return {
-          product_id: orig.product_id,
-          qty,
-          unit_cost: unitCost,
-          batch_code: orig.batch_code || '',
-          mfg_date: orig.mfg_date || '',
-          expiry_date: orig.expiry_date || '',
-        };
-      });
-      const expectedDeliveryDate = String(
-        input?.expectedDeliveryDate ?? existing.expected_delivery_date ?? '',
-      ).trim();
-      if (expectedDeliveryDate) {
-        assertRule(isValidIsoYmd(expectedDeliveryDate), 'Ngày giao dự kiến không đúng định dạng YYYY-MM-DD.', 400);
-      }
-      const note = String(input?.note || '').trim();
-      const totalAmount = mergedItems.reduce((s, i) => s + i.qty * i.unit_cost, 0);
-      const prevRounds = this.repos.supplierOps.listNegotiations(id);
-      const roundNo = prevRounds.length + 1;
+    return this.runOpsTransaction(() => this.counterPurchaseSteps(actor, id, input));
+  }
 
-      const po = this.repos.purchases.updateNegotiationTerms(
-        id,
-        {
-          status: 'ThuongLuong',
-          total_amount: totalAmount,
-          expected_delivery_date: expectedDeliveryDate,
-        },
-        mergedItems,
-      );
-      this.repos.supplierOps.addNegotiation({
-        purchaseId: id,
-        roundNo,
-        actorId: actor.id,
-        actorRole: actor.role_code,
-        actorName: actor.full_name,
-        action: 'STORE_COUNTER',
-        proposedItemsJson: JSON.stringify(mergedItems),
-        expectedDeliveryDate,
-        note: note || 'Cửa hàng gửi đề xuất thương lượng lại',
-      });
-      this.repos.auditLogs.append({
-        actor,
-        action: 'PURCHASE_STORE_COUNTER',
-        entityType: 'Purchase',
-        entityId: id,
-        detail: `Cửa hàng thương lượng vòng ${roundNo} cho PO ${id} (tổng ${totalAmount.toLocaleString('vi-VN')} ₫)`,
-      });
-      this.b2b?.sendChangedPurchase(po);
-      return po;
+  *counterPurchaseSteps(actor, id, input = {}) {
+    const existing = yield this.repos.purchases.findById(id);
+    if (!existing) throw new NotFoundException(`Không tìm thấy đơn đặt hàng mã "${id}".`);
+    if (existing.status !== 'NCCPhanHoi') {
+      throw new ConflictException(`Chỉ gửi thương lượng ngược khi PO đang ở trạng thái NCC phản hồi (NCCPhanHoi).`);
+    }
+    const proposedRaw = Array.isArray(input?.items) && input.items.length > 0 ? input.items : existing.items;
+    const mergedItems = existing.items.map((orig) => {
+      const override = proposedRaw.find((x) => (x.productId || x.product_id) === orig.product_id);
+      const qty = override?.qty !== undefined ? parsePositiveInt(override.qty, `SL thương lượng ${orig.product_name}`) : orig.qty;
+      const unitCost =
+        override?.unitCost !== undefined || override?.unit_cost !== undefined
+          ? parsePositiveInt(override.unitCost ?? override.unit_cost, `Đơn giá thương lượng ${orig.product_name}`)
+          : orig.unit_cost;
+      return {
+        product_id: orig.product_id,
+        qty,
+        unit_cost: unitCost,
+        batch_code: orig.batch_code || '',
+        mfg_date: orig.mfg_date || '',
+        expiry_date: orig.expiry_date || '',
+      };
     });
-    return this._hydratePurchaseDetail(updated);
+    const expectedDeliveryDate = String(
+      input?.expectedDeliveryDate ?? existing.expected_delivery_date ?? '',
+    ).trim();
+    if (expectedDeliveryDate) {
+      assertRule(isValidIsoYmd(expectedDeliveryDate), 'Ngày giao dự kiến không đúng định dạng YYYY-MM-DD.', 400);
+    }
+    const note = String(input?.note || '').trim();
+    const totalAmount = mergedItems.reduce((s, i) => s + i.qty * i.unit_cost, 0);
+    const prevRounds = yield this.repos.supplierOps.listNegotiations(id);
+    const roundNo = prevRounds.length + 1;
+
+    const po = yield this.repos.purchases.updateNegotiationTerms(
+      id,
+      {
+        status: 'ThuongLuong',
+        total_amount: totalAmount,
+        expected_delivery_date: expectedDeliveryDate,
+      },
+      mergedItems,
+    );
+    yield this.repos.supplierOps.addNegotiation({
+      purchaseId: id,
+      roundNo,
+      actorId: actor.id,
+      actorRole: actor.role_code,
+      actorName: actor.full_name,
+      action: 'STORE_COUNTER',
+      proposedItemsJson: JSON.stringify(mergedItems),
+      expectedDeliveryDate,
+      note: note || 'Cửa hàng gửi đề xuất thương lượng lại',
+    });
+    yield this.repos.auditLogs.append({
+      actor,
+      action: 'PURCHASE_STORE_COUNTER',
+      entityType: 'Purchase',
+      entityId: id,
+      detail: `Cửa hàng thương lượng vòng ${roundNo} cho PO ${id} (tổng ${totalAmount.toLocaleString('vi-VN')} ₫)`,
+    });
+    yield this.b2b?.sendChangedPurchase(po);
+    return yield this._hydratePurchaseDetail(po);
   }
 
   agreePurchase(actor, id, input = {}) {
-    const updated = withTransaction(this.db, () => {
-      const existing = this.repos.purchases.findById(id);
-      if (!existing) throw new NotFoundException(`Không tìm thấy đơn đặt hàng mã "${id}".`);
-      const prevRounds = this.repos.supplierOps.listNegotiations(id);
-      const hasSupplierResponse = prevRounds.some((r) =>
-        ['SUPPLIER_COUNTER', 'SUPPLIER_ACCEPT'].includes(r.action),
+    return this.runOpsTransaction(() => this.agreePurchaseSteps(actor, id, input));
+  }
+
+  *agreePurchaseSteps(actor, id, input = {}) {
+    const existing = yield this.repos.purchases.findById(id);
+    if (!existing) throw new NotFoundException(`Không tìm thấy đơn đặt hàng mã "${id}".`);
+    const prevRounds = yield this.repos.supplierOps.listNegotiations(id);
+    const hasSupplierResponse = prevRounds.some((r) =>
+      ['SUPPLIER_COUNTER', 'SUPPLIER_ACCEPT'].includes(r.action),
+    );
+    // F-01C: Require recorded supplier response before store can finalize DaThongNhat
+    if (existing.status !== 'NCCPhanHoi' || !hasSupplierResponse) {
+      throw new ConflictException(
+        `PO "${id}" đang ở trạng thái ${existing.status} và chưa có phản hồi xác nhận từ Nhà cung cấp. Chỉ được chốt thống nhất khi NCC đã phản hồi (NCCPhanHoi) hoặc NCC tự xác nhận ACCEPT (F-01C).`,
       );
-      // F-01C: Require recorded supplier response before store can finalize DaThongNhat
-      if (existing.status !== 'NCCPhanHoi' || !hasSupplierResponse) {
-        throw new ConflictException(
-          `PO "${id}" đang ở trạng thái ${existing.status} và chưa có phản hồi xác nhận từ Nhà cung cấp. Chỉ được chốt thống nhất khi NCC đã phản hồi (NCCPhanHoi) hoặc NCC tự xác nhận ACCEPT (F-01C).`,
-        );
-      }
-      const note = String(input?.note || '').trim();
-      const roundNo = prevRounds.length + 1;
-      const po = this.repos.purchases.updateNegotiationTerms(id, { status: 'DaThongNhat' });
-      this.repos.supplierOps.addNegotiation({
-        purchaseId: id,
-        roundNo,
-        actorId: actor.id,
-        actorRole: actor.role_code,
-        actorName: actor.full_name,
-        action: 'STORE_AGREE',
-        proposedItemsJson: JSON.stringify(
-          existing.items.map((i) => ({ productId: i.product_id, qty: i.qty, unitCost: i.unit_cost })),
-        ),
-        expectedDeliveryDate: existing.expected_delivery_date || '',
-        note: note || 'Cửa hàng chốt thống nhất điều khoản đặt hàng',
-      });
-      this.repos.auditLogs.append({
-        actor,
-        action: 'PURCHASE_AGREE',
-        entityType: 'Purchase',
-        entityId: id,
-        detail: `Chốt thống nhất PO ${id} (→ DaThongNhat, chờ nhận hàng GRN)`,
-      });
-      this.b2b?.agreed(po);
-      return po;
+    }
+    const note = String(input?.note || '').trim();
+    const roundNo = prevRounds.length + 1;
+    const po = yield this.repos.purchases.updateNegotiationTerms(id, { status: 'DaThongNhat' });
+    yield this.repos.supplierOps.addNegotiation({
+      purchaseId: id,
+      roundNo,
+      actorId: actor.id,
+      actorRole: actor.role_code,
+      actorName: actor.full_name,
+      action: 'STORE_AGREE',
+      proposedItemsJson: JSON.stringify(
+        existing.items.map((i) => ({ productId: i.product_id, qty: i.qty, unitCost: i.unit_cost })),
+      ),
+      expectedDeliveryDate: existing.expected_delivery_date || '',
+      note: note || 'Cửa hàng chốt thống nhất điều khoản đặt hàng',
     });
-    return this._hydratePurchaseDetail(updated);
+    yield this.repos.auditLogs.append({
+      actor,
+      action: 'PURCHASE_AGREE',
+      entityType: 'Purchase',
+      entityId: id,
+      detail: `Chốt thống nhất PO ${id} (→ DaThongNhat, chờ nhận hàng GRN)`,
+    });
+    yield this.b2b?.agreed(po);
+    return yield this._hydratePurchaseDetail(po);
   }
 
   // ─── GOODS RECEIPTS (GRN — NHẬN HÀNG NHIỀU ĐỢT) ───────────────────────────
@@ -1995,7 +2008,7 @@ class WarehouseService {
       const alreadyMap = yield this.repos.purchases.getCumulativeReceivedMap(purchaseId, { approvedOnly: false });
       const warnPct = this._getPriceDeviationWarnPct();
       const today = todayYmdVn();
-      const b2bGrn = this.b2b?.prepareGrn(po, input.asnNo, rawItems, today);
+      const b2bGrn = yield this.b2b?.prepareGrn(po, input.asnNo, rawItems, today);
       const normalized = [];
       let totalReceivedAmount = 0;
 
@@ -2139,7 +2152,7 @@ class WarehouseService {
       const nowIso = new Date().toISOString();
       const today = todayYmdVn();
       const warnDays = this._getNearExpiryWarnDays();
-      const b2bTerms = this.b2b?.verifyGrn(po, grn, today);
+      const b2bTerms = yield this.b2b?.verifyGrn(po, grn, today);
 
       for (const item of grn.items) {
         const receivedQty = Number(item.received_qty) || 0;
@@ -2215,7 +2228,7 @@ class WarehouseService {
           note: `Công nợ phát sinh từ GRN ${id} (PO ${grn.purchase_id})`,
         }));
       }
-      if (b2bTerms) this.b2b.confirmGrn(b2bTerms, finalGrn);
+      if (b2bTerms) yield this.b2b.confirmGrn(b2bTerms, finalGrn);
 
       // Kiểm tra PO đã nhận đủ 100% hay mới nhận một phần
       const approvedReceivedMap = yield this.repos.purchases.getCumulativeReceivedMap(po.id, { approvedOnly: true });

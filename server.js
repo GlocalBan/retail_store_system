@@ -120,13 +120,22 @@ function createServer(options = {}) {
   });
 
   server.db = db;
-  if (postgres) {
-    if (!options.db) server.on('close', () => { void db.close().catch(err => console.error(err.message)); });
-    return server;
-  }
   server.b2bTransport = handleApi.b2bTransport;
-  if (options.b2bRuntime?.autoStart !== false) server.on('listening', () => server.b2bTransport.start());
-  server.on('close', () => { void server.b2bTransport.stop(); });
+  if (options.b2bRuntime?.autoStart !== false) server.on('listening', async () => {
+    try {
+      if (postgres && server.b2bTransport.config) await handleApi.ready();
+      if (server.listening) server.b2bTransport.start();
+    } catch (err) {
+      console.error('B2B startup failed:', err.code || err.name);
+      server.close();
+      process.exitCode = 1;
+    }
+  });
+  server.on('close', () => {
+    void server.b2bTransport.stop().then(() => {
+      if (postgres && !options.db) return db.close();
+    }).catch(err => console.error('Shutdown failed:', err.code || err.name));
+  });
   return server;
 }
 

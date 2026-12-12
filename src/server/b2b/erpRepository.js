@@ -1,6 +1,12 @@
 'use strict';
 
+const { runSyncSteps, runPostgresSteps } = require('../dal/transactionSteps');
+
 class ErpB2bRepository {
+  runSteps(steps) {
+    return this.db.engine === 'postgres' ? runPostgresSteps(steps) : runSyncSteps(steps);
+  }
+
   constructor(db) {
     this.db = db;
   }
@@ -55,13 +61,18 @@ class ErpB2bRepository {
   }
 
   createAsn(id, terms, data, createdAt) {
-    this.db.prepare(`INSERT INTO purchase_asns
+    return this.runSteps(() => this.createAsnSteps(id, terms, data, createdAt));
+  }
+
+  *createAsnSteps(id, terms, data, createdAt) {
+    yield this.db.prepare(`INSERT INTO purchase_asns
       (id, branch_id, purchase_id, partner_id, asn_no, carrier_name, tracking_no, expected_arrival_date, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, terms.branch_id, terms.purchase_id, terms.partner_id,
       data.asnNo, data.carrierName, data.trackingNo, data.expectedArrivalDate, createdAt);
     const insert = this.db.prepare(`INSERT INTO purchase_asn_items
       (asn_id, line_no, product_id, batch_code, mfg_date, expiry_date, shipped_qty) VALUES (?, ?, ?, ?, ?, ?, ?)`);
-    for (const row of data.lines) insert.run(id, row.lineNo, row.productId, row.batchCode, row.mfgDate, row.expiryDate, row.shippedQty);
+    const emptyDate = this.db.engine === 'postgres' ? null : '';
+    for (const row of data.lines) yield insert.run(id, row.lineNo, row.productId, row.batchCode, row.mfgDate || emptyDate, row.expiryDate || emptyDate, row.shippedQty);
   }
 
   invoice(asnId) {
@@ -69,13 +80,17 @@ class ErpB2bRepository {
   }
 
   createInvoice(id, terms, asn, data) {
-    this.db.prepare(`INSERT INTO supplier_invoices
+    return this.runSteps(() => this.createInvoiceSteps(id, terms, asn, data));
+  }
+
+  *createInvoiceSteps(id, terms, asn, data) {
+    yield this.db.prepare(`INSERT INTO supplier_invoices
       (id, branch_id, asn_id, partner_id, invoice_no, invoice_date, subtotal, vat_amount, total_amount)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, terms.branch_id, asn.id, terms.partner_id, data.invoiceNo,
       data.invoiceDate, data.subtotal, data.vatAmount, data.totalAmount);
     const insert = this.db.prepare(`INSERT INTO supplier_invoice_items (invoice_id, line_no, qty, unit_cost, vat_amount)
       VALUES (?, ?, ?, ?, ?)`);
-    for (const row of data.lines) insert.run(id, row.lineNo, row.qty, row.unitCost, row.vatAmount);
+    for (const row of data.lines) yield insert.run(id, row.lineNo, row.qty, row.unitCost, row.vatAmount);
   }
 
   invoiceItems(id) {
@@ -88,16 +103,20 @@ class ErpB2bRepository {
   }
 
   recordMatch({ grn, payable, invoice, status, reason, amount, now }) {
-    this.db.prepare(`INSERT INTO three_way_matches (receipt_id, branch_id, payable_id, invoice_id, status, reason, updated_at)
+    return this.runSteps(() => this.recordMatchSteps({ grn, payable, invoice, status, reason, amount, now }));
+  }
+
+  *recordMatchSteps({ grn, payable, invoice, status, reason, amount, now }) {
+    yield this.db.prepare(`INSERT INTO three_way_matches (receipt_id, branch_id, payable_id, invoice_id, status, reason, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(receipt_id) DO UPDATE SET invoice_id = excluded.invoice_id,
         status = excluded.status, reason = excluded.reason, updated_at = excluded.updated_at`)
       .run(grn.id, grn.branch_id, payable.id, invoice?.id ?? null, status, reason, now);
     if (amount === null) {
-      this.db.prepare('UPDATE supplier_payables SET b2b_match_status = ? WHERE id = ? AND branch_id = ?')
+      yield this.db.prepare('UPDATE supplier_payables SET b2b_match_status = ? WHERE id = ? AND branch_id = ?')
         .run(status, payable.id, grn.branch_id);
       return;
     }
-    this.db.prepare(`UPDATE supplier_payables SET b2b_match_status = ?, total_amount = ?, balance_amount = ?,
+    yield this.db.prepare(`UPDATE supplier_payables SET b2b_match_status = ?, total_amount = ?, balance_amount = ?,
       credit_amount = ?, status = ?, updated_at = ? WHERE id = ? AND branch_id = ?`)
       .run(status, amount, Math.max(0, amount - payable.paid_amount), Math.max(0, payable.paid_amount - amount),
         payable.paid_amount >= amount ? 'DaThanhToanNCC' : payable.paid_amount > 0 ? 'ThanhToanMotPhan' : 'ChuaThanhToan',
@@ -106,7 +125,7 @@ class ErpB2bRepository {
 
   notes(terms, receiptId = null) {
     return this.db.prepare(`SELECT * FROM debit_notes WHERE branch_id = ? AND purchase_id = ?
-      AND (? IS NULL OR receipt_id = ?) ORDER BY created_at, id`).all(terms.branch_id, terms.purchase_id, receiptId, receiptId);
+      AND (CAST(? AS TEXT) IS NULL OR receipt_id = ?) ORDER BY created_at, id`).all(terms.branch_id, terms.purchase_id, receiptId, receiptId);
   }
 
   insertNote(data) {

@@ -47,6 +47,9 @@ try {
   compose([...probe, 'node', '--test', 'tests/pg-sprint2-runtime.test.js']);
   compose([...probe, 'node', '--test', 'tests/pg-sprint3-pos-runtime.test.js']);
   compose([...probe, 'node', '--test', 'tests/pg-sprint3-ops-runtime.test.js']);
+  compose([...probe, 'node', '--test', 'tests/pg-sprint4-b2b-runtime.test.js']);
+  compose([...probe, 'node', '--test', 'tests/pg-sprint4-backup-runtime.test.js']);
+  // Sprint 1 creates its own non-ERP entries table. Keep the catalog pristine for backup.
   compose(probe);
   console.log('Node probe exited 0');
 } finally {

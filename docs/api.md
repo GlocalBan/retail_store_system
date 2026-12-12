@@ -59,4 +59,21 @@ Với JWT đã cấp, thu ngân có thể mở ca, đọc ca hiện tại, liệ
 
 Các lệnh POST gồm `/api/returns`, `/api/returns/:id/approve`, `/api/returns/:id/reject`, `/api/stock-transfers`, `/api/stock-transfers/:id/dispatch`, `/api/stock-transfers/:id/receive`, `/api/grns` và `/api/grns/:id/confirm`. Lệnh lập trả 201, lệnh xử lý trả 200. Khi có `Idempotency-Key`, yêu cầu lặp lại trong cùng tài khoản, chi nhánh và quầy trả 200 cùng kết quả đã lưu. Dùng lại khóa với nội dung khác trả 409.
 
-Phê duyệt trả hàng và GRN do người khác thực hiện. Điều chuyển yêu cầu quyền ở cả hai chi nhánh và đổi chi nhánh đang thao tác giữa bước xuất và nhận. GRN liên kết PO B2B trả `409 B2B_RECEIPT_REQUIRED` trên PostgreSQL. [Bộ định tuyến](../src/server/routes/pgOperationsApi.js)
+Phê duyệt trả hàng và GRN do người khác thực hiện. Điều chuyển yêu cầu quyền ở cả hai chi nhánh và đổi chi nhánh đang thao tác giữa bước xuất và nhận. [Bộ định tuyến](../src/server/routes/pgOperationsApi.js)
+
+## B2B trên PostgreSQL trong Wave 4A
+
+ERP hỗ trợ các route webhook, điều khoản, outbox và phát lại ở bảng B2B, cùng `POST /api/purchases`, `GET /api/purchases/{id}` và `POST /api/purchases/{id}/{send,counter,agree,cancel}`. GRN cho PO liên kết đối tác cần cấu hình B2B và ASN hợp lệ. Công nợ được đối chiếu khi duyệt GRN hoặc khi nhận hóa đơn hay credit đến sau. API chi tiền NCC và đăng nhập ERP vẫn dùng SQLite. [Router ERP](../src/server/routes/pgB2bApi.js)
+
+Gateway hỗ trợ các route trong bảng B2B trên cả hai engine. Header `X-B2B-Nonce` mang mã sự kiện đã ký trong thân yêu cầu, giữ nguyên khi thử lại. Bên nhận vẫn chấp nhận phiên bản 1.0 với các header bắt buộc cũ. [Kiểm thử hai dịch vụ](../tests/pg-sprint4-b2b-runtime.test.js)
+
+## Sao lưu ERP PostgreSQL trong Wave 4B
+
+Cả hai endpoint yêu cầu JWT hợp lệ, vai trò `ADMIN` và quyền `BACKUP_MANAGE`. Thiếu quyền trả `403`. Tệp của từng engine có phiên bản riêng.
+
+| Yêu cầu | Kết quả |
+|---|---|
+| `GET /api/system/backup` | `200` với `schemaVersion=retailflow-postgres-v1`, `exportedAt`, `exportedBy`, `storeConfig`, `userStubs`, `counts`, `data` và `digest` SHA-256 trên JSON sắp khóa đệ quy, bỏ trường digest ngoài cùng |
+| `POST /api/system/restore` | Gửi nguyên bản JSON, tối đa 10 MiB. `200` trả `counts`, `totalRows`, `storeConfig`, `restoredAt`. Sai phiên bản, digest hoặc khóa ngoại trả `400`. Bảng đang bị khóa hoặc worker còn lượt gửi hiệu lực trả `409` |
+
+SHA-256 giúp phát hiện thay đổi tệp. Chỉ phục hồi bản sao từ nguồn tin cậy vì người sửa tệp có thể tính lại digest. Tệp chứa dữ liệu cá nhân và sổ giao dịch. Lưu trữ có kiểm soát truy cập và mã hóa. Mật khẩu và PIN không được xuất. [Kiểm thử hợp đồng](../tests/pg-sprint4-backup-runtime.test.js)

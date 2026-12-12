@@ -1323,9 +1323,12 @@ function openDatabase(dbPath) {
     fs.mkdirSync(path.dirname(targetPath), { recursive: true });
   }
   const db = openStorage(targetPath);
-  db.exec(SCHEMA_SQL);
-  runSafeMigrations(db);
-  withTransaction(db, () => normalizeBranchCatalog(db));
+  // Commit the schema once instead of syncing the WAL for each DDL statement.
+  withTransaction(db, () => {
+    db.exec(SCHEMA_SQL);
+    runSafeMigrations(db);
+    normalizeBranchCatalog(db);
+  });
   const seedDemoAccounts = String(process.env.NODE_ENV || '').trim().toLowerCase() !== 'production';
   seedCoreData(db, seedDemoAccounts);
   backfillProductTaxRates(db);

@@ -2,6 +2,8 @@
 
 [Database initialization](../src/server/dal/database.js) defines the tables, additive upgrades and seed data. The [adapter](../src/server/dal/dbAdapter.js) opens SQLite through Node's `DatabaseSync` with foreign keys enabled, WAL and a busy timeout. Transactions use `BEGIN IMMEDIATE`, commit once and roll back on failure. Transaction callbacks are synchronous.
 
+SQLite creates the schema, applies additive migrations and normalizes the branch catalog in one transaction before seeding. A failure in any of these three steps rolls back all three.
+
 ## Ownership and relationships
 
 | Area | Tables and relationships | Read/write boundary |
@@ -43,7 +45,16 @@ Migration 005 bổ sung sequence công nợ `CNCC` và index duy nhất cho côn
 
 ## Dữ liệu B2B và phục hồi
 
+- Hai migration [ERP](../migrations/pg/erp/005_b2b_leases_and_restore.sql) và [Gateway](../migrations/pg/gateway/003_gateway_leases_and_indexes.sql) bổ sung `lease_owner`, `lease_expires_at`, trạng thái `IN_PROGRESS` và index cho hàng đợi. Migrator lưu cả tên tệp nên hai migration ERP có tiền tố 005 được theo dõi riêng. Các cột `lease_token` và `lease_until` vẫn tồn tại để đọc dữ liệu cũ.
+- PostgreSQL giữ 64 bảng nghiệp vụ ERP và 7 bảng Gateway. Inbox có khóa theo đối tác và mã sự kiện. Mỗi lần nhận kiểm tra mã băm nội dung khi trùng khóa. Chỉ giao dịch ghi thành công cả nghiệp vụ và inbox mới được xác nhận. Dùng `node scripts/verify-pg-compose.cjs` để kiểm tra trên hai database dùng một lần.
+
 - ERP lưu điều khoản NCC theo SKU tại `supplier_catalog_terms` và điều khoản đã chụp khi gửi PO tại `b2b_purchase_terms`. `suppliers.payment_terms_days` là nguồn kỳ hạn hiện có. Các cột bổ sung được tạo trước index.
 - `purchase_asns` và `purchase_asn_items` giữ chuyến giao và lô. GRN tham chiếu ASN và vị trí dòng kiểm hàng. Hóa đơn theo ASN nằm trong `supplier_invoices` và `supplier_invoice_items`. `three_way_matches` tham chiếu GRN, hóa đơn và công nợ, còn `debit_notes` giữ lý do, số tiền, nguồn và phản hồi credit. Các liên kết đi qua cùng chi nhánh PO.
 - Cả hai SQLite có `b2b_inbox_events` và `b2b_outbox_events`, chứa mã đối tác, mã chi nhánh, mã liên kết và trạng thái gửi. Gateway lưu thêm `gateway_orders`, `gateway_asns`, `gateway_invoices` và `gateway_debit_notes` trong volume riêng.
 - Bản sao JSON ERP gồm toàn bộ bảng B2B và kiểm tra liên kết chi nhánh khi nhập lại. Bản sao cũ có thể thiếu các bảng mới. Khi phục hồi cả hai dịch vụ, dùng bản sao ERP và bản sao SQLite Gateway cùng mốc vận hành. Khóa HMAC và mật khẩu thuộc cấu hình môi trường. [Lược đồ và kiểm tra ownership](../src/server/b2b/erpSchema.js) · [Kiểm thử round-trip](../tests/b2b-core.test.js)
+
+## Phục hồi ERP PostgreSQL trong Wave 4B
+
+- Mỗi lần xuất đọc 64 bảng nghiệp vụ trong cùng giao dịch `REPEATABLE READ READ ONLY`, với `app.scope_mode=global`. Bản sao giữ ngày dân sự, thời điểm UTC đến micro giây, boolean 0/1 và chuỗi số thập phân. Số nguyên vượt giới hạn chính xác của JSON trên JavaScript dùng chuỗi.
+- Phục hồi yêu cầu quyền quản trị trước khi nhận tệp và kiểm tra lại trong giao dịch. DAL khóa toàn bộ bảng bằng `NOWAIT`, xác minh lược đồ và 46 bảng bật `FORCE ROW LEVEL SECURITY`. Lệnh `TRUNCATE … RESTRICT` thay toàn bộ tập bảng cùng lúc, giữ nguyên các trigger bảo vệ sổ. Dữ liệu được nạp từ bảng cha đến bảng con theo khóa ngoại trong `pg_constraint`.
+- DAL dò cột identity bằng `pg_get_serial_sequence` và đối chiếu danh sách với `pg_sequences`. Hiện có 14 identity và 6 sequence chứng từ gồm `order_doc_seq`, `return_doc_seq`, `transfer_doc_seq`, `receipt_doc_seq`, `shift_doc_seq` và `payable_doc_seq`. Mỗi sequence dùng `ALTER SEQUENCE … RESTART` trong giao dịch trước khi gọi `setval` theo ID hoặc hậu tố số lớn nhất. Bảng trống bắt đầu từ 1. [Thử lỗi sau lần đặt số cuối](../tests/pg-sprint4-backup-runtime.test.js)

@@ -4,6 +4,10 @@
 
 ### Added
 
+- Wave 4B của #9 cho phép quản trị viên sao lưu và phục hồi 64 bảng ERP PostgreSQL. API kiểm tra SHA-256, giữ thông tin đăng nhập tại đích và khôi phục bộ đếm hóa đơn, ca, trả hàng, điều chuyển, nhập kho và công nợ trong cùng giao dịch.
+
+- Wave 4A của #9 hỗ trợ gửi PO và nhận phản hồi, ASN, hóa đơn và credit qua Supplier Gateway trên PostgreSQL. ERP và Gateway dùng hai database riêng. Worker thu hồi lượt gửi hết hạn, chống ghi trùng và giữ thứ tự sự kiện theo PO.
+
 - Wave 3B của #9 hỗ trợ lập và duyệt trả hàng, điều chuyển giữa chi nhánh và nhận hàng theo PO trên PostgreSQL. Hoàn tiền mặt gắn với ca chi, hoàn tồn theo lô gốc, và duyệt GRN ghi tồn cùng công nợ trong một giao dịch.
 - Wave 3A của #9 bổ sung ca thu ngân, thu chi két, duyệt bằng PIN, thanh toán POS và đối chiếu phiếu offline trên PostgreSQL. Mỗi giao dịch ghi đồng thời hóa đơn, thanh toán, tồn lô và điểm. Phiếu tiền mặt bán trong ca đã chốt cần quản lý khác duyệt để ghi một bút toán bổ sung.
 
@@ -18,6 +22,8 @@
 - Repository guidance for planning, implementing and independently reviewing multi-store changes with Codex Business and Antigravity Pro. The [handoff procedure](docs/dual-agent-workflow.md) records the writer, verification evidence and outstanding findings.
 
 ### Changed
+
+- Khi khởi động SQLite, hệ thống gộp tạo lược đồ, nâng cấp và chuẩn hóa chi nhánh vào một giao dịch để giảm số lần đồng bộ WAL trên ổ đĩa chậm.
 
 - Tách stack Docker mặc định thành Nginx, API Node.js và dịch vụ kiểm tra, sao lưu SQLite. Supplier Gateway dùng profile `b2b`. CD phát hành target `standalone` ở cổng 3000.
 
