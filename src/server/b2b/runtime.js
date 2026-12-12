@@ -3,6 +3,13 @@
 const { withTransaction } = require('../dal/dbAdapter.js');
 
 function readinessProbe(db, transport) {
+  if (db.engine === 'postgres') return async () => {
+    try {
+      await db.execute(`INSERT INTO runtime_readiness(id,probed_at) VALUES(1,now())
+        ON CONFLICT(id) DO UPDATE SET probed_at=excluded.probed_at`);
+      return transport.workerHealthy();
+    } catch { return false; }
+  };
   db.exec(`CREATE TABLE IF NOT EXISTS runtime_readiness (
     id INTEGER PRIMARY KEY CHECK (id = 1), probed_at INTEGER NOT NULL
   )`);
@@ -37,6 +44,7 @@ function installShutdown(server, name) {
     timeout.unref();
     try {
       await Promise.all([new Promise((resolve) => server.close(resolve)), worker]);
+      if (server.db.engine === 'postgres') return;
       server.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
       console.log(`${name} shutdown: HTTP closed, outbox stopped, WAL checkpointed.`);
     } catch (error) {
@@ -44,7 +52,7 @@ function installShutdown(server, name) {
       process.exitCode = 1;
     } finally {
       clearTimeout(timeout);
-      server.db.close();
+      await server.db.close();
     }
   };
   process.once('SIGINT', shutdown);

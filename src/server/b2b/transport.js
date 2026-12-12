@@ -115,6 +115,18 @@ class B2bTransport {
             AND earlier.correlation_id = next.correlation_id AND earlier.status != 'DELIVERED')
         ORDER BY rowid LIMIT 1) RETURNING *`).get(now + this.config.requestTimeoutMs + 5000, lease, this.config.partnerId, now, now);
     if (!row) return false;
+    const failure = await this.dispatch(row, now);
+    const attempts = row.attempts + 1;
+    const status = !failure ? 'DELIVERED' : attempts >= MAX_ATTEMPTS ? 'DEAD_LETTER' : 'RETRYING';
+    const finishedAt = this.clock();
+    this.db.prepare(`UPDATE b2b_outbox_events SET status = ?, attempts = ?, next_attempt_at = ?,
+      delivered_at = ?, last_error = ?, lease_until = 0, lease_token = NULL WHERE event_id = ? AND lease_token = ?`)
+      .run(status, attempts, finishedAt + this.config.retryMs * 2 ** (attempts - 1),
+        failure ? null : new Date(finishedAt).toISOString(), failure ?? null, row.event_id, lease);
+    return true;
+  }
+
+  async dispatch(row, now = this.clock()) {
     let failure;
     try {
       const event = JSON.parse(row.raw_body);
@@ -132,14 +144,7 @@ class B2bTransport {
     } catch {
       failure = 'DELIVERY_UNAVAILABLE';
     }
-    const attempts = row.attempts + 1;
-    const status = !failure ? 'DELIVERED' : attempts >= MAX_ATTEMPTS ? 'DEAD_LETTER' : 'RETRYING';
-    const finishedAt = this.clock();
-    this.db.prepare(`UPDATE b2b_outbox_events SET status = ?, attempts = ?, next_attempt_at = ?,
-      delivered_at = ?, last_error = ?, lease_until = 0, lease_token = NULL WHERE event_id = ? AND lease_token = ?`)
-      .run(status, attempts, finishedAt + this.config.retryMs * 2 ** (attempts - 1),
-        failure ? null : new Date(finishedAt).toISOString(), failure ?? null, row.event_id, lease);
-    return true;
+    return failure;
   }
 
   start() {
@@ -166,4 +171,4 @@ class B2bTransport {
   }
 }
 
-module.exports = { B2bTransport, createTransportTables };
+module.exports = { MAX_ATTEMPTS, B2bTransport, createTransportTables };

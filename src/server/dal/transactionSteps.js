@@ -3,12 +3,14 @@
 const { withTransaction } = require('./dbAdapter');
 
 function runSqliteSteps(db, createSteps) {
-  return withTransaction(db, () => {
+  return withTransaction(db, () => runSyncSteps(createSteps));
+}
+
+function runSyncSteps(createSteps) {
     const steps = createSteps();
     let step = steps.next();
     while (!step.done) step = steps.next(step.value);
     return step.value;
-  });
 }
 
 async function runPostgresSteps(createSteps) {
@@ -18,4 +20,4 @@ async function runPostgresSteps(createSteps) {
   return step.value;
 }
 
-module.exports = { runSqliteSteps, runPostgresSteps };
+module.exports = { runSyncSteps, runSqliteSteps, runPostgresSteps };

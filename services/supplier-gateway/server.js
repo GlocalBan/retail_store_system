@@ -27,14 +27,39 @@ function json(res, status, value) {
   res.end(JSON.stringify(value));
 }
 
+async function openPostgresGateway(options) {
+  const connectionString = options.gatewayDatabaseUrl ?? process.env.GATEWAY_DATABASE_URL;
+  if (!connectionString) throw new Error('GATEWAY_DATABASE_URL is required');
+  const url = new URL(connectionString);
+  if (!['postgres:', 'postgresql:'].includes(url.protocol) || url.pathname !== '/retailflow_gateway'
+    || url.username !== 'retailflow_gateway_app' || url.searchParams.has('database') || url.searchParams.has('user'))
+    throw new Error('Invalid Gateway database or role');
+  const db = require('../../src/server/dal/asyncAdapter').createAsyncAdapter({ engine: 'postgres', connectionString });
+  try {
+    const role = await db.queryOne('SELECT current_database() AS db, current_user AS login, current_schema() AS schema');
+    if (role.db !== 'retailflow_gateway' || role.login !== 'retailflow_gateway_app' || role.schema !== role.login)
+      throw new Error('Unexpected Gateway connection');
+    await require('../../src/server/dal/pgMigrator').migratePostgres(db, 'gateway');
+    return buildGateway(options, db);
+  } catch (error) {
+    await db.close();
+    throw error;
+  }
+}
+
 function createSupplierGateway(options = {}) {
+  if ((options.engine ?? process.env.DB_CLIENT) === 'postgres') return openPostgresGateway(options);
+  return buildGateway(options);
+}
+
+function buildGateway(options, postgres) {
   const password = options.operatorPassword ?? process.env.SUPPLIER_OPERATOR_PASSWORD;
   assertRule(typeof password === 'string' && Buffer.byteLength(password) >= 16,
     'SUPPLIER_OPERATOR_PASSWORD cần tối thiểu 16 byte.', 400);
   const operatorHash = digest(password);
   const dbPath = options.dbPath ?? process.env.SUPPLIER_DB_PATH ?? './data/supplier-gateway.db';
-  if (dbPath !== ':memory:') fs.mkdirSync(path.dirname(dbPath), { recursive: true });
-  const db = options.db ?? openStorage(dbPath);
+  if (!postgres && dbPath !== ':memory:') fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  const db = postgres ?? options.db ?? openStorage(dbPath, options.engine);
   const store = new GatewayStore(db, options.b2b ?? {
     partnerId: process.env.B2B_PARTNER_ID, secret: process.env.B2B_WEBHOOK_SECRET, url: process.env.B2B_ERP_URL,
     intervalMs: process.env.B2B_POLL_MS, retryMs: process.env.B2B_RETRY_MS,
@@ -53,7 +78,7 @@ function createSupplierGateway(options = {}) {
       return res.end(html);
     }
     if (req.method === 'GET' && pathname === '/api/health') {
-      const healthy = isReady();
+      const healthy = await isReady();
       return json(res, healthy ? 200 : 503, { status: healthy ? 'ok' : 'unavailable', service: 'supplier-gateway' });
     }
     if (req.method === 'POST' && pathname === WEBHOOK_PATH) return json(res, 200, await store.transport.receive(req));
@@ -82,18 +107,18 @@ function createSupplierGateway(options = {}) {
       tokens.delete(bearer);
       return json(res, 200, { ok: true });
     }
-    if (req.method === 'GET' && pathname === '/api/orders') return json(res, 200, { items: store.list() });
-    if (req.method === 'GET' && pathname === '/api/b2b/outbox') return json(res, 200, { items: store.transport.list() });
+    if (req.method === 'GET' && pathname === '/api/orders') return json(res, 200, { items: await store.list() });
+    if (req.method === 'GET' && pathname === '/api/b2b/outbox') return json(res, 200, { items: await store.transport.list() });
     const replay = /^\/api\/b2b\/outbox\/([^/]+)\/replay$/.exec(pathname);
     if (req.method === 'POST' && replay) {
-      store.transport.replay(replay[1]);
+      await store.transport.replay(replay[1]);
       return json(res, 200, { ok: true });
     }
     const order = /^\/api\/orders\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)(?:\/(respond|asns|invoices|claims))?$/.exec(pathname);
-    if (order && req.method === 'GET' && !order[3]) return json(res, 200, { item: store.getOrder(order[1], order[2]) });
+    if (order && req.method === 'GET' && !order[3]) return json(res, 200, { item: await store.getOrder(order[1], order[2]) });
     if (order?.[3] && req.method === 'POST') {
       const input = parseJson(await readBody(req));
-      return json(res, 202, { eventId: store.action(order[1], order[2], order[3], input) });
+      return json(res, 202, { eventId: await store.action(order[1], order[2], order[3], input) });
     }
     return json(res, 404, { error: { code: 'NOT_FOUND', message: 'Không tìm thấy chức năng.' } });
   }
@@ -114,9 +139,13 @@ function createSupplierGateway(options = {}) {
 
 if (require.main === module) {
   const port = Number(process.env.PORT || 4174);
-  const server = createSupplierGateway();
-  installShutdown(server, 'Supplier Gateway');
-  server.listen(port, process.env.HOST || '0.0.0.0', () => console.log(`Supplier Gateway listening on ${port}`));
+  Promise.resolve().then(() => createSupplierGateway()).then(server => {
+    installShutdown(server, 'Supplier Gateway');
+    server.listen(port, process.env.HOST || '0.0.0.0', () => console.log(`Supplier Gateway listening on ${port}`));
+  }).catch(error => {
+    console.error('Supplier Gateway startup failed:', error.code || error.name);
+    process.exitCode = 1;
+  });
 }
 
 module.exports = { createSupplierGateway };

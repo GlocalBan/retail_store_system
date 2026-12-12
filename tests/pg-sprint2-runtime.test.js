@@ -42,7 +42,11 @@ test('concurrent migrations serialize and match the actual initialized SQLite ca
         migratePostgres(first, track),
         migratePostgres(second, track),
       ]);
-      assert.deepEqual(versions.map((v) => v.length).sort(), [0, track === 'erp' ? 5 : 2]);
+      const leaseMigration = track === 'erp' ? '005_b2b_leases_and_restore.sql' : '003_gateway_leases_and_indexes.sql';
+      assert.deepEqual(versions.map((v) => v.length).sort(), [0, track === 'erp' ? 6 : 3]);
+      assert.deepEqual(versions.map((v) => v.filter(name => name !== leaseMigration).length).sort(),
+        [0, track === 'erp' ? 5 : 2]);
+      assert.equal(versions.flat().filter(name => name === leaseMigration).length, 1);
       if (track === 'erp') {
         assert.ok(versions.flat().includes('004_write_policies_and_sequences.sql'));
         assert.ok(versions.flat().includes('005_receipt_payable_sequence.sql'));
@@ -59,6 +63,8 @@ test('concurrent migrations serialize and match the actual initialized SQLite ca
         await first.queryMany(`SELECT table_name, column_name FROM information_schema.columns
         WHERE table_schema=current_schema() AND table_name <> 'schema_migrations'`)
       ).map((r) => [r.table_name, r.column_name]);
+      // Require every original SQLite column plus exactly the PG worker's two fencing fields.
+      expected.push(['b2b_outbox_events', 'lease_owner'], ['b2b_outbox_events', 'lease_expires_at']);
       assert.deepEqual(actual.sort(), expected.sort());
       const count = new Set(actual.map((r) => r[0])).size;
       assert.equal(count, track === 'erp' ? 64 : 7);
