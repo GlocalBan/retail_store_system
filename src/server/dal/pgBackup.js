@@ -18,7 +18,21 @@ function quote(name) {
   return '"' + name + '"';
 }
 
-async function catalog(tx) {
+const gatewayTables = new Map(
+  [
+    'gateway_orders',
+    'gateway_asns',
+    'gateway_invoices',
+    'gateway_debit_notes',
+    'b2b_inbox_events',
+    'b2b_outbox_events',
+    'runtime_readiness',
+  ].map((name) => [name, name]),
+);
+
+async function catalog(tx, migrationTrack) {
+  const gateway = migrationTrack === 'gateway';
+  const expected = gateway ? gatewayTables : tables;
   const rows = await tx.queryMany(`SELECT r.relname AS tab,a.attname AS name,t.typname AS type,
     a.attnum=ANY(pk.indkey) AS pk,r.relrowsecurity AND r.relforcerowsecurity AS forced,
     CASE WHEN a.attidentity <> '' THEN pg_get_serial_sequence(r.oid::regclass::text,a.attname) END AS seq
@@ -29,21 +43,29 @@ async function catalog(tx) {
     ORDER BY r.relname,a.attnum`);
   const nodes = new Map();
   for (const col of rows) {
-    if (!tables.has(col.tab)) throw new Error('Unexpected ERP table');
+    if (!expected.has(col.tab)) throw new Error('Unexpected application table');
     if (!nodes.has(col.tab))
       nodes.set(col.tab, {
         table: col.tab,
-        key: tables.get(col.tab),
+        key: expected.get(col.tab),
         columns: [],
         parents: new Set(),
       });
-    if (col.tab === 'users' && ['password_hash', 'supervisor_pin_hash'].includes(col.name))
+    if (
+      !migrationTrack &&
+      col.tab === 'users' &&
+      ['password_hash', 'supervisor_pin_hash'].includes(col.name)
+    )
       continue;
     nodes.get(col.tab).columns.push(col);
   }
   const protectedTables = new Set(rows.filter((c) => c.forced).map((c) => c.tab));
-  if (nodes.size !== 64 || rows.length !== 647 || protectedTables.size !== 46)
-    throw new Error('Unsupported ERP catalog');
+  if (
+    nodes.size !== (gateway ? 7 : 64) ||
+    rows.length !== (gateway ? 49 : 647) ||
+    (!gateway && protectedTables.size !== 46)
+  )
+    throw new Error('Unsupported application catalog');
   const edges =
     await tx.queryMany(`SELECT child.relname AS child, parent.relname AS parent FROM pg_constraint c
     JOIN pg_class child ON child.oid=c.conrelid JOIN pg_class parent ON parent.oid=c.confrelid
@@ -52,7 +74,7 @@ async function catalog(tx) {
   const ordered = [];
   while (nodes.size) {
     const next = [...nodes.values()].find((n) => [...n.parents].every((p) => !nodes.has(p)));
-    if (!next) throw new Error('Cyclic ERP references');
+    if (!next) throw new Error('Cyclic application references');
     ordered.push(next);
     nodes.delete(next.table);
   }
@@ -76,6 +98,11 @@ function project({ name, type, tab }) {
       "CASE WHEN token_hash ~ '^disabled:[0-9a-f]{64}$' THEN token_hash ELSE 'disabled:' || encode(sha256(convert_to(token_hash,'UTF8')),'hex') END AS " +
       col
     );
+  return projectValue({ name, type });
+}
+
+function projectValue({ name, type }) {
+  const col = quote(name);
   // pg's default Date decoder loses microseconds and depends on the host time zone.
   if (type === 'date') return 'to_char(' + col + ",'YYYY-MM-DD') AS " + col;
   if (type === 'timestamptz')
@@ -105,7 +132,7 @@ function resetParams(sequence, high) {
   return [sequence, used ? String(high) : '1', used];
 }
 
-async function resetSequences(tx, schema) {
+async function resetSequences(tx, schema, documentSequences = documents) {
   const targets = [];
   for (const { table, columns } of schema)
     for (const col of columns)
@@ -116,7 +143,7 @@ async function resetSequences(tx, schema) {
         );
         targets.push(resetParams(seq, high));
       }
-  for (const [table, prefix, sequence] of documents) {
+  for (const [table, prefix, sequence] of documentSequences) {
     const { high } = await tx.queryOne(
       'SELECT max(substring(id from $1)::bigint)::text AS high FROM ' + quote(table),
       ['^' + prefix + '([0-9]+)$'],
@@ -135,6 +162,10 @@ async function resetSequences(tx, schema) {
     await tx.execute('ALTER SEQUENCE ' + quote(params[0]) + ' RESTART WITH 1');
     await tx.queryOne('SELECT setval($1::regclass,$2::bigint,$3::boolean)', params);
   }
+  return {
+    identities: targets.length - documentSequences.length,
+    documents: documentSequences.length,
+  };
 }
 
 async function insertTable(tx, { table, columns }, rows) {
@@ -150,7 +181,7 @@ async function insertTable(tx, { table, columns }, rows) {
     ' FROM jsonb_populate_recordset(NULL::' +
     quote(table) +
     ',$1::jsonb)';
-  if (table === 'users') {
+  if (table === 'users' && !columns.some((c) => c.name === 'password_hash')) {
     // A historical stub cannot inherit another account's access or credentials.
     const select = columns.map(({ name }) => {
       if (name === 'status')
@@ -256,4 +287,15 @@ function translateError(error) {
   return new NghiepVuException('Không thể hoàn tất thao tác sao lưu.', 500, 'BACKUP_FAILED');
 }
 
-module.exports = { readSnapshot, restore, translateError, resetParams, documents };
+module.exports = {
+  readSnapshot,
+  restore,
+  translateError,
+  resetParams,
+  documents,
+  catalog,
+  quote,
+  projectValue,
+  insertTable,
+  resetSequences,
+};
