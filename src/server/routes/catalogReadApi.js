@@ -149,7 +149,7 @@ function createCatalogReadRouter(adapter, options = {}) {
       }
       const trade = b2b.match(req.method, url.pathname);
       if (trade?.op === 'webhook') {
-        if (b2b.transport.config) await ready();
+        await ready();
         return await b2b.handle(req, res, null, trade);
       }
       const posRoute = pos.match(req.method, url.pathname);

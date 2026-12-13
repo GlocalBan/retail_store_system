@@ -52,7 +52,13 @@ Webhook gửi ra ngoài dùng HTTPS. Máy chủ kiểm tra tất cả địa ch�
 | Gateway | `POST /api/orders/{branchId}/{purchaseId}/{respond,asns,invoices,claims}` | Phản hồi PO theo phiên bản, khai ASN, nộp hóa đơn gắn ASN, xử lý debit note. Trả `202` kèm `eventId` sau khi ghi vào outbox. |
 | Cả hai | `GET /api/b2b/outbox`, `POST /api/b2b/outbox/{eventId}/replay` | ERP giới hạn theo chi nhánh và quyền mua/duyệt. Gateway giới hạn theo phiên vận hành của đối tác. Gửi lại mục `DEAD_LETTER` giữ nguyên event ID. |
 
-Chữ ký có dạng `sha256=<hex>` của HMAC SHA-256 trên chuỗi timestamp, dấu chấm và byte thân yêu cầu gốc. Cửa sổ thời gian ±300 giây. Nội dung trùng được xác nhận `200` kèm `duplicate: true`. Cùng khóa với nội dung khác trả `409`. Chữ ký sai hoặc timestamp quá hạn trả `401`. [Giao thức](../src/server/b2b/protocol.js)
+### Hồ sơ kết nối và gửi lại
+
+Trên ERP, `ADMIN` trụ sở hoặc `MANAGER` trụ sở có `SUPPLIER_MANAGE` dùng `PUT /api/b2b/connections/{supplierCode}`. Mã này khớp `partnerId` trong điều khoản NCC. Gateway dùng phiên vận hành và chỉ nhận mã đối tác của chính nó. Gửi đầy đủ `endpointUrl`, `enabled`, `activeKeyId`, `activeSecret` (32–512 byte). Khi đổi khóa, cấu hình bên nhận trước với cả `graceKeyId`, `graceSecret`, `graceExpiresAt` (ISO có múi giờ). Sau khi chuyển bên gửi, bỏ bộ ba này hoặc chờ hết hạn. Không trả hai khóa bí mật. Chỉ dùng biến môi trường khi đối tác chưa có hồ sơ. Hồ sơ bị tắt chặn gửi và nhận.
+
+`GET /api/b2b/connections` và `GET /api/b2b/status` trên ERP trả `items` gồm cấu hình công khai và số lượng `queue`, `deadLetter`, `delivered` của chi nhánh. Mặc định `timeoutMs=4000`, `maxConcurrency=1`, `failureThreshold=3`, `cooldownMs=30000`. Mỗi worker duy trì mạch riêng cho mỗi hồ sơ. Khi `OPEN`, worker chờ hết thời gian nghỉ trước khi thử một sự kiện ở `HALF_OPEN`. Thành công đưa mạch về `CLOSED`. Thời gian thử lại bằng 80–100% thời gian lùi theo cấp số nhân. Gửi lại nhận `reason` tối đa 300 ký tự, mặc định “Gửi lại thủ công”. Thiếu quyền trả `403`, sai trạng thái trả `409`.
+
+Mỗi lần gửi có `X-B2B-Delivery-Id` mới. Với hồ sơ có `X-B2B-Key-Id`, ký `timestamp.keyId.deliveryId.` nối với byte thân gốc. Khóa không biết hoặc hết hạn trả `401`. Khi thiếu mã khóa, chỉ thử khóa chính với giao thức cũ. Chữ ký có dạng `sha256=<hex>` của HMAC SHA-256 trên chuỗi timestamp, dấu chấm và byte thân yêu cầu gốc. Cửa sổ thời gian ±300 giây. Nội dung trùng được xác nhận `200` kèm `duplicate: true`. Cùng khóa với nội dung khác trả `409`. Chữ ký sai hoặc timestamp quá hạn trả `401`. [Giao thức](../src/server/b2b/protocol.js)
 
 ## Phiên và vận hành trên PostgreSQL
 
@@ -89,13 +95,18 @@ ERP hỗ trợ các route webhook, điều khoản, outbox và phát lại ở b
 
 Gateway hỗ trợ các route trong bảng B2B trên cả hai engine. Header `X-B2B-Nonce` mang mã sự kiện đã ký trong thân yêu cầu, giữ nguyên khi thử lại. Bên nhận vẫn chấp nhận phiên bản 1.0 với các header bắt buộc cũ. [Kiểm thử hai dịch vụ](../tests/pg-sprint4-b2b-runtime.test.js)
 
-## Sao lưu ERP PostgreSQL trong Wave 4B
+## Thanh toán và phân công nhân viên
+
+- `GET /api/payables/{id}` trả `item.payments`. Danh sách trả `summary.overdueCount` theo ngày Việt Nam. `POST /api/payables/{id}/pay` nhận `amount` nguyên dương theo đồng, tùy chọn `paymentMethod`, `paymentRef`, `note`. Quá dư nợ trả `400`. Trùng tham chiếu đã bỏ khoảng trắng đầu cuối, không phân biệt hoa thường, trả `409`.
+- `PATCH /api/staff/{id}/branch` yêu cầu quản trị trụ sở có `STAFF_MANAGE`. Gửi `branchId` và `isHq` (mặc định `false`). Thành công trả `200` và vô hiệu phiên cũ. Tự đổi phạm vi hoặc cấp quyền trụ sở sai vai trò trả `403`, ca đang mở trả `409`, chi nhánh không hoạt động hoặc nhân viên không tồn tại trả `404`.
+
+## Sao lưu ERP PostgreSQL
 
 Cả hai endpoint yêu cầu JWT hợp lệ, vai trò `ADMIN` và quyền `BACKUP_MANAGE`. Thiếu quyền trả `403`. Tệp của từng engine có phiên bản riêng.
 
 | Yêu cầu | Kết quả |
 |---|---|
-| `GET /api/system/backup` | `200` với `schemaVersion=retailflow-postgres-v1`, `exportedAt`, `exportedBy`, `storeConfig`, `userStubs`, `counts`, `data` và `digest` SHA-256 trên JSON sắp khóa đệ quy, bỏ trường digest ngoài cùng |
+| `GET /api/system/backup` | `200` với `formatVersion=2`, `schemaVersion=v2.1.0`, `exportedAt`, `exportedBy`, `storeConfig`, `userStubs`, `counts`, `data` và `digest` SHA-256 trên JSON sắp khóa đệ quy, bỏ trường digest ngoài cùng |
 | `POST /api/system/restore` | Gửi nguyên bản JSON, tối đa 10 MiB. `200` trả `counts`, `totalRows`, `storeConfig`, `restoredAt`. Sai phiên bản, digest hoặc khóa ngoại trả `400`. Bảng đang bị khóa hoặc worker còn lượt gửi hiệu lực trả `409` |
 
 SHA-256 giúp phát hiện thay đổi tệp. Chỉ phục hồi bản sao từ nguồn tin cậy vì người sửa tệp có thể tính lại digest. Tệp chứa dữ liệu cá nhân và sổ giao dịch. Lưu trữ có kiểm soát truy cập và mã hóa. Mật khẩu và PIN không được xuất. [Kiểm thử hợp đồng](../tests/pg-sprint4-backup-runtime.test.js)

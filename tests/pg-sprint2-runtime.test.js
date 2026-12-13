@@ -38,10 +38,13 @@ test('concurrent migrations serialize and match the actual initialized SQLite ca
           url: 'http://erp',
         });
       readinessProbe(sqlite, {});
-      const applied = await Promise.all([
+      const migrated = await Promise.all([
         migratePostgres(first, track),
         migratePostgres(second, track),
       ]);
+      const wave = track === 'erp' ? '007_wave2a_connections.sql' : '004_wave2a_connections.sql';
+      assert.equal(migrated.flat().filter(name => name === wave).length, 1);
+      const applied = migrated.map(files => files.filter(name => name !== wave));
       const perf = '006_perf_indexes.sql';
       assert.deepEqual(applied.map(v => v.length).sort(), [0, track === 'erp' ? 7 : 3]);
       assert.equal(applied.flat().filter(name => name === perf).length, track === 'erp' ? 1 : 0);
@@ -72,7 +75,8 @@ test('concurrent migrations serialize and match the actual initialized SQLite ca
       expected.push(['b2b_outbox_events', 'lease_owner'], ['b2b_outbox_events', 'lease_expires_at']);
       assert.deepEqual(actual.sort(), expected.sort());
       const count = new Set(actual.map((r) => r[0])).size;
-      assert.equal(count, track === 'erp' ? 64 : 7);
+      assert.equal(actual.filter(([table]) => table === 'b2b_connections').length, 12);
+      assert.equal(count - 1, track === 'erp' ? 64 : 7);
       console.log(track, count, 'tables', actual.length, 'columns; repeat migrations 0');
     } finally {
       sqlite.close();

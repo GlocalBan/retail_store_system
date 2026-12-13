@@ -116,6 +116,7 @@ function verifyCluster(migration) {
     compose([...probe, 'node', '--test', 'tests/pg-wave1-defensive-runtime.test.js']);
     compose([...probe, 'node', '--test', 'tests/pg-sprint4-b2b-runtime.test.js']);
     compose([...probe, 'node', '--test', 'tests/pg-sprint4-backup-runtime.test.js']);
+    compose([...probe, 'node', '--test', 'tests/pg-wave2a-runtime.test.js']);
     // Sprint 1 creates its own non-ERP entries table. Keep the catalog pristine for backup.
     compose(probe);
     console.log('Node probe exited 0');

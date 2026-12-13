@@ -28,7 +28,7 @@ function migrateErpB2b(db, ensureColumn) {
   ensureColumn('purchase_receipt_items', 'b2b_qc_override', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('supplier_payables', 'b2b_match_status', "TEXT CHECK (b2b_match_status IN ('MATCHED','VARIANCE_HOLD','DISPUTED'))");
 
-  createTransportTables(db);
+  createTransportTables(db, ensureColumn);
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_suppliers_b2b_partner ON suppliers(b2b_partner_code)
       WHERE b2b_partner_code IS NOT NULL;

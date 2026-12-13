@@ -1,4 +1,5 @@
 'use strict';
+const connections = require('../b2b/connections');
 const { readPage } = require('../bll/pagination');
 const { createRepositories } = require('../dal/repositories.js');
 const { branchDatabase, currentBranch, withBranchScope } = require('../dal/branchScope.js');
@@ -64,10 +65,22 @@ function createApiRouter(storage, options = {}) {
         return sendJson(res, 200, { items: b2b.transport.list(currentBranch()) });
       }
 
+      if (method === 'GET' && ['/api/b2b/connections', '/api/b2b/status'].includes(pathname)) {
+        connections.manager(authenticate(req));
+        return sendJson(res, 200, await connections.status(b2b.transport, storage, currentBranch()));
+      }
+      const profile = /^\/api\/b2b\/connections\/([^/]+)$/.exec(pathname);
+      if (method === 'PUT' && profile) {
+        connections.manager(authenticate(req));
+        const row = await connections.validateProfile(b2b.transport, profile[1], await readJsonBody(req));
+        connections.manager(authenticate(req));
+        return sendJson(res, 200, { item: await connections.saveProfile(storage, row) });
+      }
+
       const replayMatch = /^\/api\/b2b\/outbox\/([^/]+)\/replay$/.exec(pathname);
       if (replayMatch && method === 'POST') {
         const auth = authorize(req, 'PURCHASE_APPROVE');
-        b2b.transport.replay(replayMatch[1], currentBranch());
+        b2b.transport.replay(replayMatch[1], currentBranch(), connections.replayAudit(auth.user, await readJsonBody(req)));
         repos.auditLogs.append({ actor: auth.user, action: 'B2B_OUTBOX_REPLAY', entityType: 'B2bEvent', entityId: replayMatch[1] });
         return sendJson(res, 200, { ok: true });
       }

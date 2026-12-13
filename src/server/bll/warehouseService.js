@@ -2317,65 +2317,70 @@ class WarehouseService {
   }
 
   getPayable(id) {
-    const found = this.repos.supplierOps.findPayableById(id);
+    return this.runPurchaseSteps(() => this.getPayableSteps(id));
+  }
+
+  *getPayableSteps(id) {
+    const found = yield this.repos.supplierOps.findPayableById(id);
     if (!found) throw new NotFoundException(`Không tìm thấy phiếu công nợ NCC mã "${id}".`);
     return this._toPayableDto(found);
   }
 
   recordSupplierPayment(actor, payableId, input = {}, options = {}) {
-    const updated = withTransaction(this.db, () => {
-      const pay = this.repos.supplierOps.findPayableById(payableId);
-      if (!pay) throw new NotFoundException(`Không tìm thấy phiếu công nợ NCC mã "${payableId}".`);
-      assertRule(!pay.b2b_match_status || pay.b2b_match_status === 'MATCHED',
-        'Công nợ đang chờ đối chiếu hóa đơn hoặc xử lý sai lệch.', 409, 'MATCH_VARIANCE_HOLD');
-      const balance = Number(pay.balance_amount) || 0;
-      assertRule(balance > 0, `Công nợ "${payableId}" đã thanh toán đủ, không còn dư nợ.`, 400);
+    return this.runOpsTransaction(() => this.paymentSteps(actor, payableId, input, options));
+  }
 
-      const amount = parsePositiveInt(input?.amount, 'Số tiền thanh toán NCC');
+  *paymentSteps(actor, payableId, input, options) {
+    const pay = yield this.repos.supplierOps.findPayableById(payableId, true);
+    if (!pay) throw new NotFoundException(`Không tìm thấy phiếu công nợ NCC mã "${payableId}".`);
+    assertRule(!pay.b2b_match_status || pay.b2b_match_status === 'MATCHED',
+      'Công nợ đang chờ đối chiếu hóa đơn hoặc xử lý sai lệch.', 409, 'MATCH_VARIANCE_HOLD');
+    const balance = Number(pay.balance_amount) || 0;
+    assertRule(balance > 0, `Công nợ "${payableId}" đã thanh toán đủ, không còn dư nợ.`, 400);
+
+    const amount = parsePositiveInt(input?.amount, 'Số tiền thanh toán NCC');
+    assertRule(
+      amount <= balance,
+      `Số tiền thanh toán (${amount.toLocaleString('vi-VN')} ₫) vượt quá dư nợ hiện tại (${balance.toLocaleString('vi-VN')} ₫).`,
+      400,
+    );
+    const paymentMethod = String(input?.paymentMethod ?? input?.method ?? 'BANK_TRANSFER').trim().toUpperCase();
+    const paymentRef = String(input?.paymentRef ?? input?.referenceNo ?? '').trim();
+    const note = String(input?.note || '').trim();
+
+    // F-06E: Enforce idempotency on non-empty paymentRef (case-insensitive & trimmed)
+    if (paymentRef.length > 0) {
+      const dup = yield this.repos.supplierOps.findPaymentByRef(paymentRef);
       assertRule(
-        amount <= balance,
-        `Số tiền thanh toán (${amount.toLocaleString('vi-VN')} ₫) vượt quá dư nợ hiện tại (${balance.toLocaleString('vi-VN')} ₫).`,
-        400,
+        !dup,
+        `Mã tham chiếu thanh toán "${paymentRef}" đã được sử dụng cho giao dịch "${dup?.id}" (công nợ ${dup?.payable_id}). Nghiêm cấm thanh toán trùng lặp (F-06E).`,
+        409,
+        'DUPLICATE_PAYMENT_REF',
       );
-      const paymentMethod = String(input?.paymentMethod ?? input?.method ?? 'BANK_TRANSFER').trim().toUpperCase();
-      const paymentRef = String(input?.paymentRef ?? input?.referenceNo ?? '').trim();
-      const note = String(input?.note || '').trim();
+    }
 
-      // F-06E: Enforce idempotency on non-empty paymentRef (case-insensitive & trimmed)
-      if (paymentRef.length > 0) {
-        const dup = this.repos.supplierOps.findPaymentByRef(paymentRef);
-        assertRule(
-          !dup,
-          `Mã tham chiếu thanh toán "${paymentRef}" đã được sử dụng cho giao dịch "${dup?.id}" (công nợ ${dup?.payable_id}). Nghiêm cấm thanh toán trùng lặp (F-06E).`,
-          409,
-          'DUPLICATE_PAYMENT_REF',
-        );
-      }
-
-      const afterPay = this.repos.supplierOps.recordPayment({
-        payableId,
-        amount,
-        paymentMethod,
-        paymentRef,
-        createdBy: actor.id,
-        note,
-      });
-
-      this.repos.auditLogs.append({
-        actor,
-        action: 'PAYABLE_PAYMENT',
-        entityType: 'SupplierPayable',
-        entityId: payableId,
-        detail: `Thanh toán công nợ NCC ${payableId} (${pay.supplier_name}): ${amount.toLocaleString('vi-VN')} ₫, dư nợ còn ${Number(afterPay.balance_amount).toLocaleString('vi-VN')} ₫`,
-        after: { amount, paymentMethod, paymentRef, balanceAfter: afterPay.balance_amount, status: afterPay.status },
-      });
-
-      if (typeof options._beforeCommitHook === 'function') {
-        options._beforeCommitHook();
-      }
-      return afterPay;
+    const afterPay = yield this.repos.supplierOps.recordPayment({
+      payableId,
+      amount,
+      paymentMethod,
+      paymentRef,
+      createdBy: actor.id,
+      note,
     });
-    return this._toPayableDto(updated);
+
+    yield this.repos.auditLogs.append({
+      actor,
+      action: 'PAYABLE_PAYMENT',
+      entityType: 'SupplierPayable',
+      entityId: payableId,
+      detail: `Thanh toán công nợ NCC ${payableId} (${pay.supplier_name}): ${amount.toLocaleString('vi-VN')} ₫, dư nợ còn ${Number(afterPay.balance_amount).toLocaleString('vi-VN')} ₫`,
+      after: { amount, paymentMethod, paymentRef, balanceAfter: afterPay.balance_amount, status: afterPay.status },
+    });
+
+    if (typeof options._beforeCommitHook === 'function') {
+      options._beforeCommitHook();
+    }
+    return this._toPayableDto(afterPay);
   }
 
   _resolveBatchSupplierId(batch, product) {

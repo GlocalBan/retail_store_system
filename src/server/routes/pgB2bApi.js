@@ -1,4 +1,5 @@
 'use strict';
+const connections = require('../b2b/connections');
 
 const { transportConfig, WEBHOOK_PATH } = require('../b2b/protocol');
 const { PgTransport } = require('../b2b/pgTransport');
@@ -21,9 +22,19 @@ class TradeWarehouse extends WarehouseService {
 }
 
 function match(method, path) {
+  const staff = /^\/api\/staff\/([^/]+)\/branch$/.exec(path);
+  if (staff && method === 'PATCH') return { op: 'assign', permission: 'STAFF_MANAGE', id: staff[1] };
+  const pay = /^\/api\/payables\/([^/]+)\/pay$/.exec(path);
+  if (pay && method === 'POST') return { op: 'pay', permission: 'PAYABLE_MANAGE', id: decodeURIComponent(pay[1]) };
+  const payable = /^\/api\/payables\/([^/]+)$/.exec(path);
+  if (payable && method === 'GET') return { op: 'payables', permission: 'PAYABLE_MANAGE', id: payable[1] && decodeURIComponent(payable[1]) };
   if (method === 'POST' && path === WEBHOOK_PATH) return { op: 'webhook' };
   if (method === 'GET' && path === '/api/b2b/outbox')
     return { op: 'list', permission: 'PURCHASE_CREATE' };
+  if (method === 'GET' && ['/api/b2b/connections', '/api/b2b/status'].includes(path))
+    return { op: 'connections', permission: null };
+  const profile = /^\/api\/b2b\/connections\/([^/]+)$/.exec(path);
+  if (method === 'PUT' && profile) return { op: 'connection', permission: null, id: profile[1] };
   const replay = /^\/api\/b2b\/outbox\/([^/]+)\/replay$/.exec(path);
   if (method === 'POST' && replay)
     return { op: 'replay', permission: 'PURCHASE_APPROVE', id: replay[1] };
@@ -78,23 +89,46 @@ function createPgB2bApi(adapter, { authorizePg, resolveRegister }, options) {
 
   async function handle(req, res, payload, { op, permission, id }) {
     if (op === 'webhook') return sendJson(res, 200, await transport.receive(req));
-    const body = req.method !== 'GET' && op !== 'replay' ? await readJsonBody(req) : {};
+    const body = req.method !== 'GET' ? await readJsonBody(req) : {};
     assertRule(
       body && typeof body === 'object' && !Array.isArray(body),
       'Dữ liệu không hợp lệ.',
       400,
     );
+    let profile;
+    if (op === 'connection') {
+      const auth = await adapter.transaction(tx => authorizePg(tx, req, payload, permission));
+      connections.manager(auth);
+      profile = await connections.validateProfile(transport, id, body);
+    }
     const result = await adapter.transaction(async (outer) => {
       if (req.method === 'GET')
         await outer.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
-      const { user, branchId } = await authorizePg(outer, req, payload, permission);
+      const { user, permissions, branchId } = await authorizePg(outer, req, payload, permission);
       return withBranchScope(adapter, { tx: outer, branchId }, async (tx) => {
         await resolveRegister(tx, req, branchId);
         await tx.queryOne("SELECT set_config('app.authenticated_subject',$1,true)", [user.id]);
+        if (op === 'assign') {
+          const { BranchService } = require('../bll/branchService');
+          const { assignmentRepositories } = require('../dal/pgSettlement');
+          const service = new BranchService(tx, assignmentRepositories(tx));
+          return { item: await runPostgresSteps(() => service.assignSteps(user, id, body)) };
+        }
+        if (op === 'pay' || op === 'payables') {
+          const { settlementRepositories } = require('../dal/pgSettlement');
+          const service = new TradeWarehouse(tx, settlementRepositories(tx, branchId));
+          if (op === 'pay') return { item: await service.recordSupplierPayment(user, id, body) };
+          return { item: await service.getPayable(id) };
+        }
         const { repos, b2b, warehouse } = services(tx, branchId);
+        if (op === 'connection' || op === 'connections') {
+          connections.manager({ user, permissions });
+          return profile ? { item: await connections.saveProfile(tx, profile) } :
+            connections.status(transport, tx, branchId);
+        }
         if (op === 'list') return { items: await transport.list(branchId, tx) };
         if (op === 'replay') {
-          await transport.replay(id, branchId, tx);
+          await transport.replay(id, branchId, tx, connections.replayAudit(user, body));
           await repos.auditLogs.append({
             actor: user,
             action: 'B2B_OUTBOX_REPLAY',

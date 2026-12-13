@@ -62,20 +62,22 @@ class BranchService {
   }
 
   assignStaff(actor, userId, input) {
+    return require('../dal/transactionSteps').runSqliteSteps(this.db, () => this.assignSteps(actor, userId, input));
+  }
+
+  *assignSteps(actor, userId, input) {
     this.requireHeadquartersAdmin(actor);
     assertRule(userId !== actor.id, 'Quản trị viên không được tự thay đổi phạm vi truy cập.', 403);
     const branchId = String(input?.branchId || '').trim();
     const isHq = input?.isHq === true;
-    return withTransaction(this.db, () => {
-      const user = this.repos.users.findById(userId);
-      assertRule(user && this.repos.branches.findActive(branchId), 'Nhân viên hoặc chi nhánh không tồn tại.', 404);
-      assertRule(!isHq || HQ_ROLES.has(user.role_code), 'Vai trò này không được phép truy cập nhiều chi nhánh.', 403);
-      assertRule(!this.repos.shifts.findOpenAnywhere(userId), 'Cần chốt ca của nhân viên trước khi đổi chi nhánh.', 409);
-      this.repos.branches.assignUser(userId, branchId, isHq);
-      this.repos.auditLogs.append({ actor, action: 'STAFF_BRANCH_ASSIGN', entityType: 'User', entityId: userId,
-        before: { branchId: user.branch_id, isHq: Boolean(user.is_hq) }, after: { branchId, isHq } });
-      return { branchId, isHq };
-    });
+    const user = yield this.repos.users.findById(userId);
+    assertRule(user && (yield this.repos.branches.findActive(branchId)), 'Nhân viên hoặc chi nhánh không tồn tại.', 404);
+    assertRule(!isHq || HQ_ROLES.has(user.role_code), 'Vai trò này không được phép truy cập nhiều chi nhánh.', 403);
+    assertRule(!(yield this.repos.shifts.findOpenAnywhere(userId)), 'Cần chốt ca của nhân viên trước khi đổi chi nhánh.', 409);
+    yield this.repos.branches.assignUser(userId, branchId, isHq);
+    yield this.repos.auditLogs.append({ actor, action: 'STAFF_BRANCH_ASSIGN', entityType: 'User', entityId: userId,
+      before: { branchId: user.branch_id, isHq: Boolean(user.is_hq) }, after: { branchId, isHq } });
+    return { branchId, isHq };
   }
 
   requireHeadquartersAdmin(actor) {

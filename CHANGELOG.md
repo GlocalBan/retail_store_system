@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Wave 2A · Nhà cung cấp và phục hồi PostgreSQL
+
+- Khôi phục bản sao ERP v2.0.0 vào v2.1.0, giữ khóa kết nối tại đích và đặt lại số chứng từ trong cùng giao dịch.
+- Tách hàng đợi theo đối tác, cho phép xoay khóa có thời hạn chuyển tiếp và ghi người gửi lại cùng lý do.
+- PostgreSQL hỗ trợ thanh toán công nợ từng phần, xem lịch sử và chuyển chi nhánh nhân viên sau khi chốt ca.
+
 ### Bảo vệ API và xử lý khi hệ thống bận
 
 - Giới hạn JSON ở 64 tầng, loại bỏ khóa nguyên mẫu và trả HTTP 413 khi vượt giới hạn, kể cả phục hồi dữ liệu.
