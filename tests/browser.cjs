@@ -1243,6 +1243,184 @@ async function main() {
     const dock = server.db.prepare(`SELECT g.branch_id, g.status FROM purchase_receipts g
       JOIN purchase_asns a ON a.id = g.b2b_asn_id WHERE a.asn_no = ?`).get('ASNBROWSER');
     assert.deepEqual({ ...dock }, { branch_id: 'CN01', status: 'ChoDuyet' });
+    // ─── WAVE 3 (#47): UX/UI, POS Speed-First, B2B Console, Pagination & WCAG 2.2 AA ───
+    const wave3ConsoleErrors = [];
+    ws.addEventListener('message', (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
+        wave3ConsoleErrors.push(msg.params.args?.map((a) => a.value ?? a.description).join(' ') || 'console.error');
+      }
+    });
+    await command('Runtime.enable');
+    const auditWave3Ui = async (label) => {
+      const res = await evaluate(`(() => {
+        const parseRgba = (s) => {
+          const m = /rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/.exec(s || '');
+          return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])] : [0, 0, 0, 0];
+        };
+        const blend = (fg, bg) => {
+          const a = fg[3];
+          return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
+        };
+        const effBg = (el) => {
+          const layers = [];
+          for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+            const bg = parseRgba(getComputedStyle(cur).backgroundColor);
+            if (bg[3] > 0) layers.push(bg);
+          }
+          let out = [255, 255, 255, 1];
+          for (let i = layers.length - 1; i >= 0; i--) out = blend(layers[i], out);
+          return out;
+        };
+        const lum = ([r, g, b]) => {
+          const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+          return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+        };
+        const contrast = (a, b) => {
+          const la = lum(a), lb = lum(b);
+          return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+        };
+        const visible = (el) => {
+          if (!el || el.closest('[hidden], .sr-only')) return false;
+          const cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+          const r = el.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        };
+        const overflow = document.documentElement.scrollWidth > window.innerWidth || document.body.scrollWidth > window.innerWidth;
+        const missingNames = [];
+        for (const el of document.querySelectorAll('#root button, #root a[href], #root input:not([type="hidden"]), #root select, #root textarea, dialog[open] button, dialog[open] input:not([type="hidden"]), dialog[open] select, dialog[open] textarea')) {
+          if (!visible(el) || el.disabled) continue;
+          const a = el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || '';
+          const lb = el.getAttribute('aria-labelledby') ? (document.getElementById(el.getAttribute('aria-labelledby'))?.innerText || '') : '';
+          const pl = el.closest('label')?.innerText || '';
+          const tx = (el.innerText || '').trim();
+          if (![a, lb, pl, tx].some((v) => v.trim().length > 0)) missingNames.push(el.tagName + ':' + (el.dataset.action || el.name || el.id || 'unnamed'));
+        }
+        const nonTabular = [];
+        for (const el of document.querySelectorAll('#root .money, dialog[open] .money')) {
+          if (visible(el) && !getComputedStyle(el).fontVariantNumeric.includes('tabular-nums')) nonTabular.push(el.textContent.trim());
+        }
+        const contrastFails = [];
+        for (const el of document.querySelectorAll('#root button, #root a, #root th, #root td, #root label, #root h1, #root h2, #root h3, #root p, #root span, #root strong, #root small, dialog[open] button, dialog[open] label, dialog[open] th, dialog[open] td, dialog[open] p, dialog[open] span, dialog[open] strong')) {
+          if (!visible(el) || el.disabled || el.closest(':disabled')) continue;
+          if (![...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim().length > 0)) continue;
+          const cs = getComputedStyle(el);
+          const bg = effBg(el);
+          const fg = blend(parseRgba(cs.color), bg);
+          const r = contrast(fg, bg);
+          const fs = parseFloat(cs.fontSize) || 13;
+          const fw = Number(cs.fontWeight) || 400;
+          const req = (fs >= 24 || (fs >= 18.66 && fw >= 700)) ? 3.0 : 4.5;
+          if (r < req) contrastFails.push({ tag: el.tagName, cls: el.className, text: el.textContent.trim().slice(0, 24), ratio: Number(r.toFixed(2)), req });
+        }
+        return { overflow, innerWidth: window.innerWidth, scrollWidth: document.documentElement.scrollWidth, missingNames, nonTabular, contrastFails: contrastFails.slice(0, 8) };
+      })()`);
+      assert.equal(res.overflow, false, `${label}: horizontal overflow ${res.scrollWidth} > ${res.innerWidth}`);
+      assert.deepEqual(res.missingNames, [], `${label}: unlabeled interactive controls`);
+      assert.deepEqual(res.nonTabular, [], `${label}: .money missing tabular-nums`);
+      assert.deepEqual(res.contrastFails, [], `${label}: WCAG 2.2 AA contrast failure`);
+    };
+
+    // Seed B2B connection + IN_PROGRESS + DEAD_LETTER outbox rows for Console verification
+    server.db.prepare(`INSERT OR REPLACE INTO b2b_connections (supplier_code, endpoint_url, enabled, timeout_ms, max_concurrency, active_key_id, active_secret, grace_key_id, grace_secret, grace_expires_at, failure_threshold, cooldown_ms)
+      VALUES ('NCC001', 'http://supplier-gateway', 1, 4000, 2, 'k-browser-main', ?, 'k-browser-prev', ?, datetime('now', '+2 days'), 3, 30000)`)
+      .run(secret, secret + '-old');
+    server.db.prepare(`INSERT OR IGNORE INTO b2b_outbox_events (event_id, branch_id, partner_id, idempotency_key, correlation_id, event_type, raw_body, status, attempts, next_attempt_at, last_error, created_at, delivery_id)
+      VALUES
+        ('evt-br-prog', 'CN01', 'NCC001', 'ik-br-1', 'CORR-BR-PROG', 'PO_SENT', '{}', 'IN_PROGRESS', 1, 0, NULL, datetime('now', '-2 minutes'), 'del-br-1'),
+        ('evt-br-dlq', 'CN01', 'NCC001', 'ik-br-2', 'CORR-BR-DLQ', 'PO_SENT', '{}', 'DEAD_LETTER', 5, 0, 'HTTP 502 Browser Test', datetime('now', '-10 minutes'), 'del-br-2')`).run();
+
+    // 1. POS Speed-First Keyboard Flow & Focus Discipline
+    await evaluate(`navigate('pos')`);
+    await check(`apiState.productsLoaded && !!document.querySelector('#filter-pos')`, 'POS ready for keyboard scan');
+    await evaluate(`(() => { const el = document.querySelector('#filter-pos'); el.focus(); el.value = 'SP001'; el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+    await check(`posCart.items.some(i => i.productId === 'SP001') && document.activeElement?.id === 'filter-pos'`, 'Enter scan adds item and preserves #filter-pos focus');
+    await check(`!!document.querySelector('.pos-shortcut-bar') && !!document.querySelector('[data-action="hold"] .kbd-hint') && !!document.querySelector('[data-action="checkout"] .kbd-hint')`, 'POS shortcut hints rendered');
+
+    // 2. B2B Supplier Console, Restock -> Draft PO, Payables History & Multi-Breakpoint A11y
+    server.db.prepare("UPDATE products SET stock_qty = 1 WHERE id = 'SP002'").run();
+    await evaluate(`purchasesTab = 'pos'; navigate('purchases')`);
+    await check(`!!document.querySelector('[data-action="restock-draft-po-modal"]')`, 'Restock 1-click Draft PO button visible');
+    await click('[data-action="restock-draft-po-modal"]');
+    await check(`!!document.querySelector('#restock-po-form')`, 'Restock Draft PO modal opens');
+    await submit('restock-po-form');
+    await check(`!document.querySelector('#restock-po-form') && !!document.querySelector('#modal')`, 'Restock creates Draft PO and opens PO detail');
+    await click('[data-action="close-modal"]');
+
+    await click('[data-action="purchases-tab"][data-tab="payables"]');
+    await check(`apiState.payablesLoaded && !!document.querySelector('[data-action="payable-detail"]')`, 'Payables detail/history button rendered');
+    await click('[data-action="payable-detail"]');
+    await check(`document.querySelector('#modal')?.textContent.includes('Lịch sử thanh toán')`, 'Payables detail modal shows payment history');
+    await click('[data-action="close-modal"]');
+
+    await click('[data-action="purchases-tab"][data-tab="b2b-console"]');
+    await check(`apiState.b2bLoaded && document.querySelectorAll('.b2b-kpi-card').length === 4`, 'B2B Supplier Console KPI strip rendered');
+    await check(`document.querySelector('#content')?.textContent.includes('k-browser-main') && !document.querySelector('#content')?.textContent.includes(${JSON.stringify(secret)})`, 'B2B Console displays masked key rotation without exposing secret');
+    await click('[data-action="b2b-subtab"][data-subtab="lifecycle"]');
+    await check(`document.querySelectorAll('.b2b-lifecycle').length >= 1`, 'B2B lifecycle tracker rendered');
+    await click('[data-action="b2b-subtab"][data-subtab="queue"]');
+    await check(`document.querySelector('#content')?.textContent.includes('Đang gửi') && document.querySelector('#content')?.textContent.includes('Cần xử lý')`, 'B2B queue renders IN_PROGRESS and DEAD_LETTER badges');
+    await click('[data-action="b2b-replay-modal"][data-id="evt-br-dlq"]');
+    await fill('#b2b-replay-form [name="reason"]', 'Kiểm thử Wave 3');
+    await submit('b2b-replay-form');
+    await check(`!document.querySelector('#b2b-replay-form')`, 'DLQ replay modal submits audited reason cleanly');
+    const replayedRow = server.db.prepare("SELECT replayed_by, replay_reason FROM b2b_outbox_events WHERE event_id = 'evt-br-dlq'").get();
+    assert.equal(replayedRow.replayed_by, 'NV002');
+    assert.equal(replayedRow.replay_reason, 'Kiểm thử Wave 3');
+
+    // 3. >200-Row Server Pagination Controls on Orders
+    const insertOrder = server.db.prepare(`INSERT INTO orders (id, customer_id, cashier_id, discount_mode, subtotal, invoice_discount, points_redeemed, points_discount, points_earned, point_value_snapshot, tax_rate, tax_amount, total_amount, payment_method, cash_received, cash_change, payment_ref, status, note, created_at, branch_id, register_id)
+      VALUES (?, 'KH001', 'NV002', 'NONE', 10000, 0, 0, 0, 0, 0, 0, 0, 10000, 'CASH', 10000, 0, '', 'DaThanhToan', 'Seed >200', ?, 'CN01', 'POS-01')`);
+    server.db.exec('BEGIN');
+    try {
+      for (let i = 1; i <= 205; i++) {
+        const id = 'HD-P-' + String(i).padStart(4, '0');
+        const ts = new Date(Date.now() - i * 1000).toISOString();
+        insertOrder.run(id, ts);
+      }
+      server.db.exec('COMMIT');
+    } catch (err) {
+      server.db.exec('ROLLBACK');
+      throw err;
+    }
+    await evaluate(`navigate('orders')`);
+    await check(`apiState.ordersLoaded && apiState.orders.length === 200 && apiState.serverMeta.orders?.hasMore === true`, '>200-row orders page 1 loaded at 200-row server cap');
+    await evaluate(`pagination.orders = 20; render();`);
+    await click('[data-action="paginate"][data-key="orders"][data-delta="1"]');
+    await check(`apiState.serverPages.orders === 2 && apiState.orders.length >= 5`, '>200-row pagination fetches server page 2 cleanly');
+
+    // 4. Multi-Breakpoint (1440 / 1024 / 768) + WCAG 2.2 AA Check (quanly: pos & purchases)
+    for (const width of [1440, 1024, 768]) {
+      await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await evaluate(`navigate('pos')`);
+      await check(`apiState.productsLoaded && !apiState.loading.pos`, `POS loaded at ${width}px`);
+      await auditWave3Ui(`pos-${width}px`);
+      await evaluate(`purchasesTab = 'b2b-console'; navigate('purchases')`);
+      await check(`apiState.b2bLoaded && !apiState.loading.b2b`, `B2B Console loaded at ${width}px`);
+      await auditWave3Ui(`b2b-console-${width}px`);
+    }
+
+    // 5. Audit Logs Filter, Export CSV/JSON & Multi-Breakpoint Check (admin)
+    await switchUser('admin');
+    await evaluate(`navigate('audit-logs')`);
+    await check(`apiState.auditLogsLoaded && !!document.querySelector('[data-action="audit-export-csv"]') && !!document.querySelector('[data-action="audit-export-json"]')`, 'Audit Log export buttons visible for admin');
+    await evaluate(`(() => { const sel = document.querySelector('#filter-auditEntityType'); sel.value = 'B2bEvent'; sel.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await check(`!apiState.loading.auditLogs && document.querySelector('#content')?.textContent.includes('B2B_OUTBOX_REPLAY')`, 'Audit Log filtered by B2bEvent shows B2B_OUTBOX_REPLAY');
+    const exportStatuses = await evaluate(`(async () => {
+      const h = { Authorization: 'Bearer ' + getAuthToken() };
+      const r1 = await fetch('/api/audit-logs/export?format=csv&entityType=B2bEvent', { headers: h });
+      const r2 = await fetch('/api/audit-logs/export?format=json&entityType=B2bEvent', { headers: h });
+      return [r1.status, r2.status];
+    })()`);
+    assert.deepEqual(exportStatuses, [200, 200], 'Audit Log CSV and JSON export return 200');
+    for (const width of [1440, 1024, 768]) {
+      await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      await auditWave3Ui(`audit-logs-${width}px`);
+    }
+    await command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    assert.deepEqual(wave3ConsoleErrors, [], 'Zero console errors during Wave 3 checks');
+    console.log('PASS Wave 3 UX/UI, POS Speed-First, B2B Console, >200-row Pagination & WCAG 2.2 AA (1440/1024/768px)');
     assert.deepEqual(errors, [], 'No uncaught browser errors');
     console.log('PASS no uncaught browser errors');
     console.log('Screenshots saved to preview/.');

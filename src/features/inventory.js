@@ -260,7 +260,7 @@ function inventoryView() {
       }
       ${
         apiState.loading.stockMovements && !apiState.stockMovementsLoaded
-          ? '<div class="panel-body"><div class="note">Đang tải dữ liệu Thẻ kho từ CSDL…</div></div>'
+          ? loadingBlock('Đang tải dữ liệu Thẻ kho…')
           : table(
               ['Thời gian', 'Sản phẩm / SKU', 'Mã lô', 'Tồn trước', 'Biến động', 'Tồn sau', 'Loại CT', 'Mã CT', 'Người TH', 'Ghi chú'],
               (ledger.items || []).map(
@@ -289,9 +289,9 @@ function inventoryView() {
             `<div class="table-foot">
               <span>Tổng ${number(ledger.total || 0)} dòng thẻ kho</span>
               <div class="row gap8">
-                ${action('stock-movements-page', '←', '', 'small', `data-delta="-1" ${(ledger.page || 1) <= 1 ? 'disabled' : ''}`)}
+                ${action('stock-movements-page', '← Trước', '', 'small', `data-delta="-1" aria-label="Trang trước" ${(ledger.page || 1) <= 1 ? 'disabled' : ''}`)}
                 <span>Trang ${ledger.page || 1} / ${ledger.totalPages || 1}</span>
-                ${action('stock-movements-page', '→', '', 'small', `data-delta="1" ${(ledger.page || 1) >= (ledger.totalPages || 1) ? 'disabled' : ''}`)}
+                ${action('stock-movements-page', 'Sau →', '', 'small', `data-delta="1" aria-label="Trang sau" ${(ledger.page || 1) >= (ledger.totalPages || 1) ? 'disabled' : ''}`)}
               </div>
             </div>`
       }`;

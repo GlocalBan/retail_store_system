@@ -8,9 +8,14 @@ function restockSuggestionsHTML() {
     <div class="panel-head">
       <div>
         <h2>Gợi ý nhập hàng sắp hết (BR-01)</h2>
-        <p class="sub">${items.length} mặt hàng đang có tồn kho &le; ngưỡng tối thiểu · Chọn để lập phiếu nhập nháp (Draft) ngay</p>
+        <p class="sub">${items.length} mặt hàng đang có tồn kho &le; ngưỡng tối thiểu · Tạo nhanh PO nháp (cần Quản lý duyệt trước khi gửi NCC)</p>
       </div>
-      ${badge(`${items.length} cần nhập`, 'yellow')}
+      <div class="row gap8 wrap">
+        ${badge(`${items.length} cần nhập`, 'yellow')}
+        ${typeof canCreateFromRestock === 'function' && canCreateFromRestock() && items.some((p) => p.supplierActive && Number(p.recommendedQty || 0) > 0)
+          ? action('restock-draft-po-modal', 'Tạo PO nháp', 'plus', 'primary small')
+          : ''}
+      </div>
     </div>
     <div class="restock-grid">${items
       .map(
@@ -103,4 +108,51 @@ function addSuggestedPurchase(productId) {
     hasExpiry: item.hasExpiry !== false,
   });
   renderPurchaseLines();
+}
+
+function restockDraftPoModal(preselectSupplierId = '') {
+  const items = (apiState.restockSuggestions || []).filter((p) => p.supplierActive && Number(p.recommendedQty || 0) > 0);
+  if (!items.length) {
+    throw new Error('Không có mặt hàng gợi ý nào thuộc nhà cung cấp đang hợp tác.');
+  }
+  const suppliersMap = new Map();
+  for (const item of items) {
+    if (!suppliersMap.has(item.supplierId)) {
+      suppliersMap.set(item.supplierId, item.supplierName || item.supplierId);
+    }
+  }
+  const supplierList = [...suppliersMap.entries()];
+  const selectedSupplier = suppliersMap.has(preselectSupplierId) ? preselectSupplierId : supplierList[0][0];
+  const supplierItems = items.filter((p) => p.supplierId === selectedSupplier);
+  modalContext = { type: 'restock-po', supplierId: selectedSupplier };
+  showModal(
+    'Tạo đơn mua nháp từ gợi ý nhập hàng',
+    `<form id="restock-po-form">
+      <div class="modal-content stack">
+        <div class="note yellow"><strong>Lưu ý phê duyệt:</strong> Đơn tạo từ gợi ý có trạng thái <strong>Phiếu nháp (Draft)</strong> — vẫn cần Quản lý duyệt hoặc gửi qua Cổng Nhà cung cấp.</div>
+        ${selectField('Nhà cung cấp (*)', 'supplierId', supplierList, selectedSupplier, 'id="restock-po-supplier" required', true)}
+        ${table(
+          ['Chọn', 'Sản phẩm / SKU', 'Tồn / Ngưỡng', 'SL nhập', 'HSD dự kiến'],
+          supplierItems.map((p) => {
+            const qty = Math.max(1, Number(p.recommendedQty) || Math.max(1, Number(p.minStock || 15) * 2 - Number(p.stockQty || 0)));
+            const defExp = p.hasExpiry === false ? '' : addVnDaysYmd(180);
+            return `<tr>
+              <td><input type="checkbox" name="restockPick" value="${e(p.productId)}" checked aria-label="Chọn ${e(p.name)}"></td>
+              <td class="name"><strong>${e(p.name)}</strong><div class="sub"><code>${e(p.sku)}</code> · ${e(p.unitName)}</div></td>
+              <td class="money">${number(p.stockQty)} / ${number(p.minStock)}</td>
+              <td><input type="number" min="1" step="1" value="${qty}" data-restock-qty="${e(p.productId)}" aria-label="Số lượng nhập ${e(p.name)}" style="width:88px"></td>
+              <td>${p.hasExpiry === false ? '<span class="sub">Không hạn</span>' : `<input type="date" value="${defExp}" min="${addVnDaysYmd(1)}" data-restock-expiry="${e(p.productId)}" aria-label="Hạn sử dụng ${e(p.name)}" required style="width:142px">`}</td>
+            </tr>`;
+          }),
+        )}
+        ${formError()}
+      </div>
+      <div class="modal-footer">
+        ${action('close-modal', 'Hủy')}
+        <button type="submit" class="btn primary">${icon('check')}Tạo PO nháp</button>
+      </div>
+    </form>`,
+    true,
+  );
+  $('#restock-po-supplier')?.addEventListener('change', (ev) => restockDraftPoModal(ev.target.value));
 }

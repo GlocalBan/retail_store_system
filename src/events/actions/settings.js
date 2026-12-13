@@ -84,12 +84,35 @@ function handleSettingsAction(a) {
     case 'audit-clear-filter':
       filters.auditSearch = '';
       filters.auditAction = '';
+      filters.auditEntityType = '';
       filters.auditFrom = '';
       filters.auditTo = '';
       pagination['audit-logs'] = 1;
       apiState.auditLogError = '';
       loadAuditLogsData(true);
       break;
+
+    case 'audit-export-csv':
+    case 'audit-export-json': {
+      if (!canExportAuditLogs()) {
+        notify('Bạn không có quyền xuất nhật ký kiểm toán.', true);
+        break;
+      }
+      const fmt = a.action === 'audit-export-json' ? 'json' : 'csv';
+      api
+        .exportAuditLogs(fmt, {
+          search: filters.auditSearch || '',
+          action: filters.auditAction || '',
+          entityType: filters.auditEntityType || '',
+          fromDate: filters.auditFrom || '',
+          toDate: filters.auditTo || '',
+        })
+        .then((res) =>
+          notify(`Đã xuất nhật ký kiểm toán (${res.format.toUpperCase()}) · ${number(res.total)} bản ghi.`),
+        )
+        .catch((err) => notify(err?.message || 'Không thể xuất nhật ký kiểm toán.', true));
+      break;
+    }
 
     case 'audit-paginate':
       pagination['audit-logs'] = Math.max(1, (pagination['audit-logs'] || 1) + Number(a.delta || 0));

@@ -92,7 +92,7 @@
 .login-story-foot {
   font-size: 10.5px;
   letter-spacing: 0.1em;
-  color: #64748b;
+  color: #94a3b8;
   margin-top: 28px;
 }
 
@@ -318,6 +318,12 @@ dialog[open] > form {
 }
 .modal-content .table-wrap {
   padding: 0;
+}
+.modal-content table {
+  white-space: normal;
+}
+.modal-content thead th {
+  white-space: nowrap;
 }
 .modal-footer {
   display: flex;

@@ -22,6 +22,7 @@ function handleReturnsAction(a) {
       delete filters.returnTo;
       apiState.returnError = '';
       pagination.returns = 1;
+      apiState.serverPages.returns = 1;
       loadReturnsData(true);
       render();
       break;

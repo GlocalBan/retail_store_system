@@ -6,6 +6,7 @@ document.addEventListener('input', (event) => {
   if (el.dataset.filter && el.tagName === 'INPUT' && el.type !== 'date') {
     filters[el.dataset.filter] = el.value;
     pagination = {};
+    apiState.serverPages = {};
     if (el.dataset.filter === 'auditSearch') {
       clearTimeout(window.__auditSearchTimer);
       window.__auditSearchTimer = setTimeout(() => loadAuditLogsData(true), 220);
@@ -133,7 +134,8 @@ document.addEventListener('change', async (event) => {
     if (el.dataset.filter && (el.tagName === 'SELECT' || el.type === 'date')) {
       filters[el.dataset.filter] = el.value;
       pagination = {};
-      if (['auditAction', 'auditFrom', 'auditTo'].includes(el.dataset.filter)) {
+      apiState.serverPages = {};
+      if (['auditAction', 'auditEntityType', 'auditFrom', 'auditTo'].includes(el.dataset.filter)) {
         loadAuditLogsData(true);
       } else if (['productCategory', 'productSupplier', 'productStatus', 'productStock'].includes(el.dataset.filter)) {
         loadProductsData(true);

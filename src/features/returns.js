@@ -57,7 +57,7 @@ function returnsView() {
         apiState.returnError
           ? `<div class="panel-body"><div class="note red" role="alert">${e(apiState.returnError)}</div></div>`
           : apiState.loading.returns && !apiState.returnsLoaded
-            ? '<div class="panel-body"><div class="note">Đang tải danh sách phiếu trả hàng…</div></div>'
+            ? loadingBlock('Đang tải danh sách phiếu trả hàng…')
             : table(
                 ['Mã phiếu', 'Hóa đơn gốc', 'Khách hàng', 'Thời gian lập', 'Lý do', 'Tình trạng hàng', 'Tiền hoàn', 'Trạng thái', 'Thao tác'],
                 p.items.map((item) => {

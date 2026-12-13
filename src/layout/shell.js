@@ -10,18 +10,19 @@ function buildSidebarNav() {
     .map(([key, label, ico, group]) => {
       const groupHeading = group && group !== lastGroup ? `<div class="nav-group">${e(group)}</div>` : '';
       lastGroup = group || lastGroup;
-      return `${groupHeading}<button type="button" class="nav-item ${page === key ? 'active' : ''}" data-action="navigate" data-page="${key}" title="${e(label)}" aria-current="${page === key ? 'page' : 'false'}">${icon(ico)}<span class="nav-label">${e(label)}</span></button>`;
+      const shortcutHint = key === 'pos' ? '<kbd class="kbd-hint">F2</kbd>' : '';
+      return `${groupHeading}<button type="button" class="nav-item ${page === key ? 'active' : ''}" data-action="navigate" data-page="${key}" title="${e(label)}" aria-current="${page === key ? 'page' : 'false'}">${icon(ico)}<span class="nav-label">${e(label)}</span>${shortcutHint}</button>`;
     })
     .join('');
 }
 
 function renderBreadcrumb() {
   if (page === 'forbidden') {
-    return `<nav class="breadcrumb" aria-label="Breadcrumb"><span>Bảo mật RBAC</span><span class="sep">/</span><strong>403 · Không có quyền truy cập</strong></nav>`;
+    return `<nav class="breadcrumb" aria-label="Breadcrumb"><span>Bảo mật RBAC</span><span class="sep" aria-hidden="true">/</span><strong>403 · Không có quyền truy cập</strong></nav>`;
   }
   const meta = pages.find((p) => p[0] === page);
   if (!meta) return '';
-  return `<nav class="breadcrumb" aria-label="Breadcrumb"><span>${e(meta[3] || 'Hệ thống')}</span><span class="sep">/</span><strong>${e(meta[1])}</strong></nav>`;
+  return `<nav class="breadcrumb" aria-label="Breadcrumb"><span>${e(meta[3] || 'Hệ thống')}</span><span class="sep" aria-hidden="true">/</span><strong>${e(meta[1])}</strong></nav>`;
 }
 
 function shell() {
@@ -169,6 +170,7 @@ function navigate(target, options = {}) {
     if (purchasesTab === 'grns') loadGrnsData(true);
     if (purchasesTab === 'payables') loadPayablesData(true);
     if (purchasesTab === 'supplier-returns') loadSupplierReturnsData(true);
+    if (purchasesTab === 'b2b-console') loadB2bConsoleData(true);
   } else if (page === 'supplier-portal') {
     loadSupplierPortalData(true);
   } else if (page === 'pos') {
