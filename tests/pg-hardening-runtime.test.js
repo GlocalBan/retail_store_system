@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { createAsyncAdapter } = require('../src/server/dal/asyncAdapter');
 const { lockFefoBatches } = require('../src/server/dal/pgLocks');
 const { literalSearch } = require('../src/server/dal/catalogSearch');
+const { readRetail, retailRoute } = require('../src/server/bll/pgRetailReads');
 const { claimSql } = require('../src/server/b2b/pgQueue');
 const { globalTx, urls, listen } = require('./pg-sprint5-fixtures.cjs');
 
@@ -461,6 +462,35 @@ test(
 );
 
 const scale = 8192;
+test('Gateway direct close waits for the worker and releases its PostgreSQL pool', async () => {
+  const marker = randomBytes(19).toString('hex');
+  const gateway = await createSupplierGateway({
+    engine: 'postgres',
+    gatewayDatabaseUrl: urls.gateway,
+    b2b: { partnerId: 'CLOSE', secret: marker, url: 'http://backend:3000' },
+    b2bRuntime: { autoStart: false },
+    operatorPassword: marker,
+  });
+  let release;
+  try {
+    await listen(gateway);
+    gateway.b2bTransport.pending = new Promise((resolve) => {
+      release = resolve;
+    });
+    await new Promise((resolve) => gateway.close(resolve));
+    assert.equal((await gateway.db.queryOne('SELECT 1 AS n')).n, 1);
+    release();
+    for (let i = 0; i < 100 && gateway.db.poolStats().total; i++) await delay(20);
+    assert.equal(gateway.db.poolStats().total, 0);
+    await assert.rejects(gateway.db.queryOne('SELECT 1'), /Adapter is closed/);
+    console.log('RF-COLD-06 direct close: worker drained, pool=0');
+  } finally {
+    release?.();
+    if (gateway.listening) await gateway.shutdown();
+    await gateway.db.close();
+  }
+});
+
 async function populate(tx) {
   await tx.execute(`
  INSERT INTO products(id,sku,barcode,name,category_code,unit_code,supplier_id,sale_price,cost_price,created_at,updated_at)
@@ -523,7 +553,9 @@ test('H-P4 scaled query plans in a rollback-only fixture', async () => {
       globalTx(db, async (tx) => {
         // Compare on identical rows with the normal planner, never on a persistent database.
         assert.match(process.env.PG_PROOF_PROJECT || '', /^rf-pg-test-[a-z0-9-]+$/);
-        await tx.execute('DROP INDEX idx_products_literal_search,idx_orders_branch_shift_time');
+        await tx.execute(
+          'DROP INDEX idx_products_literal_search,idx_orders_branch_shift_time,idx_orders_branch_time',
+        );
         await populate(tx);
         for (const [table, key, prefix] of [
           ['product_batches', 'id', 'HB'],
@@ -597,6 +629,40 @@ test('H-P4 scaled query plans in a rollback-only fixture', async () => {
           ),
         );
         assert.ok(!claim.scans.includes('b2b_outbox_events'));
+        // Reuse the 8192 orders across multiple business days, keeping the shift benchmark intact.
+        await tx.execute(`UPDATE orders SET created_at=timestamptz '2020-09-01 00:00+07' +
+          CASE id WHEN 'HO258' THEN interval '1 day -1 millisecond'
+                  WHEN 'HO4' THEN interval '1 day' WHEN 'HO6' THEN interval '-1 millisecond'
+                  WHEN 'HO8' THEN interval '1 day'
+                  ELSE ((substring(shift_id from 3)::int - 1) / 2) * interval '1 day' END,
+          note=CASE WHEN id='HO2' THEN '50%_literal' ELSE '5000literal' END
+          WHERE id ~ '^HO[0-9]+$'; ANALYZE orders`);
+        await tx.queryOne("SELECT set_config('app.scope_mode','branch',true)");
+        const url = new URL('http://backend/api/orders?fromDate=2020-09-01&toDate=2020-09-01');
+        const ctx = { branchId: 'CN02', user: { role_code: 'MANAGER' } };
+        let plan;
+        const observed = {
+          queryOne: (sql, args) => tx.queryOne(sql, args),
+          async queryMany(sql, args) {
+            plan = await report(tx, 'orders-day', sql, args);
+            return tx.queryMany(sql, args);
+          },
+        };
+        const day = await readRetail(observed, retailRoute(url), ctx, url.searchParams);
+        assert.ok(plan.indexes.includes('idx_orders_branch_time'));
+        assert.ok(!plan.scans.includes('orders'));
+        assert.equal(plan.rows, 32);
+        assert.equal(day.items.length, 32);
+        assert.equal(day.items[0].id, 'HO258');
+        assert.ok(day.items.some((item) => item.id === 'HO2'));
+        assert.ok(day.summary.total >= scale / 2);
+        url.searchParams.set('search', '%_');
+        const match = await readRetail(tx, retailRoute(url), ctx, url.searchParams);
+        assert.deepEqual(
+          match.items.map((item) => item.id),
+          ['HO2'],
+        );
+        assert.deepEqual(match.summary, day.summary);
         throw end;
       }),
       (e) => e === end,

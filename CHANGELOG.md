@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Image `standalone` và `supplier-gateway` phiên bản 2.0.0 chứa thư viện chạy và migration PostgreSQL. CI khởi động cả hai trên SQLite và PostgreSQL trước khi phát hành.
+- Nhân viên kho có thể xuất và quản lý chi nhánh đích có thể nhận hàng theo đúng quyền tại từng nơi. Gửi lại cùng khóa ở quầy khác hoặc đổi nội dung trả 409. Lỗi trùng khóa PostgreSQL ngoài dự kiến trả 409 và ẩn chi tiết nội bộ.
+- Các danh sách PostgreSQL lọc ngay trong SQL theo ngày Việt Nam, trạng thái, đối tượng và chuỗi tìm kiếm theo nghĩa đen. Tổng hợp giữ phạm vi chi nhánh hoặc ca. Migration 006 bổ sung chỉ mục hóa đơn theo chi nhánh và thời gian.
+- Gateway giải phóng pool khi đóng trực tiếp. Kiểm tra AST chặn truy vấn trong nhánh bắt lỗi giao dịch thiếu savepoint. Runbook bổ sung bước đối soát ca đang mở trước migration 004.
+
 ### Added
 
 - ERP PostgreSQL hỗ trợ đăng nhập, thu hồi phiên, đổi mật khẩu và các truy vấn cho POS, trả hàng, chuyển kho và GRN. Playwright kiểm tra giao diện và đối chiếu sổ trên hai kích thước màn hình.

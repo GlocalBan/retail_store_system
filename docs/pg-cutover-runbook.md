@@ -11,6 +11,27 @@ SELECT opcname FROM pg_opclass
 WHERE opcname = 'gin_trgm_ops' AND pg_opclass_is_visible(oid);
 ```
 
+### Kiểm tra trước migration ERP 004 trên cụm hiện hữu
+
+Sau khi khóa ghi và sao lưu, trước khi khởi động bản mới, người phụ trách dữ liệu chạy truy vấn chỉ đọc dưới đây trong schema ERP đã áp dụng 003. Chỉ mục `cashier_shifts_one_open_per_cashier` của 004 áp dụng cho **mỗi thu ngân trên mọi chi nhánh và quầy**. Kiểm tra từng chi nhánh riêng lẻ có thể bỏ sót ca trùng.
+
+```sql
+BEGIN READ ONLY;
+SET LOCAL search_path = retailflow_erp_app;
+SELECT set_config('app.scope_mode', 'global', true);
+SELECT cashier_id, count(*) AS open_count,
+       array_agg(id ORDER BY opened_at, id) AS shifts,
+       array_agg(branch_id ORDER BY opened_at, id) AS branches,
+       array_agg(register_id ORDER BY opened_at, id) AS registers
+FROM cashier_shifts
+WHERE status = 'DangMo'
+GROUP BY cashier_id
+HAVING count(*) > 1;
+ROLLBACK;
+```
+
+Nếu truy vấn lỗi hoặc trả về bất kỳ thu ngân nào, dừng nâng cấp. Giữ khóa ghi đối với giao dịch bán hàng. Đối chiếu từng ca với nhật ký mở quầy, hóa đơn, thanh toán, hoàn tiền và tiền mặt thực đếm. Quản lý xác nhận bằng biên bản ca nào còn hoạt động. Dùng quy trình chốt ca của phiên bản hiện hành dưới quyền được phê duyệt để chốt từng ca dư, lưu chênh lệch và bằng chứng đối soát. Không xóa ca, tự chọn ca mới nhất hoặc sửa thẳng trạng thái. Nếu chưa thể đối soát, giữ nguyên bản hiện hành. Khóa lại toàn bộ thao tác ghi, chạy lại truy vấn và chỉ áp dụng 004 khi kết quả có 0 dòng và sổ ca khớp.
+
 ## 1. Chuẩn bị và đóng ghi
 
 - Chạy `npm ci --ignore-scripts` từ lockfile trên máy triển khai sạch có Node 24 và Docker Linux. Giữ nguyên mã và thư viện trong suốt ca chuyển. Kiểm tra đủ RAM, dung lượng tạm cho hai bản SQLite, đích trống và cửa sổ bảo trì bằng một lần chạy thử ở quy mô tương đương. `node scripts/verify-pg-compose.cjs` chỉ dùng cụm dùng một lần, tuyệt đối không trỏ vào cụm vận hành.

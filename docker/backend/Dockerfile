@@ -1,3 +1,8 @@
+FROM node:24-slim AS dependencies
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
 FROM node:24-slim AS runtime
 
 WORKDIR /app
@@ -11,7 +16,9 @@ FROM runtime AS supplier-gateway
 
 ENV PORT=4174 SUPPLIER_DB_PATH=/app/data/supplier-gateway.db
 COPY --chown=node:node src/server/b2b/ ./src/server/b2b/
-COPY --chown=node:node src/server/dal/dbAdapter.js ./src/server/dal/
+COPY --from=dependencies /app/node_modules ./node_modules
+COPY --chown=node:node src/server/dal/ ./src/server/dal/
+COPY --chown=node:node migrations/pg/gateway/ ./migrations/pg/gateway/
 COPY --chown=node:node src/server/bll/errors.js ./src/server/bll/
 COPY --chown=node:node services/supplier-gateway/ ./services/supplier-gateway/
 
@@ -39,6 +46,8 @@ CMD ["node", "server.js"]
 FROM backend AS standalone
 
 ENV RETAILFLOW_API_ONLY=0
+COPY --from=dependencies /app/node_modules ./node_modules
+COPY --chown=node:node migrations/pg/ ./migrations/pg/
 COPY --chown=node:node package.json index.html app.js styles.css sw.js ./
 COPY --chown=node:node assets/ ./assets/
 COPY --chown=node:node public/ ./public/

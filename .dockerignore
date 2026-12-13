@@ -24,7 +24,7 @@ scripts/*
 *.log
 RetailFlow-backup-*.json
 bun.lock
-package-lock.json
+.handoff
 .prettierrc.json
 README.md
 metadata.json

@@ -134,7 +134,11 @@ function buildGateway(options, postgres) {
     });
   }, options);
   if (options.b2bRuntime?.autoStart !== false) server.on('listening', () => store.transport.start());
-  server.on('close', () => { if (!server.isDraining()) void store.transport.stop(); });
+  server.on('close', () => {
+    if (!server.isDraining()) {
+      void store.transport.stop().finally(() => postgres?.close());
+    }
+  });
   return server;
 }
 

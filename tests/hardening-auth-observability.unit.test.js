@@ -10,6 +10,19 @@ const { join } = require('node:path');
 const { tmpdir } = require('node:os');
 const { once } = require('node:events');
 
+test('unexpected PG unique violations return a redacted, non-retryable conflict', () => {
+  const { sendError } = require('../src/server/middleware/rbac');
+  const res = {
+    writeHead(status, headers) {
+      assert.equal(status, 409);
+      assert.equal(headers['Retry-After'], undefined);
+    },
+    end(body) { this.body = JSON.parse(body); },
+  };
+  sendError(res, { code: '23505', message: 'private', detail: 'private', constraint: 'private' });
+  assert.deepEqual(res.body, { error: { code: 'CONFLICT', message: 'Dữ liệu đã tồn tại.' } });
+});
+
 async function listen(server) {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');

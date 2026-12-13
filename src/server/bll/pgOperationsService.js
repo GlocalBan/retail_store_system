@@ -233,51 +233,35 @@ async function transfer(tx, adapter, scope, op, body, id, base) {
   if (!document) throw new NotFoundException();
   const { source_branch_id: source, destination_branch_id: destination } = document;
   assertRule(source !== destination && destination, 'Chi nhánh nhận không hợp lệ.', 400);
-  for (const branch of [source, destination]) {
-    assertRule(
-      branch === actor.branch_id || hasHeadquartersAccess(actor),
-      'Chi nhánh ngoài phạm vi.',
-      403,
-      'BRANCH_ACCESS_DENIED',
-    );
-    assertRule(
-      await tx.queryOne("SELECT id FROM branches WHERE id=$1 AND status='HoatDong'", [branch]),
-      'Chi nhánh không hoạt động.',
-      403,
-      'BRANCH_ACCESS_DENIED',
-    );
-  }
+  const acting = op === 'receive' ? destination : source;
   assertRule(
-    op === 'create' || branchId === (op === 'dispatch' ? source : destination),
+    branchId === acting && (acting === actor.branch_id || hasHeadquartersAccess(actor)),
     'Chọn chi nhánh thực hiện điều chuyển.',
     403,
+    'BRANCH_ACCESS_DENIED',
   );
-  return globalScope(adapter, { tx, global: true }, async (global) => {
-    const repos = {
-      ...base,
-      ...createOperationsStock(global, branchId),
-      auditLogs: { append: (event) => writeAudit(global, event) },
-      transfers: createTransferRepository(global, source, destination),
-      branches: {
-        findActive: (branch) =>
-          global.queryOne("SELECT id FROM branches WHERE id=$1 AND status='HoatDong'", [branch]),
-      },
-    };
-    const service = new PgTransfers(global, repos);
-    service.branchId = branchId;
-    if (op === 'create') return transferResponse(await service.create(actor, body));
-    const row = await service.get(actor, id);
-    await lockStock(
-      global,
-      row.items.flatMap((item) =>
-        [source, destination].map((branchId) => ({ branchId, productId: item.product_id })),
-      ),
-    );
-    const result = await (op === 'dispatch'
-      ? service.dispatch(actor, id)
-      : service.receive(actor, id, body));
-    return transferResponse(result);
+  const findActive = (branch) =>
+    tx.queryOne("SELECT id FROM branches WHERE id=$1 AND status='HoatDong'", [branch]);
+  for (const branch of [source, destination]) {
+    assertRule(await findActive(branch), 'Chi nhánh không hoạt động.', 403, 'BRANCH_ACCESS_DENIED');
+  }
+  const service = new PgTransfers(tx, {
+    ...base,
+    transfers: createTransferRepository(tx, source, destination),
+    branches: { findActive },
   });
+  service.branchId = branchId;
+  if (op === 'create') return transferResponse(await service.create(actor, body));
+  const row = await service.get(actor, id);
+  // Only the ordered locks span both endpoints. Read and post ledgers under acting-branch RLS.
+  const keys = row.items.flatMap((item) =>
+    [source, destination].map((branchId) => ({ branchId, productId: item.product_id })),
+  );
+  await globalScope(adapter, { tx, global: true }, (global) => lockStock(global, keys));
+  const result = await (op === 'dispatch'
+    ? service.dispatch(actor, id)
+    : service.receive(actor, id, body));
+  return transferResponse(result);
 }
 
 async function runOperation(tx, adapter, scope, { kind, op, id }, body, transport) {

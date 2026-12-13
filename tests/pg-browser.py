@@ -35,7 +35,7 @@ def fixture(width):
             db.execute("""INSERT INTO users
                 (id,username,full_name,role_code,branch_id,is_hq,password_hash,created_at,updated_at)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,now(),now())""",
-                       (actor, actor, actor, role, branch, role == "MANAGER", digest))
+                       (actor, actor, actor, role, branch, False, digest))
         po = "PO-UI-" + str(width)
         db.execute("""INSERT INTO purchases(id,supplier_id,created_by,status,total_amount,created_at)
                     VALUES (%s,'NCC001',%s,'DaThongNhat',27000,now())""", (po,"lead"+str(width)))
@@ -214,6 +214,13 @@ def journey(browser,width):
                   WHERE o.cashier_id=%s""",cashier) == (order,shift,lot,1,qty-1)
     assert stock() == (initial-1,destination)
     print("FEFO",lot,"qty",qty,"->",qty-1)
+    today, = row("SELECT (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date")
+    query = f"/api/orders?fromDate={today}&toDate={today}"
+    visible = cash.request.get(query, headers=cashier_auth).json()
+    assert [item["id"] for item in visible["items"]] == [order]
+    empty = cash.request.get(query + "&search=%25_", headers=cashier_auth).json()
+    assert empty["items"] == [] and empty["summary"] == visible["summary"]
+    assert visible["summary"]["total"] == 1
     expect(cash.locator("#modal [data-action=return-new]")).to_be_visible()
     layout(cash,"receipt")
     action(cash,"return-new")
@@ -266,7 +273,8 @@ def journey(browser,width):
     assert row("""SELECT t.status,t.received_by,i.quantity,i.received_quantity FROM stock_transfers t
                JOIN stock_transfer_items i ON t.id=i.transfer_id WHERE t.id=%s""",tid)==("Received","dest"+suffix,1,1)
     assert stock()==(initial-1,destination+1)
-    print("transfer",tid,"CN01 -1 CN02 +1")
+    assert row("SELECT branch_id,is_hq FROM users WHERE id=%s","dest"+suffix)==("CN02",False)
+    print("transfer",tid,"CN01 -1 CN02 +1 non-HQ")
     layout(dest,"receive")
     expect(dest.locator("#stock-transfer-receive-form")).to_contain_text("Đã nhận")
     action(dest,"close-modal")
