@@ -200,7 +200,7 @@ class CatalogReads {
         ' ORDER BY m.created_at DESC,m.id DESC LIMIT ' +
         param(limit) +
         ' OFFSET ' +
-        param((page - 1) * limit),
+        param(filters.offset ?? (page - 1) * limit),
       args,
     );
     const types = await tx.queryMany(

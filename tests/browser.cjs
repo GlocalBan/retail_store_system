@@ -52,7 +52,7 @@ async function main() {
   const gatewayDomain = 'http://supplier-gateway';
   let gateway;
   let gatewayUrl;
-  const server = createServer({ dbPath: ':memory:', b2b: { partnerId, secret, url: gatewayDomain, intervalMs: 100 },
+  const server = createServer({ dbPath: ':memory:', b2b: { partnerId, secret, allowedOrigins: [gatewayDomain], url: gatewayDomain, intervalMs: 100 },
     b2bRuntime: { send: (_url, options) => fetch(gatewayUrl + '/api/b2b/webhooks', options) } });
   // Align KH001 phone in temp test DB to '0903123458' for purchasing-customer.browser.cjs
   server.db.prepare("UPDATE customers SET phone = '0903123458' WHERE id = 'KH001'").run();
@@ -78,9 +78,12 @@ async function main() {
       process.env.EDGE_PATH,
       process.env.CHROME_PATH,
       process.env.CHROMIUM_PATH,
-      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      ...[process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.ProgramW6432]
+        .filter(Boolean)
+        .flatMap(root => [
+          path.join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+          path.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        ]),
       '/usr/bin/chromium',
       '/usr/bin/chromium-browser',
       '/usr/bin/google-chrome',
@@ -1170,7 +1173,7 @@ async function main() {
     assert.deepEqual(cspList, [], 'No CSP violations in browser');
     const gatewayPassword = 'BrowserSupplierFixturePassword';
     gateway = createSupplierGateway({ dbPath: ':memory:', operatorPassword: gatewayPassword,
-      b2b: { partnerId, secret, url: `http://127.0.0.1:${port}`, intervalMs: 100 } });
+      b2b: { partnerId, secret, allowedOrigins: [`http://127.0.0.1:${port}`], url: `http://127.0.0.1:${port}`, intervalMs: 100 } });
     await new Promise((resolve) => gateway.listen(0, '127.0.0.1', resolve));
     gatewayUrl = `http://127.0.0.1:${gateway.address().port}`;
     await switchUser('quanly');

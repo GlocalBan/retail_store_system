@@ -1,4 +1,5 @@
 'use strict';
+const { readPage } = require('../bll/pagination');
 
 const { sendJson, readJsonBody } = require('../middleware/rbac');
 const { withPgRetry } = require('../dal/pgRetry');
@@ -33,6 +34,7 @@ function createPgPosApi(adapter, { authorizePg, resolveRegister }, options) {
   async function parse(req, { op }, url) {
     const data =
       req.method === 'GET' ? Object.fromEntries(url.searchParams) : await readJsonBody(req);
+    if (op === 'list') Object.assign(data, readPage(url.searchParams, 30));
     const body = op === 'reconcile' ? data?.checkout : data;
     assertRule(
       body && typeof body === 'object' && !Array.isArray(body),

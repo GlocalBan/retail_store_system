@@ -28,10 +28,10 @@ class StockTransferService {
     this.repos = repos;
   }
 
-  list(actor, status) {
+  list(actor, status, pagination) {
     this.checkRole(actor);
     assertRule(!status || STATUSES.has(status), 'Trạng thái điều chuyển không hợp lệ.', 400);
-    return { items: this.repos.transfers.list(currentBranch(), status), branches: this.repos.branches.listActive() };
+    return { items: this.repos.transfers.list(currentBranch(), status, pagination), branches: this.repos.branches.listActive() };
   }
 
   get(actor, id) {

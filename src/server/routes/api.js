@@ -1,4 +1,5 @@
 'use strict';
+const { readPage } = require('../bll/pagination');
 const { createRepositories } = require('../dal/repositories.js');
 const { branchDatabase, currentBranch, withBranchScope } = require('../dal/branchScope.js');
 const { ErpB2bService } = require('../b2b/erp.js');
@@ -592,7 +593,7 @@ function createApiRouter(storage, options = {}) {
       // ─── M2: IMMUTABLE STOCK MOVEMENTS (Thẻ kho — LichSuTonKho) ───────────
       if (pathname === '/api/stock-transfers') {
         const auth = authorize(req, 'INVENTORY_VIEW');
-        if (method === 'GET') return sendJson(res, 200, transferService.list(auth.user, urlObj.searchParams.get('status') || ''));
+        if (method === 'GET') return sendJson(res, 200, transferService.list(auth.user, urlObj.searchParams.get('status') || '', readPage(urlObj.searchParams)));
         if (method === 'POST') return sendJson(res, 201, { item: transferService.create(auth.user, await readJsonBody(req)) });
       }
       const transferPath = /^\/api\/stock-transfers\/([^/]+)(?:\/(dispatch|receive))?$/.exec(pathname);
@@ -616,8 +617,7 @@ function createApiRouter(storage, options = {}) {
               docType: urlObj.searchParams.get('docType') || '',
               fromDate: urlObj.searchParams.get('fromDate') || '',
               toDate: urlObj.searchParams.get('toDate') || '',
-              page: urlObj.searchParams.get('page') || 1,
-              limit: urlObj.searchParams.get('limit') || 15,
+              ...readPage(urlObj.searchParams, 15, 100),
             },
             { actor: auth.user },
           );
@@ -640,6 +640,7 @@ function createApiRouter(storage, options = {}) {
         if (method === 'GET') {
           authorize(req, 'PURCHASE_CREATE');
           const result = warehouseService.listPurchases({
+            pagination: readPage(urlObj.searchParams),
             search: urlObj.searchParams.get('search') || '',
             supplierId: urlObj.searchParams.get('supplierId') || '',
             status: urlObj.searchParams.get('status') || '',
@@ -756,6 +757,7 @@ function createApiRouter(storage, options = {}) {
         if (method === 'GET') {
           authorize(req, 'PURCHASE_CREATE');
           const result = warehouseService.listGoodsReceipts({
+            pagination: readPage(urlObj.searchParams),
             purchaseId: urlObj.searchParams.get('purchaseId') || '',
             supplierId: urlObj.searchParams.get('supplierId') || '',
             status: urlObj.searchParams.get('status') || '',
@@ -788,6 +790,7 @@ function createApiRouter(storage, options = {}) {
       if (method === 'GET' && pathname === '/api/payables') {
         authorize(req, 'PAYABLE_MANAGE');
         const result = warehouseService.listPayables({
+          pagination: readPage(urlObj.searchParams),
           supplierId: urlObj.searchParams.get('supplierId') || '',
           status: urlObj.searchParams.get('status') || '',
           search: urlObj.searchParams.get('search') || '',
@@ -814,6 +817,7 @@ function createApiRouter(storage, options = {}) {
         if (method === 'GET') {
           authorize(req, 'PURCHASE_CREATE');
           const result = warehouseService.listSupplierReturns({
+            pagination: readPage(urlObj.searchParams),
             supplierId: urlObj.searchParams.get('supplierId') || '',
             status: urlObj.searchParams.get('status') || '',
             search: urlObj.searchParams.get('search') || '',
@@ -847,6 +851,7 @@ function createApiRouter(storage, options = {}) {
         if (method === 'GET') {
           const auth = authorize(req, 'INVENTORY_VIEW');
           const result = warehouseService.listStockAudits({
+            pagination: readPage(urlObj.searchParams),
             search: urlObj.searchParams.get('search') || '',
             status: urlObj.searchParams.get('status') || '',
             fromDate: urlObj.searchParams.get('fromDate') || '',
@@ -948,6 +953,7 @@ function createApiRouter(storage, options = {}) {
         if (method === 'GET') {
           authorize(req, 'INVENTORY_VIEW');
           const result = warehouseService.listWriteOffs({
+            pagination: readPage(urlObj.searchParams),
             status: urlObj.searchParams.get('status') || '',
             search: urlObj.searchParams.get('search') || '',
             fromDate: urlObj.searchParams.get('fromDate') || '',
@@ -1059,6 +1065,7 @@ function createApiRouter(storage, options = {}) {
           }
           const result = salesService.listPromotions(
             {
+              pagination: readPage(urlObj.searchParams),
               search: urlObj.searchParams.get('search') || '',
               status: urlObj.searchParams.get('status') || '',
             },
@@ -1167,6 +1174,7 @@ function createApiRouter(storage, options = {}) {
           }
           const result = salesService.listVouchers(
             {
+              pagination: readPage(urlObj.searchParams),
               search: urlObj.searchParams.get('search') || '',
               status: urlObj.searchParams.get('status') || '',
             },
@@ -1244,7 +1252,7 @@ function createApiRouter(storage, options = {}) {
         const result = salesService.listShifts(auth.user, {
           cashierId: urlObj.searchParams.get('cashierId') || '',
           status: urlObj.searchParams.get('status') || '',
-          limit: urlObj.searchParams.get('limit') || 30,
+          ...readPage(urlObj.searchParams, 30),
         });
         return sendJson(res, 200, result);
       }
@@ -1254,6 +1262,7 @@ function createApiRouter(storage, options = {}) {
         if (method === 'GET') {
           authorize(req, 'CUSTOMER_MANAGE');
           const result = salesService.listCustomers({
+            pagination: readPage(urlObj.searchParams),
             search: urlObj.searchParams.get('search') || '',
             status: urlObj.searchParams.get('status') || '',
           });
@@ -1374,6 +1383,7 @@ function createApiRouter(storage, options = {}) {
         const auth = authorize(req, 'ORDER_VIEW');
         const result = salesService.listOrders(
           {
+            pagination: readPage(urlObj.searchParams),
             search: urlObj.searchParams.get('search') || '',
             status: urlObj.searchParams.get('status') || '',
             paymentMethod: urlObj.searchParams.get('paymentMethod') || '',
@@ -1413,6 +1423,7 @@ function createApiRouter(storage, options = {}) {
         if (method === 'GET') {
           authorize(req, 'RETURN_CREATE');
           const result = salesService.listReturns({
+            pagination: readPage(urlObj.searchParams),
             search: urlObj.searchParams.get('search') || '',
             status: urlObj.searchParams.get('status') || '',
             orderId: urlObj.searchParams.get('orderId') || '',

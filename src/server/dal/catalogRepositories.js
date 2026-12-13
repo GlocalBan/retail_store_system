@@ -606,7 +606,7 @@ class StockMovementRepository {
     );
   }
 
-  query({ search = '', productId = '', docType = '', fromDate = '', toDate = '', page = 1, limit = 15 } = {}) {
+  query({ search = '', productId = '', docType = '', fromDate = '', toDate = '', page = 1, limit = 15, offset: start } = {}) {
     const clauses = [];
     const params = [];
     if (search && search.trim()) {
@@ -643,7 +643,7 @@ class StockMovementRepository {
       .get(...params).cnt;
     const safeLimit = Math.min(Math.max(Number(limit) || 15, 1), 100);
     const safePage = Math.max(Number(page) || 1, 1);
-    const offset = (safePage - 1) * safeLimit;
+    const offset = start ?? (safePage - 1) * safeLimit;
     const items = this.db
       .prepare(
         `SELECT sm.id, sm.product_id, p.sku, p.name AS product_name, p.image_url,

@@ -10,7 +10,7 @@ const { openStorage, withTransaction } = require('../src/server/dal/dbAdapter.js
 const { B2bTransport, createTransportTables } = require('../src/server/b2b/transport.js');
 const { transportConfig } = require('../src/server/b2b/protocol.js');
 
-const settings = { partnerId: 'FIXTURE-NCC', secret: 'isolated-b2b-test-fixture-0123456789', url: 'http://127.0.0.1:1' };
+const settings = { partnerId: 'FIXTURE-NCC', secret: 'isolated-b2b-test-fixture-0123456789', allowedOrigins: ['http://127.0.0.1:1'], url: 'http://127.0.0.1:1' };
 const day = (offset) => new Date(Date.now() + 7 * 3600000 + offset * 86400000).toISOString().slice(0, 10);
 
 async function fixture(t) {

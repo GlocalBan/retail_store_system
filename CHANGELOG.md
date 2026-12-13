@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Bảo vệ API và xử lý khi hệ thống bận
+
+- Giới hạn JSON ở 64 tầng, loại bỏ khóa nguyên mẫu và trả HTTP 413 khi vượt giới hạn, kể cả phục hồi dữ liệu.
+- Kiểm tra giao thức và toàn bộ địa chỉ DNS trước khi gửi webhook B2B. Dùng đúng địa chỉ đã kiểm tra và chỉ cho phép ngoại lệ nội bộ theo cấu hình máy chủ.
+- Phân trang danh sách bán hàng, kho và công nợ trên SQLite và PostgreSQL. Tham số không hợp lệ trả HTTP 400. Tính tổng phiếu mua, kiểm kho và hủy hàng trực tiếp trong SQL.
+- Giới hạn thời gian chờ kết nối PostgreSQL và trả HTTP 503 `DB_BUSY_RETRYABLE` khi hết thời gian chờ. Xem [hợp đồng API](docs/api.md#giới-hạn-yêu-cầu-và-phân-trang).
+
 ### Changed
 
 - Sau khi phát hành thành công, CD giữ ba bản ổn định mới nhất ngoài các mốc `vX.0.0` bất biến (X ≥ 1), giữ `latest` và hai bản dựng SHA gần nhất. Không xóa Git tag. Xem [quy trình quay lui](docs/pg-cutover-runbook.md#giữ-bản-phát-hành-và-quay-lui-image).

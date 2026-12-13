@@ -2,6 +2,7 @@
 
 // Only called on the authorized, branch-scoped read snapshot. Keep SQL and
 // raw rows here. The services project the same public DTOs as SQLite.
+const { MAX_PAGE_LIMIT } = require('../bll/pagination');
 const { literalSearch } = require('./catalogSearch');
 const { assertRule } = require('../bll/errors');
 const { rowValues } = require('./pgPosLedger');
@@ -11,7 +12,10 @@ const { CatalogReads } = require('./catalogReads');
 const { formatVnDate, toSafeInt } = require('./pgCodecs');
 const { settings, branches } = require('./pgAuthRepository');
 
-function retailReads(tx, { branchId, registerId, user }) {
+function retailReads(tx, { branchId, registerId, user }, { limit = MAX_PAGE_LIMIT, offset = 0 } = {}) {
+  function page(sql, args) {
+    return query(sql + ' LIMIT $' + (args.length + 1) + ' OFFSET $' + (args.length + 2), [...args, limit, offset]);
+  }
   const query = async (sql, args = []) => (await tx.queryMany(sql, args)).map(rowValues);
   const scoped = (sql) => query(sql, [branchId]);
   const cashier = user.role_code === 'CASHIER';
@@ -69,7 +73,7 @@ function retailReads(tx, { branchId, registerId, user }) {
           : direct,
       );
     }
-    return query([sql, ...clauses].join(' AND ') + ' ORDER BY ' + order, args);
+    return page([sql, ...clauses].join(' AND ') + ' ORDER BY ' + order, args);
   }
 
   // Summaries cover the entire authorized scope, independently of list filters.
@@ -264,7 +268,7 @@ function retailReads(tx, { branchId, registerId, user }) {
         { dates: true, search: ['w.id', 'w.reason', 'a.full_name'] },
       ),
     transfers: (status) =>
-      query(
+      page(
         `SELECT t.*,s.name AS source_name,d.name AS destination_name
         FROM stock_transfers t JOIN branches s ON s.id=t.source_branch_id JOIN branches d ON d.id=t.destination_branch_id
         WHERE $1 IN (t.source_branch_id,t.destination_branch_id) AND ($2='' OR t.status=$2)
@@ -308,7 +312,7 @@ function retailReads(tx, { branchId, registerId, user }) {
         f,
         {
           fields: { supplierId: 'r.supplier_id', purchaseId: 'r.purchase_id' },
-          order: 'r.created_at DESC',
+          order: 'r.created_at DESC,r.id DESC',
         },
       ),
     supplierReturns: (f) =>
@@ -318,7 +322,7 @@ function retailReads(tx, { branchId, registerId, user }) {
         LEFT JOIN users b ON b.id=r.approved_by WHERE r.branch_id=$1`,
         'r',
         f,
-        { fields: { supplierId: 'r.supplier_id' }, order: 'r.created_at DESC' },
+        { fields: { supplierId: 'r.supplier_id' }, order: 'r.created_at DESC,r.id DESC' },
       ),
     payables: (f) =>
       list(
@@ -326,10 +330,13 @@ function retailReads(tx, { branchId, registerId, user }) {
         FROM supplier_payables p JOIN suppliers s ON s.id=p.supplier_id WHERE p.branch_id=$1`,
         'p',
         f,
-        { fields: { supplierId: 'p.supplier_id' }, order: 'p.due_date,p.created_at DESC' },
+        { fields: { supplierId: 'p.supplier_id' }, order: 'p.due_date,p.created_at DESC,p.id DESC' },
       ),
+    creditTotal: (supplier) =>
+      summary(`SELECT sum(remaining_amount) AS amount FROM supplier_credits
+        WHERE branch_id=$1 AND ($2='' OR supplier_id=$2) AND remaining_amount>0`, [branchId, supplier]),
     credits: (supplier) =>
-      query(
+      page(
         `SELECT * FROM supplier_credits WHERE branch_id=$1 AND ($2='' OR supplier_id=$2)
         AND remaining_amount>0 ORDER BY created_at,id`,
         [branchId, supplier],

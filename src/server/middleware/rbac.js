@@ -64,12 +64,7 @@ function sendError(res, err) {
   });
 }
 
-const DANGEROUS_JSON_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-function sanitizeJsonReviver(key, value) {
-  if (DANGEROUS_JSON_KEYS.has(key)) return undefined;
-  return value;
-}
+const { safeJson } = require('../b2b/safeJson');
 
 function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
@@ -77,18 +72,15 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
     const chunks = [];
     req.on('data', (chunk) => {
       total += chunk.length;
-      if (total > maxBytes) {
-        reject(new NghiepVuException('Dữ liệu gửi lên vượt quá giới hạn cho phép.', 413, 'PAYLOAD_TOO_LARGE'));
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
+      // Drain the stream before responding so the peer receives the JSON 413.
+      if (total <= maxBytes) chunks.push(chunk);
     });
     req.on('end', () => {
+      if (total > maxBytes) return reject(new NghiepVuException('Dữ liệu gửi lên vượt quá giới hạn cho phép.', 413, 'PAYLOAD_TOO_LARGE'));
       const raw = Buffer.concat(chunks).toString('utf8').trim();
       if (!raw) return resolve({});
       try {
-        const parsed = JSON.parse(raw, sanitizeJsonReviver);
+        const parsed = safeJson(raw);
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
           reject(new NghiepVuException('Dữ liệu JSON gửi lên phải là một đối tượng (object).', 400, 'INVALID_JSON_OBJECT'));
           return;

@@ -30,7 +30,16 @@ Khi tranh chấp khóa SQLite làm yêu cầu thất bại, API trả `503 Servi
 
 `GET /api/audit-logs` nhận `page` và `limit` là số nguyên thập phân. Giá trị vắng, rỗng hoặc bằng `0` dùng mặc định tương ứng là `1` và `15`. Số nguyên âm được đưa về `1`, còn `limit` tối đa là `100`. Giá trị sai định dạng hoặc vị trí trang vượt phạm vi số nguyên an toàn trả `400 INVALID_AUDIT_PAGINATION`.
 
+## Giới hạn yêu cầu và phân trang
+
+- Các danh sách `orders`, `returns`, `customers`, `promotions`, `vouchers`, `stock-transfers`, `grns`, `purchases`, `supplier-returns`, `payables`, `stock-audits` và `writeoffs` nhận `limit` từ 1 đến 200 (mặc định 200). Ca bán hàng mặc định 30, tối đa 200. Thẻ kho mặc định 15, tối đa 100. Để đọc tiếp, tăng `offset` theo số dòng mỗi trang hoặc dùng `page` bắt đầu từ 1.
+- Chỉ nhận số nguyên thập phân an toàn, `offset` không âm. Tham số trùng, vượt giới hạn hoặc dùng cả `page` và `offset` trả `400 INVALID_PAGINATION`. Ví dụ `GET /api/orders?limit=50&offset=50`. Tổng hóa đơn theo phạm vi được phép không phụ thuộc trang. Tổng số dư tín dụng nhà cung cấp được tính độc lập với trang.
+- Trình đọc JSON của ERP giới hạn 2 MiB, phục hồi 10 MiB và webhook B2B 512 KiB. Vượt dung lượng trả 413. Độ sâu trên 64 tầng trả 400. Các khóa `__proto__`, `prototype`, `constructor` bị loại khỏi đối tượng.
+- Pool PostgreSQL do ứng dụng tạo dùng `PG_ACQUIRE_TIMEOUT_MS` từ 1 đến 60000 ms, mặc định 5000 ms. Hết thời gian chờ trả `503 DB_BUSY_RETRYABLE`. Khi thử lại giao dịch, giữ nguyên khóa idempotency và nội dung.
+
 ## Tích hợp nhà cung cấp B2B
+
+Webhook gửi ra ngoài dùng HTTPS. Máy chủ kiểm tra tất cả địa chỉ DNS, kết nối đến địa chỉ đã kiểm tra và giữ nguyên tên máy chủ khi xác minh TLS. Không theo chuyển hướng. Ngoại lệ nội bộ do người vận hành đặt bằng `B2B_ALLOWED_INTERNAL_ORIGINS` (danh sách origin chính xác, cách nhau bằng dấu phẩy). Compose đặt riêng `http://supplier-gateway:4174` cho ERP và `http://backend:3000` cho Gateway. Chỉ dùng ngoại lệ trên mạng tin cậy.
 
 | Dịch vụ | API | Dữ liệu và quyền |
 | --- | --- | --- |

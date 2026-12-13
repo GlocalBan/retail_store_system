@@ -84,8 +84,8 @@ async function manageShift(tx, scope, operation, body, id, control) {
     const cashier = blind ? actor.id : body.cashierId || '';
     const rows = await tx.queryMany(
       `SELECT * FROM cashier_shifts WHERE branch_id=$1 AND ($2='' OR cashier_id=$2)
-      AND ($3='' OR status=$3) ORDER BY opened_at DESC LIMIT $4`,
-      [branchId, cashier, body.status || '', Math.max(1, Math.min(200, Number(body.limit) || 30))],
+      AND ($3='' OR status=$3) ORDER BY opened_at DESC,id DESC LIMIT $4 OFFSET $5`,
+      [branchId, cashier, body.status || '', body.limit ?? 30, body.offset ?? 0],
     );
     const items = [];
     for (const r of rows) {
