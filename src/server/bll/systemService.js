@@ -296,7 +296,7 @@ class SystemService {
         const { now } = await tx.queryOne('SELECT transaction_timestamp() AS now');
         const data = await storage.readSnapshot(tx);
         const snapshot = {
-          schemaVersion: format.version,
+          ...format.current,
           exportedAt: now.toISOString(),
           exportedBy: format.safeText('username', current.username),
           storeConfig: this.pgStoreConfig(data),

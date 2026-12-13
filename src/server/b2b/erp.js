@@ -36,6 +36,10 @@ class ErpB2bService {
     this.transport = new B2bTransport(storage, config, (event) => this.applyEvent(event), runtime);
   }
 
+  connection(code) {
+    return require('./connections').effective(this.transport, code, this.db.tx ?? this.db);
+  }
+
   enqueue(...args) {
     return this.db.engine === 'postgres' ? this.transport.enqueue(this.db.tx, ...args) : this.transport.enqueue(...args);
   }
@@ -71,7 +75,7 @@ class ErpB2bService {
     const current = yield this.supplierSettings(id);
     const next = { ...current, ...input };
     const url = next.endpointUrl ? endpoint(next.endpointUrl) : null;
-    const config = this.transport.config;
+    const config = yield this.connection(next.partnerId);
     assertRule(typeof next.enabled === 'boolean' && ((!next.endpointUrl && !next.partnerId) ||
       (config && url === config.target && next.partnerId === config.partnerId)),
     'Mã và URL nhà cung cấp phải khớp đối tác đã cấu hình trên máy chủ.', 400, 'B2B_PARTNER_NOT_AUTHORIZED');
@@ -131,7 +135,7 @@ class ErpB2bService {
   *dispatchSteps(po) {
     const supplier = yield this.repos.suppliers.findById(po.supplier_id);
     if (!supplier?.b2b_enabled || !supplier.b2b_partner_code) return;
-    const config = this.transport.config;
+    const config = yield this.connection(supplier.b2b_partner_code);
     assertRule(config && supplier.b2b_partner_code === config.partnerId && endpoint(supplier.b2b_endpoint_url) === config.target,
       'Đối tác B2B chưa sẵn sàng nhận PO.', 409, 'B2B_NOT_CONFIGURED');
     yield this.sendPurchase('PO_DISPATCHED', (yield this.repo.openPurchase(po, config, supplier)), po);
@@ -142,12 +146,12 @@ class ErpB2bService {
   }
 
   *sendPurchaseSteps(type, terms, po) {
-    assertRule(terms.partner_id === this.transport.config?.partnerId,
+    assertRule(yield this.connection(terms.partner_id),
       'Sai đối tác PO.', 403, 'B2B_SCOPE_MISMATCH');
     const items = trade.lines(po.items).map((row) => ({ productId: row.product_id, sku: row.sku, productName: row.product_name,
       qty: row.qty, unitCost: row.unit_cost }));
     yield this.enqueue(type, terms.correlation_id, { branchId: terms.branch_id, purchaseId: po.id,
-      revision: terms.revision, expectedDeliveryDate: po.expected_delivery_date || '', status: po.status, items });
+      revision: terms.revision, expectedDeliveryDate: po.expected_delivery_date || '', status: po.status, items }, terms.partner_id);
   }
 
   sendChangedPurchase(po) {
@@ -306,7 +310,7 @@ class ErpB2bService {
     yield this.enqueue('GRN_RECEIVED', terms.correlation_id, { branchId: terms.branch_id, purchaseId: terms.purchase_id,
       asnNo: asn.asn_no, receiptId: grn.id, confirmedAt: grn.confirmed_at,
       lines: grn.items.map((row) => ({ lineNo: row.b2b_asn_line_no, acceptedQty: row.received_qty,
-        rejectedQty: row.rejected_qty, reason: row.qc_note, overrideReason: row.b2b_qc_override })) });
+        rejectedQty: row.rejected_qty, reason: row.qc_note, overrideReason: row.b2b_qc_override })) }, terms.partner_id);
     const rejected = grn.items.filter((row) => row.rejected_qty > 0);
     if (rejected.length) yield this.issueNote(terms, { receiptId: grn.id, kind: 'DOCK_REJECTION', source: grn.id,
       amount: rejected.reduce((sum, row) => sum + row.rejected_qty * row.unit_cost, 0),
@@ -362,7 +366,7 @@ class ErpB2bService {
     const data = { id: randomUUID(), branchId: terms.branch_id, purchaseId: terms.purchase_id,
       receiptId, supplierReturnId, kind, sourceKey: `${kind}:${source}`, amount, reason, createdAt: this.now() };
     if (yield this.repo.insertNote(data)) yield this.enqueue('DEBIT_NOTE_ISSUED', terms.correlation_id,
-      { branchId: data.branchId, purchaseId: data.purchaseId, debitNoteId: data.id, receiptId, supplierReturnId, kind, amount, reason });
+      { branchId: data.branchId, purchaseId: data.purchaseId, debitNoteId: data.id, receiptId, supplierReturnId, kind, amount, reason }, terms.partner_id);
   }
 
   supplierReturn(row) {

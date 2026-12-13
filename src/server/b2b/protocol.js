@@ -40,17 +40,19 @@ function sign(secret, timestamp, raw) {
   return createHmac('sha256', secret).update(`${timestamp}.`).update(raw).digest('hex');
 }
 
-function signedHeaders(event, raw, secret, now = Date.now()) {
+function signedHeaders(event, raw, secret, now = Date.now(), keyId, deliveryId) {
   const timestamp = String(Math.floor(now / 1000));
   return {
     'Content-Type': 'application/json',
+    ...(deliveryId && { 'X-B2B-Delivery-Id': deliveryId }),
+    ...(keyId && { 'X-B2B-Key-Id': keyId }),
     'X-B2B-Event-Id': event.eventId,
     'X-B2B-Nonce': event.eventId,
     'X-Idempotency-Key': event.eventId,
     'X-Correlation-Id': event.correlationId,
     'X-B2B-Partner-Id': event.partnerId,
     'X-B2B-Timestamp': timestamp,
-    'X-B2B-Signature': `sha256=${sign(secret, timestamp, raw)}`,
+    'X-B2B-Signature': `sha256=${sign(secret, keyId ? [timestamp, keyId, deliveryId].join('.') : timestamp, raw)}`,
   };
 }
 
@@ -58,8 +60,14 @@ function verifyEnvelope(headers, raw, config, now = Date.now()) {
   const partnerId = headers['x-b2b-partner-id'];
   const timestamp = headers['x-b2b-timestamp'];
   const signature = /^sha256=([0-9a-f]{64})$/.exec(headers['x-b2b-signature'] || '');
-  const valid = config && partnerId === config.partnerId && /^\d{10}$/.test(timestamp || '') && signature &&
-    timingSafeEqual(Buffer.from(signature[1], 'hex'), Buffer.from(sign(config.secret, timestamp, raw), 'hex'));
+  const keyId = headers['x-b2b-key-id'];
+  const delivery = headers['x-b2b-delivery-id'];
+  const keyed = keyId !== undefined;
+  const secret = !keyed || keyId === config?.keyId ? config?.secret :
+    keyId === config?.graceId && now < config?.graceUntil ? config.graceSecret : null;
+  const prefix = keyed ? [timestamp, keyId, delivery].join('.') : timestamp;
+  const valid = secret && (!keyed || (TOKEN.test(keyId) && typeof delivery === 'string' && TOKEN.test(delivery))) && partnerId === config.partnerId && /^\d{10}$/.test(timestamp || '') && signature &&
+    timingSafeEqual(Buffer.from(signature[1], 'hex'), Buffer.from(sign(secret, prefix, raw), 'hex'));
   assertRule(valid, 'Không xác thực được webhook B2B.', 401, 'B2B_INVALID_SIGNATURE');
   assertRule(Math.abs(Math.floor(now / 1000) - Number(timestamp)) <= 300,
     'Webhook B2B nằm ngoài cửa sổ chống gửi lại.', 401, 'REPLAY_WINDOW_EXCEEDED');

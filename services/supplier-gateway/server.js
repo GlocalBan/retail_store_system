@@ -109,9 +109,19 @@ function buildGateway(options, postgres) {
     }
     if (req.method === 'GET' && pathname === '/api/orders') return json(res, 200, { items: await store.list() });
     if (req.method === 'GET' && pathname === '/api/b2b/outbox') return json(res, 200, { items: await store.transport.list() });
+    const connection = /^\/api\/b2b\/connections\/([^/]+)$/.exec(pathname);
+    if (req.method === 'PUT' && connection) {
+      assertRule(connection[1] === store.transport.config.partnerId, 'Sai đối tác.', 403);
+      const { validateProfile, saveProfile } = require('../../src/server/b2b/connections');
+      const row = await validateProfile(store.transport, connection[1], parseJson(await readBody(req)));
+      return json(res, 200, { item: await saveProfile(db, row) });
+    }
     const replay = /^\/api\/b2b\/outbox\/([^/]+)\/replay$/.exec(pathname);
     if (req.method === 'POST' && replay) {
-      await store.transport.replay(replay[1]);
+      const raw = await readBody(req);
+      const audit = require('../../src/server/b2b/connections').replayAudit({ id: 'operator' }, raw.length ? parseJson(raw) : {});
+      if (postgres) await store.transport.replay(replay[1], null, db, audit);
+      else store.transport.replay(replay[1], null, audit);
       return json(res, 200, { ok: true });
     }
     const order = /^\/api\/orders\/([A-Za-z0-9_-]+)\/([A-Za-z0-9_-]+)(?:\/(respond|asns|invoices|claims))?$/.exec(pathname);

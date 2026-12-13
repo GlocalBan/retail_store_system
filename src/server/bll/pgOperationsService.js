@@ -185,13 +185,13 @@ async function receiving(tx, scope, op, body, id, base, adapter, transport) {
   );
   let trade;
   if (body.asnNo || receipt?.b2b_asn_id || b2b) {
-    assertRule(b2b && transport?.config, 'PO B2B cần quy trình đối chiếu ASN.', 409, 'B2B_RECEIPT_REQUIRED');
+    assertRule(b2b && transport, 'PO B2B cần quy trình đối chiếu ASN.', 409, 'B2B_RECEIPT_REQUIRED');
     const { pgStatements, pgTradeRepositories } = require('../b2b/pgErpRepository');
     const { ErpB2bService } = require('../b2b/erp');
     Object.assign(repos, pgTradeRepositories(adapter, tx, branchId));
     trade = new ErpB2bService(pgStatements(tx), repos, transport);
     const terms = await trade.repo.terms(purchaseId, branchId);
-    assertRule(terms.partner_id === transport.config.partnerId, 'Sai đối tác PO.', 403, 'B2B_SCOPE_MISMATCH');
+    assertRule(await trade.connection(terms.partner_id), 'Sai đối tác PO.', 403, 'B2B_SCOPE_MISMATCH');
   }
   if (actor.role_code === 'WAREHOUSE') await checkBlindCount(tx, branchId);
   const service = new PgReceiving(tx, repos, trade);

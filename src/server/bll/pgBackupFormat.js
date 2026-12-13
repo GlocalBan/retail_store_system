@@ -12,6 +12,23 @@ const {
 const { BACKUP_TABLES } = require('./systemService');
 
 const version = 'retailflow-postgres-v1';
+const current = { formatVersion: 2, schemaVersion: 'v2.1.0' };
+const outboxFields = ['delivery_id', 'replayed_by', 'replay_reason', 'replayed_at'];
+const catalogs = {
+  'v2.0.0': { erp: [64, 647, 46], gateway: [7, 49, 0] },
+  'v2.1.0': { erp: [65, 663, 46], gateway: [8, 65, 0] },
+};
+
+function upgrade(snapshot) {
+  validate(snapshot);
+  if (snapshot.schemaVersion === current.schemaVersion) return snapshot.data;
+  const b2bOutboxEvents = snapshot.data.b2bOutboxEvents.map(row => {
+    valid(outboxFields.every(name => !Object.hasOwn(row, name)), 'INVALID_BACKUP_COLUMN');
+    return { ...row, delivery_id: null, replayed_by: null, replay_reason: null, replayed_at: null };
+  });
+  return { ...snapshot.data, b2bOutboxEvents };
+}
+
 const tables = new Map(BACKUP_TABLES.map(({ table, key }) => [table, key]));
 for (const name of [
   'roles',
@@ -149,7 +166,10 @@ function cleanRow(row, columns) {
 
 function validate(snapshot) {
   valid(object(snapshot));
-  valid(snapshot.schemaVersion === version, 'INVALID_BACKUP_VERSION');
+  const legacy = snapshot.schemaVersion === version && !Object.hasOwn(snapshot, 'formatVersion');
+  valid(legacy || (snapshot.schemaVersion === 'v2.0.0' && snapshot.formatVersion === 1) ||
+    (snapshot.schemaVersion === current.schemaVersion && snapshot.formatVersion === current.formatVersion),
+    'INVALID_BACKUP_VERSION');
   valid(
     typeof snapshot.digest === 'string' &&
       /^[0-9a-f]{64}$/.test(snapshot.digest) &&
@@ -157,7 +177,7 @@ function validate(snapshot) {
     'INVALID_BACKUP_DIGEST',
   );
   const { data, counts, exportedAt } = snapshot;
-  valid(Object.keys(snapshot).length === 8);
+  valid(Object.keys(snapshot).length === (legacy ? 8 : 9));
   valid(
     object(data) &&
       object(counts) &&
@@ -209,6 +229,7 @@ function validateRows(schema, data) {
 }
 
 module.exports = {
+  current, catalogs, upgrade, outboxFields,
   version,
   tables,
   digest,

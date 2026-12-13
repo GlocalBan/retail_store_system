@@ -135,10 +135,15 @@ function readSource(file, schema) {
       .all()
       .map((r) => r.name),
   );
-  check(tables.size === schema.length, 'SOURCE_SCHEMA');
+  const legacy = !tables.has('b2b_connections');
+  check(tables.size === schema.length - Number(legacy), 'SOURCE_SCHEMA');
   const data = {};
   for (const def of schema) {
     const { table, columns } = def;
+    if (legacy && table === 'b2b_connections') {
+      data[table] = [];
+      continue;
+    }
     check(tables.has(table), 'SOURCE_SCHEMA');
     const fields = new Set(
       db
@@ -149,7 +154,7 @@ function readSource(file, schema) {
     const projection = columns.map(({ name }) => {
       if (fields.delete(name)) return quote(name);
       check(
-        table === 'b2b_outbox_events' && ['lease_owner', 'lease_expires_at'].includes(name),
+        table === 'b2b_outbox_events' && ['lease_owner', 'lease_expires_at', ...(legacy ? require('../bll/pgBackupFormat').outboxFields : [])].includes(name),
         'SOURCE_SCHEMA',
       );
       return 'NULL AS ' + quote(name);

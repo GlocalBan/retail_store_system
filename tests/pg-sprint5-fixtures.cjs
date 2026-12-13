@@ -167,7 +167,8 @@ function prove(report) {
   for (const track of tracks) {
     const result = report[track];
     assert.ok(result.match);
-    assert.equal(Object.keys(result.tables).length, track === 'erp' ? 64 : 7);
+    assert.equal(Object.keys(result.tables).filter(t => t === 'b2b_connections').length, 1);
+    assert.equal(Object.keys(result.tables).filter(t => t !== 'b2b_connections').length, track === 'erp' ? 64 : 7);
     for (const pair of Object.values(result.tables)) {
       assert.match(pair.source.sha256, /^[0-9a-f]{64}$/);
       assert.deepEqual(pair.target, pair.source);

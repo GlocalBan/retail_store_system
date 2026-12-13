@@ -46,7 +46,7 @@ Migration 005 bổ sung sequence công nợ `CNCC` và index duy nhất cho côn
 ## Dữ liệu B2B và phục hồi
 
 - Hai migration [ERP](../migrations/pg/erp/005_b2b_leases_and_restore.sql) và [Gateway](../migrations/pg/gateway/003_gateway_leases_and_indexes.sql) bổ sung `lease_owner`, `lease_expires_at`, trạng thái `IN_PROGRESS` và index cho hàng đợi. Migrator lưu cả tên tệp nên hai migration ERP có tiền tố 005 được theo dõi riêng. Các cột `lease_token` và `lease_until` vẫn tồn tại để đọc dữ liệu cũ.
-- PostgreSQL giữ 64 bảng nghiệp vụ ERP và 7 bảng Gateway. Inbox có khóa theo đối tác và mã sự kiện. Mỗi lần nhận kiểm tra mã băm nội dung khi trùng khóa. Chỉ giao dịch ghi thành công cả nghiệp vụ và inbox mới được xác nhận. Dùng `node scripts/verify-pg-compose.cjs` để kiểm tra trên hai database dùng một lần.
+- PostgreSQL giữ 64 bảng nghiệp vụ ERP và 7 bảng Gateway, cộng một bảng cấu hình riêng trong mỗi database. Inbox có khóa theo đối tác và mã sự kiện. Mỗi lần nhận kiểm tra mã băm nội dung khi trùng khóa. Chỉ giao dịch ghi thành công cả nghiệp vụ và inbox mới được xác nhận. Dùng `node scripts/verify-pg-compose.cjs` để kiểm tra trên hai database dùng một lần.
 
 - ERP lưu điều khoản NCC theo SKU tại `supplier_catalog_terms` và điều khoản đã chụp khi gửi PO tại `b2b_purchase_terms`. `suppliers.payment_terms_days` là nguồn kỳ hạn hiện có. Các cột bổ sung được tạo trước index.
 - `purchase_asns` và `purchase_asn_items` giữ chuyến giao và lô. GRN tham chiếu ASN và vị trí dòng kiểm hàng. Hóa đơn theo ASN nằm trong `supplier_invoices` và `supplier_invoice_items`. `three_way_matches` tham chiếu GRN, hóa đơn và công nợ, còn `debit_notes` giữ lý do, số tiền, nguồn và phản hồi credit. Các liên kết đi qua cùng chi nhánh PO.
@@ -63,6 +63,8 @@ Trên cụm mới, `docker/postgres/init-roles-and-dbs.sql` tạo `pg_trgm` tron
 
 ## Phục hồi ERP PostgreSQL trong Wave 4B
 
+- Migration `007_wave2a_connections.sql` của ERP và `004_wave2a_connections.sql` của Gateway thêm `b2b_connections` theo mã đối tác và bốn cột nullable `delivery_id`, `replayed_by`, `replay_reason`, `replayed_at` trên outbox. ERP dùng chính sách RLS giới hạn theo mã nhân viên trong giao dịch phân công. Thanh toán khóa dòng công nợ trước khi kiểm tra số dư và ghi lịch sử.
+- Bản sao API loại trừ bảng cấu hình chứa khóa. Phục hồi giữ cấu hình đích, mặc định rỗng trên cài đặt mới. Kiểm tra SHA-256 trước khi chuyển `retailflow-postgres-v1` hoặc `formatVersion=1` với `schemaVersion=v2.0.0` sang v2.1.0. Bốn cột mới nhận `NULL`. Khi chuyển trực tiếp SQLite, công cụ chuyển cả cấu hình nếu có. Bảo vệ tệp nguồn và giới hạn quyền đọc hai database.
 - Mỗi lần xuất đọc 64 bảng nghiệp vụ trong cùng giao dịch `REPEATABLE READ READ ONLY`, với `app.scope_mode=global`. Bản sao giữ ngày dân sự, thời điểm UTC đến micro giây, boolean 0/1 và chuỗi số thập phân. Số nguyên vượt giới hạn chính xác của JSON trên JavaScript dùng chuỗi.
 - Phục hồi yêu cầu quyền quản trị trước khi nhận tệp và kiểm tra lại trong giao dịch. DAL khóa toàn bộ bảng bằng `NOWAIT`, xác minh lược đồ và 46 bảng bật `FORCE ROW LEVEL SECURITY`. Lệnh `TRUNCATE … RESTRICT` thay toàn bộ tập bảng cùng lúc, giữ nguyên các trigger bảo vệ sổ. Dữ liệu được nạp từ bảng cha đến bảng con theo khóa ngoại trong `pg_constraint`.
 - DAL dò cột identity bằng `pg_get_serial_sequence` và đối chiếu danh sách với `pg_sequences`. Hiện có 14 identity và 6 sequence chứng từ gồm `order_doc_seq`, `return_doc_seq`, `transfer_doc_seq`, `receipt_doc_seq`, `shift_doc_seq` và `payable_doc_seq`. Mỗi sequence dùng `ALTER SEQUENCE … RESTART` trong giao dịch trước khi gọi `setval` theo ID hoặc hậu tố số lớn nhất. Bảng trống bắt đầu từ 1. [Thử lỗi sau lần đặt số cuối](../tests/pg-sprint4-backup-runtime.test.js)
@@ -71,6 +73,6 @@ Trên cụm mới, `docker/postgres/init-roles-and-dbs.sql` tạo `pg_trgm` tron
 
 [Dịch vụ chuyển dữ liệu](../src/server/dal/pgSqliteMigrator.js) đọc bản sao tạm của hai tệp và các tệp WAL, SHM đi kèm. `--dry-run` hủy giao dịch sau bước lập kế hoạch. Lần nạp thật từ chối đích có dữ liệu theo mặc định. Cả hai đích được kiểm tra trước khi ghi, mỗi database có một giao dịch. Gateway commit trước ERP. Nếu một commit lỗi, giữ trạng thái bảo trì và kiểm tra lại cả hai đích.
 
-- ERP có 64 bảng, 46 bảng ép RLS, 14 identity và 6 bộ đếm chứng từ. Gateway có 7 bảng, hiện có 0 identity. Danh sách được truy vấn từ catalog khi chạy.
+- ERP có 65 bảng, 46 bảng ép RLS, 14 identity và 6 bộ đếm chứng từ. Gateway có 8 bảng, hiện có 0 identity. Danh sách được truy vấn từ catalog khi chạy.
 - Sau commit, công cụ đọc lại từng đích, đối chiếu số dòng và SHA-256 theo khóa chính sau chuẩn hóa. Tổng kiểm soát gồm tồn bán được theo lô và chi nhánh, hóa đơn, ca tiền, công nợ, inbox và outbox. `--verify-only` chạy lại bước đọc khi hai phía vẫn dừng ghi.
 - Bản sao API ERP không bao gồm Gateway. Giữ cặp sao lưu đồng thời và bản kê SHA-256 riêng. [Quy trình đối chiếu và phục hồi](pg-cutover-runbook.md).

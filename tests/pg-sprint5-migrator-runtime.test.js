@@ -172,7 +172,8 @@ test(
       const preview = invoke(files, ['--dry-run']);
       for (const track of tracks) {
         assert.equal(preview[track].write, false);
-        assert.equal(preview[track].order.length, track === 'erp' ? 64 : 7);
+        assert.equal(preview[track].order.filter(t => t === 'b2b_connections').length, 1);
+        assert.equal(preview[track].order.filter(t => t !== 'b2b_connections').length, track === 'erp' ? 64 : 7);
         assert.equal(
           (
             await db[track].queryOne(
@@ -221,7 +222,7 @@ test(
       assert.deepEqual(await snapshot(), original);
       assert.deepEqual(filesAt(root), before);
       console.log(
-        'S5-P1 64/64 ERP + 7/7 Gateway counts and SHA-256 match, verify-only unchanged, source 6/6, identities 14+0, document sequences 6',
+        'S5-P1 65/65 ERP + 8/8 Gateway counts and SHA-256 match, verify-only unchanged, source 6/6, identities 14+0, document sequences 6',
         JSON.stringify(migrated.erp.controls.source),
         JSON.stringify(migrated.gateway.controls.source),
       );
@@ -252,7 +253,7 @@ test(
       assert.deepEqual(await snapshot(), original);
       assert.deepEqual(filesAt(root), before);
       console.log(
-        'S5-P3 dry-run 0 tables, non-empty exit 1 unchanged, Gateway SQLSTATE 23514 rollback 71 tables and 20 sequences, replace OK',
+        'S5-P3 dry-run 0 tables, non-empty exit 1 unchanged, Gateway SQLSTATE 23514 rollback 73 tables and 20 sequences, replace OK',
       );
       await continuity(db);
       assert.deepEqual(filesAt(root), before);

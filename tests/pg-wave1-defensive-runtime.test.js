@@ -93,15 +93,15 @@ test('W1-A01..08, E01 deny foreign ledgers and enforce bounded reads', async (t)
     'shifts/' + ids.shift + '/close',
   ])
     await call(path, 404, 'CN02', 'POST');
-  // Staff assignment is not implemented by the PG router.
-  await call('staff/OPS-D/branch', 404, 'CN02', 'PATCH');
+  await call('staff/OPS-D/unknown', 404, 'CN02', 'PATCH');
+  await call('staff/OPS-D/branch', 403, 'CN02', 'PATCH');
   assert.deepEqual(await before(), ids);
   const orders = await call('orders', 200, 'CN01', 'GET', 'OPS-A');
   assert.ok(orders.items.length >= 2);
   const page = await call('orders?limit=1&offset=1', 200, 'CN01', 'GET', 'OPS-A');
   assert.deepEqual(page.items, orders.items.slice(1, 2));
   assert.deepEqual(page.summary, orders.summary);
-  console.log('W1-A01..08 branch selection 403, foreign documents 404, staff PATCH 404, E01 400/200');
+  console.log('W1-A01..08 branch selection 403, foreign documents 404, staff PATCH 403, E01 400/200');
 });
 
 test('W1-A09, E05 reuse a single backend across rollback, savepoint and transient retry', async (t) => {

@@ -53,6 +53,9 @@ async function manageShift(tx, scope, operation, body, id, control) {
     )),
   });
   if (operation === 'open') {
+    await require('../dal/pgLocks').acquireIdempotencyLock(tx, 'staff-shift', actor.id);
+    const current = await tx.queryOne('SELECT token_version FROM users WHERE id=$1', [actor.id]);
+    assertRule(current && String(current.token_version) === String(actor.token_version), 'Phạm vi ca đã thay đổi.', 403);
     const opening = parseNonNegativeInt(body?.openingCash ?? 0, 'Tiền đầu ca');
     id = await nextDocument(tx, 'shift_doc_seq', 'CA', 3);
     const row = await tx.queryOne(

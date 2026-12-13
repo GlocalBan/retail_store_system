@@ -617,7 +617,7 @@ test(
         const ctx = await boot(servers);
         await ctx.backup();
         console.log(
-          'S5-P6 dry-run -> migrate -> verify 71/71, DB_CLIENT=postgres, health 200/200, authenticated Gateway and ERP backup 200',
+          'S5-P6 dry-run -> migrate -> verify 73/73, DB_CLIENT=postgres, health 200/200, authenticated Gateway and ERP backup 200',
         );
         await soak(ctx, trace);
         await divergence(ctx, trace);

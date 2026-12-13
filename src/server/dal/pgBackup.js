@@ -1,6 +1,6 @@
 'use strict';
 
-const { tables, valid, validateRows, cleanRow } = require('../bll/pgBackupFormat');
+const { current, catalogs, upgrade, tables, valid, validateRows, cleanRow } = require('../bll/pgBackupFormat');
 const { assertRule, NghiepVuException } = require('../bll/errors');
 
 const documents = [
@@ -32,7 +32,9 @@ const gatewayTables = new Map(
 
 async function catalog(tx, migrationTrack) {
   const gateway = migrationTrack === 'gateway';
-  const expected = gateway ? gatewayTables : tables;
+  const expected = new Map(gateway ? gatewayTables : tables);
+  expected.set('b2b_connections', 'b2bConnections');
+  const [tableCount, columnCount, forced] = catalogs[current.schemaVersion][migrationTrack || 'erp'];
   const rows = await tx.queryMany(`SELECT r.relname AS tab,a.attname AS name,t.typname AS type,
     a.attnum=ANY(pk.indkey) AS pk,a.attnotnull AS required,r.relrowsecurity AND r.relforcerowsecurity AS forced,
     CASE WHEN a.attidentity <> '' THEN pg_get_serial_sequence(r.oid::regclass::text,a.attname) END AS seq
@@ -61,11 +63,11 @@ async function catalog(tx, migrationTrack) {
   }
   const protectedTables = new Set(rows.filter((c) => c.forced).map((c) => c.tab));
   if (
-    nodes.size !== (gateway ? 7 : 64) ||
-    rows.length !== (gateway ? 49 : 647) ||
-    (!gateway && protectedTables.size !== 46)
+    nodes.size !== tableCount || rows.length !== columnCount || protectedTables.size !== forced
   )
     throw new Error('Unsupported application catalog');
+  // Never export or overwrite deployment-specific signing keys.
+  if (!migrationTrack) nodes.delete('b2b_connections');
   const edges =
     await tx.queryMany(`SELECT child.relname AS child, parent.relname AS parent FROM pg_constraint c
     JOIN pg_class child ON child.oid=c.conrelid JOIN pg_class parent ON parent.oid=c.confrelid
@@ -248,7 +250,8 @@ async function restore(tx, snapshot, authorize) {
   );
   const actor = await authorize(tx);
   const schema = await catalog(tx);
-  validateRows(schema, snapshot.data);
+  const data = upgrade(snapshot);
+  validateRows(schema, data);
   const busy = await tx.queryOne(
     "SELECT 1 FROM b2b_outbox_events WHERE status='IN_PROGRESS' AND lease_expires_at>now() LIMIT 1",
   );
@@ -267,7 +270,7 @@ async function restore(tx, snapshot, authorize) {
         .join(',') +
       ' CONTINUE IDENTITY RESTRICT',
   );
-  for (const def of schema) await insertTable(tx, def, snapshot.data[def.key]);
+  for (const def of schema) await insertTable(tx, def, data[def.key]);
   await tx.execute('DROP TABLE rf_restore_credentials');
   await verifyLedgers(tx, actor.id);
   await resetSequences(tx, schema);
