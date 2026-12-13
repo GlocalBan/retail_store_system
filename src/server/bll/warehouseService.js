@@ -369,25 +369,17 @@ class WarehouseService {
     validateDateRange(fromDate, toDate);
 
     const rows = this.repos.purchases.list({
+      pagination: filters.pagination,
       search: filters.search || '',
       supplierId: filters.supplierId || '',
       status: filters.status || '',
       fromDate,
       toDate,
     });
-    const allRows = this.repos.purchases.list({});
     const items = rows.map(toPurchaseSummaryDto);
     return {
       items,
-      summary: {
-        total: allRows.length,
-        draftCount: allRows.filter((r) => r.status === 'Draft').length,
-        confirmedCount: allRows.filter((r) => r.status === 'Confirmed').length,
-        cancelledCount: allRows.filter((r) => r.status === 'Cancelled').length,
-        totalConfirmedAmount: allRows
-          .filter((r) => r.status === 'Confirmed')
-          .reduce((s, r) => s + (Number(r.total_amount) || 0), 0),
-      },
+      summary: { ...this.repos.purchases.getSummary() },
     };
   }
 
@@ -919,23 +911,16 @@ class WarehouseService {
     validateDateRange(fromDate, toDate);
 
     const rows = this.repos.stockAudits.list({
+      pagination: filters.pagination,
       search: filters.search || '',
       status: filters.status || '',
       fromDate,
       toDate,
     });
-    const allRows = this.repos.stockAudits.list({});
     return {
       items: rows.map((row) => toAuditSummaryDto(row, row.status === 'DangDem' || this._shouldBlindMask(row, actor))),
       reasonCodes: AUDIT_REASON_CODES,
-      summary: {
-        total: allRows.length,
-        countingCount: allRows.filter((r) => r.status === 'DangDem').length,
-        recountCount: allRows.filter((r) => r.status === 'ChoDemLai').length,
-        pendingCount: allRows.filter((r) => r.status === 'ChoDuyet').length,
-        approvedCount: allRows.filter((r) => r.status === 'DaDuyet').length,
-        cancelledCount: allRows.filter((r) => r.status === 'DaHuy').length,
-      },
+      summary: { ...this.repos.stockAudits.getSummary() },
     };
   }
 
@@ -1953,6 +1938,7 @@ class WarehouseService {
 
   listGoodsReceipts(filters = {}) {
     const rows = this.repos.supplierOps.listGrns({
+      pagination: filters.pagination,
       purchaseId: filters.purchaseId || '',
       supplierId: filters.supplierId || '',
       status: filters.status || '',
@@ -2300,11 +2286,12 @@ class WarehouseService {
 
   listPayables(filters = {}) {
     const rows = this.repos.supplierOps.listPayables({
+      pagination: filters.pagination,
       supplierId: filters.supplierId || '',
       status: filters.status || '',
     });
     const items = rows.map((r) => this._toPayableDto(r));
-    const credits = this.repos.supplierOps.listSupplierCredits(filters.supplierId || '');
+    const credits = this.repos.supplierOps.listSupplierCredits(filters.supplierId || '', filters.pagination);
     const totalCredit = this.repos.supplierOps.sumSupplierCredits(filters.supplierId || '');
     return {
       items,
@@ -2449,6 +2436,7 @@ class WarehouseService {
 
   listSupplierReturns(filters = {}) {
     const rows = this.repos.supplierOps.listSupplierReturns({
+      pagination: filters.pagination,
       supplierId: filters.supplierId || '',
       status: filters.status || '',
     });
@@ -2953,23 +2941,15 @@ class WarehouseService {
     const toDate = String(filters.toDate || '').trim();
     validateDateRange(fromDate, toDate);
     const rows = this.repos.writeoffs.list({
+      pagination: filters.pagination,
       status: filters.status || '',
       search: filters.search || '',
       fromDate,
       toDate,
     });
-    const allRows = this.repos.writeoffs.list({});
     return {
       items: rows.map((r) => this._toWriteOffSummaryDto(r)),
-      summary: {
-        total: allRows.length,
-        pendingCount: allRows.filter((r) => r.status === 'ChoDuyet').length,
-        approvedCount: allRows.filter((r) => r.status === 'DaDuyet').length,
-        cancelledCount: allRows.filter((r) => r.status === 'DaHuy').length,
-        totalApprovedLoss: allRows
-          .filter((r) => r.status === 'DaDuyet')
-          .reduce((s, r) => s + (Number(r.total_value) || 0), 0),
-      },
+      summary: { ...this.repos.writeoffs.getSummary() },
     };
   }
 

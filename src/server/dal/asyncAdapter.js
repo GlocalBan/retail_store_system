@@ -1,5 +1,6 @@
 'use strict';
 
+const { PgBusyError } = require('./pgRetry');
 const { openStorage } = require('./dbAdapter');
 
 // SQL and bind markers are native to the selected engine. Only the root owns storage.
@@ -35,7 +36,19 @@ function createAsyncAdapter(options = {}) {
     closeStorage = async () => { await tail; db.close(); };
   } else if (engine === 'postgres') {
     const { Pool } = require('pg');
-    const pool = options.pool ?? new Pool({ connectionString: options.connectionString ?? process.env.DATABASE_URL });
+    const connectionTimeoutMillis = Number(options.connectionTimeoutMillis ?? process.env.PG_ACQUIRE_TIMEOUT_MS ?? 5000);
+    if (!Number.isSafeInteger(connectionTimeoutMillis) || connectionTimeoutMillis < 1 || connectionTimeoutMillis > 60000)
+      throw new RangeError('Invalid PG_ACQUIRE_TIMEOUT_MS');
+    const pool = options.pool ?? new Pool({
+      connectionString: options.connectionString ?? process.env.DATABASE_URL,
+      connectionTimeoutMillis,
+    });
+    function poolFailure(error) {
+      if (['timeout exceeded when trying to connect', 'Connection terminated due to connection timeout',
+        'timeout expired'].includes(error.message) || error.code === 'ETIMEDOUT')
+        throw new PgBusyError('PostgreSQL pool timeout', { cause: error });
+      throw error;
+    }
     const query = async (client, kind, sql, params) => {
       const result = await client.query(sql, params);
       if (kind === 'one') return result.rows[0] ?? null;
@@ -43,10 +56,10 @@ function createAsyncAdapter(options = {}) {
       return { rowCount: result.rowCount ?? 0 };
     };
     acquire = async () => {
-      const client = await pool.connect();
+      const client = await pool.connect().catch(poolFailure);
       return { query: (...args) => query(client, ...args), release: err => client.release(err) };
     };
-    rootQuery = (...args) => query(pool, ...args);
+    rootQuery = (...args) => query(pool, ...args).catch(poolFailure);
     poolStats = () => ({ total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount });
     closeStorage = () => pool.end();
   } else {

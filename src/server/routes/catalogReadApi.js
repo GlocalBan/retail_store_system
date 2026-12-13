@@ -1,4 +1,5 @@
 'use strict';
+const { readPage } = require('../bll/pagination');
 
 const { verifyToken } = require('../bll/security');
 const { validateSessionUser, extractToken, sendJson, sendError, readJsonBody } = require('../middleware/rbac');
@@ -197,6 +198,7 @@ function createCatalogReadRouter(adapter, options = {}) {
           for (const key of accepted[route[0]] ?? ['search', 'status']) {
             if (url.searchParams.has(key)) filters[key] = url.searchParams.get(key);
           }
+          if (route[0] === 'movements') Object.assign(filters, readPage(url.searchParams, 15, 100));
           if (product || history) filters.id = (product || history)[1];
           return new CatalogReadService(adapter, branchId).read(
             route[0],

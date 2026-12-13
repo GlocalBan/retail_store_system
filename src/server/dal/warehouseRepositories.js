@@ -3,6 +3,14 @@ const { vnSqlDate } = require('./dbAdapter.js');
 const { globalStatement } = require('./branchScope.js');
 
 class PurchaseRepository {
+  getSummary() {
+    return this.db.prepare(`SELECT count(*) AS total,
+      count(*) FILTER (WHERE status='Draft') AS draftCount,
+      count(*) FILTER (WHERE status='Confirmed') AS confirmedCount,
+      count(*) FILTER (WHERE status='Cancelled') AS cancelledCount,
+      coalesce(sum(total_amount) FILTER (WHERE status='Confirmed'),0) AS totalConfirmedAmount FROM purchases`).get();
+  }
+
   constructor(db) {
     this.db = db;
   }
@@ -17,7 +25,7 @@ class PurchaseRepository {
     return `PN${String(maxNum + 1).padStart(3, '0')}`;
   }
 
-  list({ search = '', supplierId = '', status = '', fromDate = '', toDate = '' } = {}) {
+  list({ pagination, search = '', supplierId = '', status = '', fromDate = '', toDate = '' } = {}) {
     const clauses = [];
     const params = [];
     if (search && search.trim()) {
@@ -63,9 +71,9 @@ class PurchaseRepository {
          JOIN users uc ON uc.id = p.created_by
          LEFT JOIN users ua ON ua.id = p.approved_by
          ${where}
-         ORDER BY p.created_at DESC, p.id DESC`,
+         ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?`,
       )
-      .all(...params);
+      .all(...params, pagination?.limit ?? -1, pagination?.offset ?? 0);
   }
 
   findById(id) {
@@ -260,6 +268,15 @@ class PurchaseRepository {
 }
 
 class StockAuditRepository {
+  getSummary() {
+    return this.db.prepare(`SELECT count(*) AS total,
+      count(*) FILTER (WHERE status='DangDem') AS countingCount,
+      count(*) FILTER (WHERE status='ChoDemLai') AS recountCount,
+      count(*) FILTER (WHERE status='ChoDuyet') AS pendingCount,
+      count(*) FILTER (WHERE status='DaDuyet') AS approvedCount,
+      count(*) FILTER (WHERE status='DaHuy') AS cancelledCount FROM stock_audits`).get();
+  }
+
   constructor(db) {
     this.db = db;
   }
@@ -284,7 +301,7 @@ class StockAuditRepository {
     return `KK${String(maxNum + 1).padStart(3, '0')}`;
   }
 
-  list({ search = '', status = '', fromDate = '', toDate = '' } = {}) {
+  list({ pagination, search = '', status = '', fromDate = '', toDate = '' } = {}) {
     const clauses = [];
     const params = [];
     if (search && search.trim()) {
@@ -338,9 +355,9 @@ class StockAuditRepository {
          LEFT JOIN users ure ON ure.id = a.recount_by
          LEFT JOIN users ua ON ua.id = a.approved_by
          ${where}
-         ORDER BY a.created_at DESC, a.id DESC`,
+         ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?`,
       )
-      .all(...params);
+      .all(...params, pagination?.limit ?? -1, pagination?.offset ?? 0);
   }
 
   findById(id) {

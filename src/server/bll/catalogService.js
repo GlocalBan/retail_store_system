@@ -1367,6 +1367,7 @@ class CatalogService {
       fromDate,
       toDate,
       page: params.page || 1,
+      offset: params.offset,
       limit: params.limit || 15,
     });
     const blindLocked = this._getBlindLockedProductIds(actor);

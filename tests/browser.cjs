@@ -52,7 +52,7 @@ async function main() {
   const gatewayDomain = 'http://supplier-gateway';
   let gateway;
   let gatewayUrl;
-  const server = createServer({ dbPath: ':memory:', b2b: { partnerId, secret, url: gatewayDomain, intervalMs: 100 },
+  const server = createServer({ dbPath: ':memory:', b2b: { partnerId, secret, allowedOrigins: [gatewayDomain], url: gatewayDomain, intervalMs: 100 },
     b2bRuntime: { send: (_url, options) => fetch(gatewayUrl + '/api/b2b/webhooks', options) } });
   // Align KH001 phone in temp test DB to '0903123458' for purchasing-customer.browser.cjs
   server.db.prepare("UPDATE customers SET phone = '0903123458' WHERE id = 'KH001'").run();
@@ -78,9 +78,12 @@ async function main() {
       process.env.EDGE_PATH,
       process.env.CHROME_PATH,
       process.env.CHROMIUM_PATH,
-      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      ...[process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.ProgramW6432]
+        .filter(Boolean)
+        .flatMap(root => [
+          path.join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+          path.join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        ]),
       '/usr/bin/chromium',
       '/usr/bin/chromium-browser',
       '/usr/bin/google-chrome',
@@ -677,7 +680,7 @@ async function main() {
       }
     };
 
-    await command('Page.navigate', { url: `http://127.0.0.1:${port}` });
+    await command('Page.navigate', { allowedOrigins: [`http://127.0.0.1:${port}`], url: `http://127.0.0.1:${port}` });
     for (let n = 0; n < 60; n++) {
       if (await evaluate(`!!document.querySelector('#login-form')`)) break;
       await delay(100);

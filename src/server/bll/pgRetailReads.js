@@ -1,4 +1,5 @@
 'use strict';
+const { readPage } = require('./pagination');
 const { retailReads } = require('../dal/pgRetailReads');
 const { toBool01 } = require('../dal/pgCodecs');
 const { transferResponse } = require('../dal/pgStockTransfers');
@@ -43,8 +44,6 @@ function retailRoute(url) {
   ];
 }
 
-const total = (rows, key) => rows.reduce((n, r) => n + Number(r[key] ?? 0), 0);
-
 // Hydrate once per snapshot, then reuse the synchronous domain projections.
 // No database calls may escape the transaction.
 async function readRetail(tx, [kind, , { id, activeOnly }], ctx, params) {
@@ -55,7 +54,7 @@ async function readRetail(tx, [kind, , { id, activeOnly }], ctx, params) {
       'Không đủ quyền bán hàng.',
       403,
     );
-  const db = retailReads(tx, ctx);
+  const db = retailReads(tx, ctx, readPage(params));
   const f = Object.fromEntries(
     [
       'search',
@@ -76,13 +75,15 @@ async function readRetail(tx, [kind, , { id, activeOnly }], ctx, params) {
   if (kind === 'stock-audits') {
     const rows = await db.audits(f);
     for (const r of rows) if (r.is_blind != null) r.is_blind = toBool01(r.is_blind);
-    repos.stockAudits = { list: () => rows };
-    return { ...warehouse.listStockAudits(f, user), summary: await db.auditSummary() };
+    const summary = await db.auditSummary();
+    repos.stockAudits = { list: () => rows, getSummary: () => summary };
+    return warehouse.listStockAudits(f, user);
   }
   if (kind === 'writeoffs') {
     const rows = await db.writeoffs(f);
-    repos.writeoffs = { list: () => rows };
-    return { ...warehouse.listWriteOffs(f), summary: await db.writeoffSummary() };
+    const summary = await db.writeoffSummary();
+    repos.writeoffs = { list: () => rows, getSummary: () => summary };
+    return warehouse.listWriteOffs(f);
   }
   if (kind === 'stock-transfers') {
     const transfers = new PgTransfers(tx, { transfers: { find: db.transfer } });
@@ -147,8 +148,9 @@ async function readRetail(tx, [kind, , { id, activeOnly }], ctx, params) {
   }
   if (kind === 'purchases') {
     const rows = await db.purchases(f);
-    repos.purchases = { list: () => rows };
-    return { ...warehouse.listPurchases(f), summary: await db.purchaseSummary() };
+    const summary = await db.purchaseSummary();
+    repos.purchases = { list: () => rows, getSummary: () => summary };
+    return warehouse.listPurchases(f);
   }
   if (kind === 'restock-suggestions') {
     Object.assign(repos, await db.restock());
@@ -167,10 +169,11 @@ async function readRetail(tx, [kind, , { id, activeOnly }], ctx, params) {
   assertRule(kind === 'payables', 'Không tìm thấy chức năng.', 404);
   const rows = await db.payables(f),
     credits = await db.credits(f.supplierId);
+  const creditTotal = await db.creditTotal(f.supplierId);
   repos.supplierOps = {
     listPayables: () => rows,
     listSupplierCredits: () => credits,
-    sumSupplierCredits: () => total(credits, 'remaining_amount'),
+    sumSupplierCredits: () => creditTotal.amount,
   };
   return warehouse.listPayables(f);
 }

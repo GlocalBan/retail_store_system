@@ -290,6 +290,14 @@ class BatchRepository {
 }
 
 class WriteOffRepository {
+  getSummary() {
+    return this.db.prepare(`SELECT count(*) AS total,
+      count(*) FILTER (WHERE status='ChoDuyet') AS pendingCount,
+      count(*) FILTER (WHERE status='DaDuyet') AS approvedCount,
+      count(*) FILTER (WHERE status='DaHuy') AS cancelledCount,
+      coalesce(sum(total_value) FILTER (WHERE status='DaDuyet'),0) AS totalApprovedLoss FROM batch_writeoffs`).get();
+  }
+
   constructor(db) {
     this.db = db;
   }
@@ -304,7 +312,7 @@ class WriteOffRepository {
     return `HH${String(maxNum + 1).padStart(3, '0')}`;
   }
 
-  list({ status = '', search = '', fromDate = '', toDate = '' } = {}) {
+  list({ pagination, status = '', search = '', fromDate = '', toDate = '' } = {}) {
     const clauses = [];
     const params = [];
     if (status && status.trim()) {
@@ -339,9 +347,9 @@ class WriteOffRepository {
          JOIN users uc ON uc.id = w.created_by
          LEFT JOIN users ua ON ua.id = w.approved_by
          ${where}
-         ORDER BY w.created_at DESC, w.id DESC`,
+         ORDER BY w.created_at DESC, w.id DESC LIMIT ? OFFSET ?`,
       )
-      .all(...params);
+      .all(...params, pagination?.limit ?? -1, pagination?.offset ?? 0);
   }
 
   findById(id) {
@@ -474,7 +482,7 @@ class VoucherRepository {
     return `VC${String(maxNum + 1).padStart(3, '0')}`;
   }
 
-  list({ search = '', status = '' } = {}) {
+  list({ pagination, search = '', status = '' } = {}) {
     const clauses = [];
     const params = [];
     if (search && search.trim()) {
@@ -488,8 +496,8 @@ class VoucherRepository {
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     return this.db
-      .prepare(`SELECT * FROM vouchers ${where} ORDER BY created_at DESC, id DESC`)
-      .all(...params);
+      .prepare(`SELECT * FROM vouchers ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+      .all(...params, pagination?.limit ?? -1, pagination?.offset ?? 0);
   }
 
   getSummary() {
@@ -649,7 +657,7 @@ class CashierShiftRepository {
     );
   }
 
-  list({ cashierId = '', status = '', limit = 30 } = {}) {
+  list({ cashierId = '', status = '', limit = 30, offset = 0 } = {}) {
     const clauses = [];
     const params = [];
     if (cashierId) {
@@ -667,9 +675,9 @@ class CashierShiftRepository {
          FROM cashier_shifts cs
          JOIN users u ON u.id = cs.cashier_id
          ${where}
-         ORDER BY cs.opened_at DESC LIMIT ?`,
+         ORDER BY cs.opened_at DESC,cs.id DESC LIMIT ? OFFSET ?`,
       )
-      .all(...params, Math.min(Math.max(Number(limit) || 30, 1), 200));
+      .all(...params, Math.min(Math.max(Number(limit) || 30, 1), 200), offset);
   }
 
   open({ cashierId, openingCash = 0, note = '' }) {
@@ -880,7 +888,7 @@ class SupplierOpsRepository {
     return { ...header, items };
   }
 
-  listGrns({ purchaseId = '', supplierId = '', status = '' } = {}) {
+  listGrns({ pagination, purchaseId = '', supplierId = '', status = '' } = {}) {
     const clauses = [];
     const params = [];
     if (purchaseId) {
@@ -906,9 +914,9 @@ class SupplierOpsRepository {
          JOIN users u1 ON u1.id = grn.received_by
          LEFT JOIN users u2 ON u2.id = grn.approved_by
          ${where}
-         ORDER BY grn.created_at DESC`,
+         ORDER BY grn.created_at DESC, grn.id DESC LIMIT ? OFFSET ?`,
       )
-      .all(...params);
+      .all(...params, pagination?.limit ?? -1, pagination?.offset ?? 0);
   }
 
   updateGrnStatus(id, status, { approved_by = null, confirmed_at = null } = {}) {
@@ -999,7 +1007,7 @@ class SupplierOpsRepository {
       .get(receiptId);
   }
 
-  listPayables({ supplierId = '', status = '' } = {}) {
+  listPayables({ pagination, supplierId = '', status = '' } = {}) {
     const clauses = [];
     const params = [];
     if (supplierId) {
@@ -1017,9 +1025,9 @@ class SupplierOpsRepository {
          FROM supplier_payables sp
          JOIN suppliers s ON s.id = sp.supplier_id
          ${where}
-         ORDER BY sp.due_date ASC, sp.created_at DESC`,
+         ORDER BY sp.due_date ASC, sp.created_at DESC, sp.id DESC LIMIT ? OFFSET ?`,
       )
-      .all(...params);
+      .all(...params, pagination?.limit ?? -1, pagination?.offset ?? 0);
   }
 
   findPaymentByRef(paymentRef) {
@@ -1059,13 +1067,10 @@ class SupplierOpsRepository {
     return this.db.prepare('SELECT * FROM supplier_credits WHERE id = ?').get(id) || null;
   }
 
-  listSupplierCredits(supplierId = '') {
-    if (supplierId) {
-      return this.db
-        .prepare('SELECT * FROM supplier_credits WHERE supplier_id = ? ORDER BY created_at DESC')
-        .all(supplierId);
-    }
-    return this.db.prepare('SELECT * FROM supplier_credits ORDER BY created_at DESC').all();
+  listSupplierCredits(supplierId = '', pagination) {
+    return this.db.prepare(`SELECT * FROM supplier_credits WHERE (? = '' OR supplier_id = ?)
+      ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+      .all(supplierId, supplierId, pagination?.limit ?? -1, pagination?.offset ?? 0);
   }
 
   sumSupplierCredits(supplierId = '') {
@@ -1193,7 +1198,7 @@ class SupplierOpsRepository {
     return { ...header, items };
   }
 
-  listSupplierReturns({ supplierId = '', status = '' } = {}) {
+  listSupplierReturns({ pagination, supplierId = '', status = '' } = {}) {
     const clauses = [];
     const params = [];
     if (supplierId) {
@@ -1213,9 +1218,9 @@ class SupplierOpsRepository {
          JOIN users u1 ON u1.id = sr.created_by
          LEFT JOIN users u2 ON u2.id = sr.approved_by
          ${where}
-         ORDER BY sr.created_at DESC`,
+         ORDER BY sr.created_at DESC, sr.id DESC LIMIT ? OFFSET ?`,
       )
-      .all(...params);
+      .all(...params, pagination?.limit ?? -1, pagination?.offset ?? 0);
   }
 
   updateSupplierReturnStatus(id, status, { approved_by = null, approved_at = null } = {}) {

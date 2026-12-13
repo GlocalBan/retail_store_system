@@ -29,7 +29,7 @@ class PromotionRepository {
     ).get();
   }
 
-  list({ search = '', status = '' } = {}) {
+  list({ pagination, search = '', status = '' } = {}) {
     const clauses = [];
     const params = [];
     if (search && search.trim()) {
@@ -43,8 +43,8 @@ class PromotionRepository {
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
     return this.db
-      .prepare(`SELECT * FROM promotions ${where} ORDER BY created_at DESC, id DESC`)
-      .all(...params);
+      .prepare(`SELECT * FROM promotions ${where} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`)
+      .all(...params, pagination?.limit ?? -1, pagination?.offset ?? 0);
   }
 
   findById(id) {
@@ -166,7 +166,7 @@ class CustomerRepository {
     return `KH${String(maxNum + 1).padStart(3, '0')}`;
   }
 
-  list({ search = '', status = '' } = {}) {
+  list({ pagination, search = '', status = '' } = {}) {
     const clauses = [];
     const params = [];
     if (search && search.trim()) {
@@ -190,9 +190,9 @@ class CustomerRepository {
                   WHERE o2.customer_id = c.id AND r.status = 'DaXacNhan') AS refunded_total
          FROM customers c
          ${where}
-         ORDER BY c.id ASC`,
+         ORDER BY c.id ASC LIMIT ? OFFSET ?`,
       )
-      .all(...params);
+      .all(...params, pagination?.limit ?? -1, pagination?.offset ?? 0);
   }
 
   findById(id) {
@@ -360,7 +360,7 @@ class OrderRepository {
     return `HD${String(maxNum + 1).padStart(4, '0')}`;
   }
 
-  list({
+  list({ pagination,
     search = '',
     status = '',
     paymentMethod = '',
@@ -430,9 +430,9 @@ class OrderRepository {
          LEFT JOIN promotions pr ON pr.id = o.promotion_id
          LEFT JOIN vouchers v ON v.id = o.voucher_id
          ${where}
-         ORDER BY o.created_at DESC, o.id DESC`,
+         ORDER BY o.created_at DESC, o.id DESC LIMIT ? OFFSET ?`,
       )
-      .all(...params);
+      .all(...params, pagination?.limit ?? -1, pagination?.offset ?? 0);
   }
 
   getSummary({ shiftId = '' } = {}) {
@@ -709,7 +709,7 @@ class ReturnRepository {
     return `TH${String(maxNum + 1).padStart(4, '0')}`;
   }
 
-  list({ search = '', status = '', orderId = '', fromDate = '', toDate = '' } = {}) {
+  list({ pagination, search = '', status = '', orderId = '', fromDate = '', toDate = '' } = {}) {
     const clauses = [];
     const params = [];
     if (search && search.trim()) {
@@ -757,9 +757,9 @@ class ReturnRepository {
          JOIN users uc ON uc.id = r.created_by
          LEFT JOIN users ua ON ua.id = r.approved_by
          ${where}
-         ORDER BY r.created_at DESC, r.id DESC`,
+         ORDER BY r.created_at DESC, r.id DESC LIMIT ? OFFSET ?`,
       )
-      .all(...params);
+      .all(...params, pagination?.limit ?? -1, pagination?.offset ?? 0);
   }
 
   getSummary() {

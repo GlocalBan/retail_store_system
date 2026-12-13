@@ -702,6 +702,7 @@ class SalesService {
 
   listPromotions(filters = {}, { activeOnly = false } = {}) {
     const rows = this.repos.promotions.list({
+      pagination: filters.pagination,
       search: filters.search || '',
       status: activeOnly ? 'DangDienRa' : filters.status || '',
     });
@@ -1149,6 +1150,7 @@ class SalesService {
 
   listVouchers(filters = {}, { activeOnly = false } = {}) {
     const rows = this.repos.vouchers.list({
+      pagination: filters.pagination,
       search: filters.search || '',
       status: activeOnly ? 'DangDienRa' : filters.status || '',
     });
@@ -1425,6 +1427,7 @@ class SalesService {
       cashierId,
       status: String(filters.status || '').trim(),
       limit: filters.limit || 30,
+      offset: filters.offset ?? 0,
     });
     const items = rows.map((r) => {
       if (r.status === 'DangMo') {
@@ -1596,6 +1599,7 @@ class SalesService {
   listCustomers(filters = {}) {
     const loyaltyCfg = this._getLoyaltyConfig();
     const rows = this.repos.customers.list({
+      pagination: filters.pagination,
       search: filters.search || '',
       status: filters.status || '',
     });
@@ -1804,6 +1808,7 @@ class SalesService {
         };
       }
       const shiftRows = this.repos.orders.list({
+        pagination: filters.pagination,
         search: filters.search || '',
         status: filters.status || '',
         paymentMethod: filters.paymentMethod || '',
@@ -1832,6 +1837,7 @@ class SalesService {
     }
 
     const rows = this.repos.orders.list({
+      pagination: filters.pagination,
       search: filters.search || '',
       status: filters.status || '',
       paymentMethod: filters.paymentMethod || '',
@@ -2603,6 +2609,7 @@ class SalesService {
     validateDateRange(fromDate, toDate);
 
     const rows = this.repos.returns.list({
+      pagination: filters.pagination,
       search: filters.search || '',
       status: filters.status || '',
       orderId: filters.orderId || '',

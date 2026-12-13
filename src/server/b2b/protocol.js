@@ -1,5 +1,6 @@
 'use strict';
 
+const { safeJson } = require('./safeJson');
 const { createHash, createHmac, timingSafeEqual } = require('node:crypto');
 const { NghiepVuException, assertRule } = require('../bll/errors.js');
 
@@ -13,8 +14,7 @@ const SUPPLIER_EVENTS = new Set(['PO_ACKNOWLEDGED', 'PO_COUNTER_PROPOSED', 'PO_R
 
 function parseJson(raw) {
   try {
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw), (key, value) =>
-      ['__proto__', 'constructor', 'prototype'].includes(key) ? undefined : value);
+    return safeJson(new TextDecoder('utf-8', { fatal: true }).decode(raw));
   } catch {
     throw new NghiepVuException('Nội dung JSON không hợp lệ.', 400, 'B2B_INVALID_JSON');
   }
@@ -95,10 +95,11 @@ function transportConfig(producer, settings = {}) {
     inboundTypes: erp ? SUPPLIER_EVENTS : ERP_EVENTS,
     outboundTypes: erp ? ERP_EVENTS : SUPPLIER_EVENTS,
     partnerId: settings.partnerId, secret: settings.secret, target,
+    allowedOrigins: settings.allowedOrigins ?? (process.env.B2B_ALLOWED_INTERNAL_ORIGINS || '').split(',').map(x => x.trim()),
     intervalMs: Math.max(100, Number(settings.intervalMs) || 1000),
     retryMs: Math.max(1000, Number(settings.retryMs) || 1000),
     requestTimeoutMs: Math.max(200, Number(settings.requestTimeoutMs) || 4000),
   };
 }
 
-module.exports = { SCHEMA_VERSION, WEBHOOK_PATH, TOKEN, parseJson, readBody, digest, signedHeaders, verifyEnvelope, endpoint, transportConfig };
+module.exports = { MAX_BODY_BYTES, SCHEMA_VERSION, WEBHOOK_PATH, TOKEN, parseJson, readBody, digest, signedHeaders, verifyEnvelope, endpoint, transportConfig };

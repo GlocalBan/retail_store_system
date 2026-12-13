@@ -1,5 +1,7 @@
 'use strict';
 
+const { resolveTarget, sendWebhook } = require('./outbound');
+
 const { randomUUID } = require('node:crypto');
 const { withTransaction } = require('../dal/dbAdapter.js');
 const { assertRule } = require('../bll/errors.js');
@@ -45,12 +47,13 @@ function createTransportTables(db) {
 }
 
 class B2bTransport {
-  constructor(db, config, applyEvent, { clock = Date.now, send = fetch } = {}) {
+  constructor(db, config, applyEvent, { clock = Date.now, send = sendWebhook, lookup } = {}) {
     this.db = db;
     this.config = config;
     this.applyEvent = applyEvent;
     this.clock = clock;
     this.send = send;
+    this.lookup = lookup;
   }
 
   enqueue(eventType, correlationId, payload) {
@@ -130,10 +133,13 @@ class B2bTransport {
     let failure;
     try {
       const event = JSON.parse(row.raw_body);
+      const signal = AbortSignal.timeout(this.config.requestTimeoutMs);
+      const address = await resolveTarget(this.config, signal, this.lookup);
+      signal.throwIfAborted();
       const response = await this.send(this.config.target, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.timeout(this.config.requestTimeoutMs),
+        method: 'POST', redirect: 'error', signal,
         headers: signedHeaders(event, row.raw_body, this.config.secret, now), body: row.raw_body,
-      });
+      }, address);
       if (!response.ok) {
         failure = `HTTP_${response.status}`;
       } else {

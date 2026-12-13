@@ -19,9 +19,9 @@ test('ERP and standalone supplier gateway exchange PO, two ASNs, GRNs and credit
   let supplierUrl;
   const webhookPath = '/api/b2b/webhooks';
   const gateway = createSupplierGateway({ dbPath: ':memory:', operatorPassword: password,
-    b2b: { partnerId, secret, url: 'http://retailflow-erp', intervalMs: 100 },
+    b2b: { partnerId, secret, allowedOrigins: ['http://retailflow-erp'], url: 'http://retailflow-erp', intervalMs: 100 },
     b2bRuntime: { send: (_url, options) => fetch(erpUrl + webhookPath, options) } });
-  const erp = createServer({ dbPath: ':memory:', b2b: { partnerId, secret, url: gatewayUrl, intervalMs: 100 },
+  const erp = createServer({ dbPath: ':memory:', b2b: { partnerId, secret, allowedOrigins: [gatewayUrl], url: gatewayUrl, intervalMs: 100 },
     b2bRuntime: { send: (_url, options) => fetch(supplierUrl + webhookPath, options) } });
   t.after(async () => {
     await Promise.all([erp, gateway].map(async (server) => {
@@ -52,7 +52,7 @@ test('RF-10 detects both mismatched restore directions before releasing B2B work
   const gatewayEndpoint = 'http://supplier-gateway';
   const erpEndpoint = 'http://retailflow-erp';
   const urls = {};
-  const settings = (url) => ({ partnerId, secret, url, intervalMs: 100 });
+  const settings = (url) => ({ partnerId, secret, allowedOrigins: [url], url, intervalMs: 100 });
   const transport = (destination) => ({
     send: (_url, options) => fetch(urls[destination] + '/api/b2b/webhooks', options),
   });

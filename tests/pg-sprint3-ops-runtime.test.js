@@ -103,6 +103,10 @@ test(
           for (const role of ['MANAGER', 'WAREHOUSE'])
             await seed('role_permissions', { role_code: role, permission_code: code });
         }
+        for (const code of ['ORDER_VIEW', 'PAYABLE_MANAGE']) {
+          await seed('permissions', { code, module: 'ops' });
+          await seed('role_permissions', { role_code: 'MANAGER', permission_code: code });
+        }
         for (const [id, role, hq] of [
           ['OPS-A', 'MANAGER', true],
           ['OPS-B', 'MANAGER', true],
@@ -324,6 +328,7 @@ test(
           'B',
         )
       )[1];
+      expected(await post(pg, refundPath, { refundShiftId: paying.id }, 'B'), 409);
       assert.equal(approved.refundShiftId, paying.id);
       assert.equal(approved.cashRefundAmount, 86400);
       assert.equal(approved.pointsClawback, 4);

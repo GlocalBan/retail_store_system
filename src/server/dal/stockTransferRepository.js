@@ -5,13 +5,13 @@ class StockTransferRepository {
     this.db = db;
   }
 
-  list(branchId, status) {
+  list(branchId, status, { limit = 200, offset = 0 } = {}) {
     return this.db.prepare(`SELECT t.*, source.name AS source_name, dest.name AS destination_name,
         (SELECT COUNT(*) FROM stock_transfer_items i WHERE i.transfer_id = t.id) AS item_count
       FROM stock_transfers t JOIN branches source ON source.id = t.source_branch_id
       JOIN branches dest ON dest.id = t.destination_branch_id
       WHERE (t.source_branch_id = ? OR t.destination_branch_id = ?) AND (? = '' OR t.status = ?)
-      ORDER BY t.created_at DESC, t.id DESC LIMIT 200`).all(branchId, branchId, status, status);
+      ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?`).all(branchId, branchId, status, status, limit, offset);
   }
 
   find(id, branchId) {

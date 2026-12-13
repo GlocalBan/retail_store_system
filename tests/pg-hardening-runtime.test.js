@@ -371,7 +371,7 @@ test(
       const erp = createServer({
         ...opts,
         db,
-        b2b: { partnerId: 'APEX', secret, url: gatewayUrl, intervalMs: 100 },
+        b2b: { partnerId: 'APEX', secret, allowedOrigins: [gatewayUrl], url: gatewayUrl, intervalMs: 100 },
         b2bRuntime: {
           send: async (_, init) => {
             const { eventId } = JSON.parse(init.body);
