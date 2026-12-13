@@ -14,6 +14,7 @@ const { hasHeadquartersAccess } = require('../bll/branchService');
 const { withBranchScope } = require('../dal/pgBranchScope');
 const { migratePostgres } = require('../dal/pgMigrator');
 const { CatalogReadService } = require('../bll/catalogReadService');
+const { retailRoute, readRetail } = require('../bll/pgRetailReads');
 
 const routes = new Map([
   ['/api/products', ['products', 'PRODUCT_VIEW']],
@@ -159,7 +160,7 @@ function createCatalogReadRouter(adapter, options = {}) {
         ? ['product', 'PRODUCT_VIEW']
         : history
           ? ['supplierHistory', 'SUPPLIER_VIEW']
-          : routes.get(url.pathname);
+          : routes.get(url.pathname) ?? retailRoute(url);
       if (!trade && !route && !posRoute && !operation) throw new NotFoundException();
       const payload = verifyToken(extractToken(req));
       if (typeof payload?.sub !== 'string' || !payload.sub) throw new UnauthorizedException();
@@ -173,7 +174,8 @@ function createCatalogReadRouter(adapter, options = {}) {
         await tx.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
         const { user, permissions, branchId } = await authorizePg(tx, req, payload, route[1]);
         return withBranchScope(adapter, { branchId, tx }, async (scoped) => {
-          await resolveRegister(scoped, req, branchId);
+          const { registerId } = await resolveRegister(scoped, req, branchId);
+          if (route[2]) return readRetail(scoped, route, { user, permissions, branchId, registerId }, url.searchParams);
           const filters = {};
           // Keep request fields separate from internal identity and scope.
           const accepted = {

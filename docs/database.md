@@ -53,6 +53,14 @@ Migration 005 bổ sung sequence công nợ `CNCC` và index duy nhất cho côn
 - Cả hai SQLite có `b2b_inbox_events` và `b2b_outbox_events`, chứa mã đối tác, mã chi nhánh, mã liên kết và trạng thái gửi. Gateway lưu thêm `gateway_orders`, `gateway_asns`, `gateway_invoices` và `gateway_debit_notes` trong volume riêng.
 - Bản sao JSON ERP gồm toàn bộ bảng B2B và kiểm tra liên kết chi nhánh khi nhập lại. Bản sao cũ có thể thiếu các bảng mới. Khi phục hồi cả hai dịch vụ, dùng bản sao ERP và bản sao SQLite Gateway cùng mốc vận hành. Khóa HMAC và mật khẩu thuộc cấu hình môi trường. [Lược đồ và kiểm tra ownership](../src/server/b2b/erpSchema.js) · [Kiểm thử round-trip](../tests/b2b-core.test.js)
 
+### Nâng cấp ERP lên migration 006
+
+Trên cụm mới, `docker/postgres/init-roles-and-dbs.sql` tạo `pg_trgm` trong schema `retailflow_erp_app` bằng quyền khởi tạo. Với cụm hiện hữu, trước khi chạy migrator, DBA kết nối đúng database `retailflow_erp`, đặt `SET search_path = retailflow_erp_app;` rồi chạy `CREATE EXTENSION IF NOT EXISTS pg_trgm;`. Kiểm tra dưới vai trò ứng dụng rằng `gin_trgm_ops` hiện diện trong đường dẫn tra cứu. Nếu extension đã nằm ở schema khác mà vai trò không nhìn thấy, dừng để DBA xử lý. Không cấp quyền tạo extension cho ứng dụng.
+
+`006_perf_indexes.sql` thêm GIN cho tìm kiếm mã, SKU, tên, mã vạch và thương hiệu cùng B-tree cho hóa đơn theo chi nhánh, ca và thời gian. Không thay đổi số bảng hay chính sách FORCE RLS.
+
+**Đối chiếu nhập kho.** Sau duyệt, `supplier_payables.receipt_id` trỏ tới `purchase_receipts.id`, còn `product_batches.purchase_id` trỏ tới PO trong `purchase_receipts.purchase_id`. Một PO có thể nhận nhiều đợt. Đối chiếu cùng chi nhánh, sản phẩm và `batch_code` trên dòng `purchase_receipt_items` của đúng GRN. Kiểm tra lượng ban đầu, lượng còn lại và dư nợ trong cùng ảnh chụp giao dịch.
+
 ## Phục hồi ERP PostgreSQL trong Wave 4B
 
 - Mỗi lần xuất đọc 64 bảng nghiệp vụ trong cùng giao dịch `REPEATABLE READ READ ONLY`, với `app.scope_mode=global`. Bản sao giữ ngày dân sự, thời điểm UTC đến micro giây, boolean 0/1 và chuỗi số thập phân. Số nguyên vượt giới hạn chính xác của JSON trên JavaScript dùng chuỗi.

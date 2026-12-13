@@ -4,6 +4,10 @@
 
 ### Added
 
+- ERP PostgreSQL hỗ trợ đăng nhập, thu hồi phiên, đổi mật khẩu và các truy vấn cho POS, trả hàng, chuyển kho và GRN. Playwright kiểm tra giao diện và đối chiếu sổ trên hai kích thước màn hình.
+- ERP và Gateway có `/healthz`, `/readyz`, nhật ký JSON và quy trình dừng có chờ. ADMIN theo dõi pool và outbox qua `/api/system/runtime-metrics`. Migration ERP 006 yêu cầu DBA chuẩn bị `pg_trgm` trên cụm cũ.
+- Khi gặp `503 DB_BUSY_RETRYABLE`, POS giữ giỏ và khóa thanh toán để thử lại, tránh tạo thêm phiếu ngoại tuyến.
+
 - Sprint 5 hoàn tất phạm vi chuyển dữ liệu của #9. CLI `migrate:sqlite-to-pg` kiểm tra cặp SQLite, chuyển 64 bảng ERP và 7 bảng Gateway, đối chiếu SHA-256 và tổng sổ sau ghi. [Quy trình vận hành](docs/pg-cutover-runbook.md) nêu điều kiện chuyển API, phát lại sự kiện và quay về SQLite.
 - Bộ kiểm tra PostgreSQL bổ sung tải đồng thời với hai worker, phản hồi RF-09 khi hết lượt chờ khóa, phục hồi lệch mốc hai chiều và diễn tập chuyển đổi bằng dữ liệu tạm. SQLite vẫn là mặc định.
 

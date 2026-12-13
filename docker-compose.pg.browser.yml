@@ -1,0 +1,31 @@
+# Only loaded by the disposable verification project.
+services:
+  backend:
+    environment:
+      RETAILFLOW_API_ONLY: "0"
+    volumes:
+      - ./assets:/app/assets:ro
+      - ./src:/app/src:ro
+      - ./index.html:/app/index.html:ro
+      - ./app.js:/app/app.js:ro
+      - ./sw.js:/app/sw.js:ro
+      - ./styles.css:/app/styles.css:ro
+  browser:
+    profiles: [cutover]
+    build: ./docker/playwright
+    image: ${COMPOSE_PROJECT_NAME}-browser
+    init: true
+    read_only: true
+    user: pwuser
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    # Loopback is a secure browser context for COOP and service workers.
+    network_mode: service:backend
+    tmpfs:
+      - /tmp:uid=1001,gid=1001,mode=0700,nosuid,nodev,noexec
+    environment:
+      HOME: /tmp
+      PG_PROOF_PROJECT: ${COMPOSE_PROJECT_NAME}
+      ERP_PASSWORD: ${ERP_PASSWORD:?fixture only}
+    volumes:
+      - ./tests/pg-browser.py:/test.py:ro

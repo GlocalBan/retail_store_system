@@ -295,4 +295,4 @@ async function runOperation(tx, adapter, scope, { kind, op, id }, body, transpor
   return transfer(tx, adapter, scope, op, body, id, base);
 }
 
-module.exports = { runOperation };
+module.exports = { runOperation, PgTransfers };

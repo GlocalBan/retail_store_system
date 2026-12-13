@@ -2,7 +2,14 @@
 
 Chỉ người phụ trách phát hành được chuyển tuyến sau khi quản lý cửa hàng và người phụ trách dữ liệu ký xác nhận. Ghi lại thời điểm đóng ghi theo giờ Việt Nam, phiên bản ứng dụng, mã cặp sao lưu, kết quả đối chiếu và quyết định mở lại.
 
-**Phạm vi.** Profile `cutover` chạy API ERP ở `backend:3000` và Gateway ở `supplier-gateway:4174` trong mạng riêng. ERP cần JWT đã cấp, đúng người dùng và phiên bản token. Đăng nhập ERP, giao diện và các tuyến chưa chuyển vẫn phụ thuộc SQLite. Nếu điểm bán cần chúng và chưa có phương án xác thực, định tuyến nội bộ đã kiểm thử, dừng ở diễn tập. Không cho hai hệ thống cùng ghi.
+**Phạm vi.** Profile `cutover` chạy API ERP ở `backend:3000` và Gateway ở `supplier-gateway:4174` trong mạng riêng. Mỗi dịch vụ đăng nhập trực tiếp trên PostgreSQL. ERP chỉ phục vụ API trong profile này. Cần kiểm tra tuyến giao diện và các nghiệp vụ còn phụ thuộc SQLite trước khi mở bán. Không cho hai hệ thống cùng ghi.
+
+**Trước migration ERP 006.** Cụm mới cài sẵn `pg_trgm` trong bước khởi tạo. Trên cụm hiện hữu, DBA hoặc superuser kết nối `retailflow_erp`, chạy `SET search_path = retailflow_erp_app;` rồi `CREATE EXTENSION IF NOT EXISTS pg_trgm;`. Dùng kết nối mới của ứng dụng để chạy câu lệnh sau. Dừng nếu kết quả khác một dòng. DBA cần kiểm tra schema của extension và quyền tra cứu. Giữ nguyên quyền tối thiểu của ứng dụng.
+
+```sql
+SELECT opcname FROM pg_opclass
+WHERE opcname = 'gin_trgm_ops' AND pg_opclass_is_visible(oid);
+```
 
 ## 1. Chuẩn bị và đóng ghi
 
@@ -85,6 +92,10 @@ SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user;
 ```
 
 ## 3. Khởi động và kiểm tra trước khi mở ghi
+
+Chạy `node scripts/verify-pg-compose.cjs` trên máy diễn tập trước ngày chuyển. H-P5 dùng tài khoản tạm để đăng nhập qua giao diện trên PostgreSQL và đối chiếu sổ. Không dùng dữ liệu thật hoặc tệp override trình duyệt khi triển khai.
+
+Kiểm tra `/healthz` và `/readyz` của ERP và Gateway. Chỉ chuyển lưu lượng khi cả hai trả 200 cho cả hai đường dẫn. Đăng nhập ERP qua `POST /api/auth/login`, kiểm tra `GET /api/system/runtime-metrics` bằng ADMIN, theo dõi pool và số sự kiện chờ. Đăng xuất và xác nhận phiên cũ nhận 401. Khi dừng bằng SIGTERM, chờ readiness trả 503, các yêu cầu và worker kết thúc, pool đóng rồi mới chuyển hệ thống.
 
 ```powershell
 Invoke-RetailCompose @pg up -d --wait --wait-timeout 90 backend supplier-gateway

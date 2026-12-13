@@ -233,7 +233,12 @@ Mã FR, UC, AD và SD trong bảng dưới đây giữ theo [báo cáo Nhóm 3, 
 
 Với Node 24, các gói trong lockfile và Docker Linux, chạy `node scripts/check-pg-concurrency.cjs` rồi `node scripts/verify-pg-compose.cjs`. Bộ kiểm tra tự tạo và dọn cụm riêng, không mở cổng host. Sprint 5 kiểm tra 64 bảng ERP và 7 bảng Gateway, ghi đồng thời, phục hồi lệch thời điểm và quay về bản SQLite đã niêm phong.
 
-Lệnh `npm run migrate:sqlite-to-pg -- --erp-sqlite <erp> --gateway-sqlite <gateway> --dry-run` cần hai URL kết nối và hai bản sao đã dừng ghi. Chỉ chạy ở nơi phân giải được tên máy PostgreSQL. Với Compose, dùng dịch vụ `migrator` trong mạng riêng theo runbook. Profile `cutover` phục vụ API và Gateway, cần JWT ERP cấp sẵn. Giao diện và đăng nhập ERP của cấu hình mặc định vẫn dùng SQLite.
+Lệnh `npm run migrate:sqlite-to-pg -- --erp-sqlite <erp> --gateway-sqlite <gateway> --dry-run` cần hai URL kết nối và hai bản sao đã dừng ghi. Chỉ chạy ở nơi phân giải được tên máy PostgreSQL. Với Compose, dùng dịch vụ `migrator` trong mạng riêng theo runbook. Profile `cutover` phục vụ API ERP và Gateway. Đăng nhập ERP trực tiếp trên PostgreSQL đã hỗ trợ thu hồi phiên. SQLite vẫn là mặc định. Trước migration 006 trên cụm cũ, DBA cần cài `pg_trgm` theo [runbook](docs/pg-cutover-runbook.md).
+
+### Kiểm tra trước khi chuyển hệ thống
+
+- Chạy `node scripts/verify-pg-compose.cjs` sau khi cài các phụ thuộc đã khóa. Docker Linux cần tải được ảnh Playwright và các gói Python trong lúc build. Trình duyệt chạy trong mạng riêng, không mở cổng host. H-P5 đăng nhập qua giao diện, kiểm tra FEFO, trả hàng, điều chuyển, GRN, chốt ca và thu hồi phiên ở 1440 và 768 px. Dùng `npm run test:browser` cho SQLite.
+- Theo dõi `/healthz` và `/readyz` trên cả hai dịch vụ. Quản trị viên ERP xem `/api/system/runtime-metrics`. Khi nhận tín hiệu dừng, máy chủ trả 503 cho kiểm tra sẵn sàng trước khi đóng kết nối. Xem [hợp đồng API](docs/api.md).
 
 ### Các bước thực hiện
 
