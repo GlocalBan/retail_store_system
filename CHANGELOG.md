@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-13
+
 ### Fixed
 
 - Image `standalone` và `supplier-gateway` phiên bản 2.0.0 chứa thư viện chạy và migration PostgreSQL. CI khởi động cả hai trên SQLite và PostgreSQL trước khi phát hành.
