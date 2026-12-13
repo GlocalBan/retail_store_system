@@ -352,6 +352,12 @@ function createApiRouter(storage, options = {}) {
         return sendJson(res, 200, withBranchScope(null, () => systemService.exportBackupSnapshot(auth.user)));
       }
 
+      if (method === 'POST' && pathname === '/api/system/housekeeping') {
+        const { user } = authenticate(req);
+        const input = await readJsonBody(req);
+        return sendJson(res, 200, require('../bll/housekeeping').housekeeping(storage, user, currentBranch(), input));
+      }
+
       if (method === 'POST' && pathname === '/api/system/restore') {
         const auth = authorize(req, 'BACKUP_MANAGE');
         const body = await readJsonBody(req, MAX_RESTORE_BODY_BYTES);
@@ -361,18 +367,11 @@ function createApiRouter(storage, options = {}) {
 
       // ─── IMMUTABLE AUDIT LOGS (Admin read-only; forbid delete/edit) ────────
       if (pathname === '/api/audit-logs' || pathname.startsWith('/api/audit-logs/')) {
-        if (method === 'GET' && pathname === '/api/audit-logs') {
-          authorize(req, 'AUDIT_LOG_VIEW');
-          const result = systemService.queryAuditLogs({
-            search: urlObj.searchParams.get('search') || '',
-            action: urlObj.searchParams.get('action') || '',
-            actor: urlObj.searchParams.get('actor') || '',
-            fromDate: urlObj.searchParams.get('fromDate') || '',
-            toDate: urlObj.searchParams.get('toDate') || '',
-            page: urlObj.searchParams.get('page') || 1,
-            limit: urlObj.searchParams.get('limit') || 15,
-          });
-          return sendJson(res, 200, result);
+        if (method === 'GET' && ['/api/audit-logs','/api/audit-logs/export'].includes(pathname)) {
+          const { user } = authorize(req, 'AUDIT_LOG_VIEW');
+          const { auditQuery, sendAudit } = require('./auditApi');
+          const { query, format } = auditQuery(urlObj, user, false);
+          return sendAudit(res, systemService.queryAuditLogs(query), format);
         }
         if (['DELETE', 'PUT', 'PATCH'].includes(method)) {
           authenticate(req);
@@ -649,6 +648,13 @@ function createApiRouter(storage, options = {}) {
       }
 
       // ─── M3: PURCHASES (Phiếu nhập hàng — BR-02 & BR-06) ───────────────────
+      if (method === 'POST' && pathname === '/api/purchases/from-restock') {
+        const auth = authenticate(req);
+        const input = await readJsonBody(req);
+        const item = warehouseService.fromRestock(auth, currentBranch(), input, db);
+        return sendJson(res, 201, { item });
+      }
+
       if (pathname === '/api/purchases') {
         if (method === 'GET') {
           authorize(req, 'PURCHASE_CREATE');

@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Wave 2B · Nhật ký, nhập hàng và bảo trì
+
+- Tra cứu và xuất nhật ký theo chi nhánh trên cả hai hệ quản trị. Có thể lập phiếu nhập nháp từ gợi ý thiếu hàng hoặc lô cận hạn.
+- Quản trị viên xem trước và dọn theo lô các phê duyệt tạm và token đã hết hạn. PostgreSQL kiểm tra SHA-256 của từng migration.
+- CD kiểm tra ảnh đóng gói trước khi phát hành ERP và Gateway thành hai gói GHCR. Chính sách giữ phiên bản áp dụng riêng cho từng gói.
+
 ### Wave 2A · Nhà cung cấp và phục hồi PostgreSQL
 
 - Khôi phục bản sao ERP v2.0.0 vào v2.1.0, giữ khóa kết nối tại đích và đặt lại số chứng từ trong cùng giao dịch.

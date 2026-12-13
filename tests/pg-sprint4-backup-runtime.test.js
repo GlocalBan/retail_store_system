@@ -305,7 +305,7 @@ test(
             'SELECT count(*)::int AS n FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relrowsecurity AND relforcerowsecurity',
           )
         ).n,
-        46,
+        47,
       );
       console.log(
         'S4-P5 repeatable read, read-only, global, concurrent writer excluded; 64/64 roundtrip',

@@ -394,6 +394,7 @@ CREATE TABLE IF NOT EXISTS tham_so (
 );
 
 CREATE TABLE IF NOT EXISTS audit_logs (
+  branch_id TEXT DEFAULT 'CN01',
   id TEXT PRIMARY KEY,
   actor_id TEXT,
   actor_username TEXT NOT NULL,
@@ -1043,6 +1044,8 @@ function runSafeMigrations(db) {
       db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${defSql}`);
     }
   };
+  ensureColumn('audit_logs', 'branch_id', 'TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS idx_audit_branch_time ON audit_logs(branch_id, created_at DESC, id DESC)');
   ensureColumn('users', 'supplier_id', 'TEXT');
   ensureColumn('products', 'thumb_url', "TEXT NOT NULL DEFAULT ''");
   ensureColumn('products', 'has_expiry', 'INTEGER NOT NULL DEFAULT 1');

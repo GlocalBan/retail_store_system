@@ -32,7 +32,7 @@ async function continuity(db) {
   const hidden = await db.erp.queryOne(`SELECT (SELECT count(*)::int FROM orders) AS orders,
     (SELECT count(*)::int FROM product_batches) AS lots,
     (SELECT count(*)::int FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relrowsecurity AND relforcerowsecurity) AS forced`);
-  assert.deepEqual(hidden, { orders: 0, lots: 0, forced: 46 });
+  assert.deepEqual(hidden, { orders: 0, lots: 0, forced: 47 });
   await globalTx(db.erp, async (tx) => {
     assert.deepEqual(
       await tx.queryOne(
@@ -147,7 +147,7 @@ async function continuity(db) {
       'DELIVERED',
     );
     console.log(
-      'S5-P2 FORCE RLS 46, unset orders=0 lots=0, empty ID=1, HTTP 201 CA90002 HD90002 TH90002 STO-090002 GRN90002, confirm=200 CNCC90002 payment=97002 B2B DELIVERED=1',
+      'S5-P2 FORCE RLS 47, unset orders=0 lots=0, empty ID=1, HTTP 201 CA90002 HD90002 TH90002 STO-090002 GRN90002, confirm=200 CNCC90002 payment=97002 B2B DELIVERED=1',
     );
   } finally {
     await stop(servers);

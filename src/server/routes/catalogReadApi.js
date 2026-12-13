@@ -129,6 +129,29 @@ function createCatalogReadRouter(adapter, options = {}) {
         });
         return sendJson(res, 200, result);
       }
+      const audit = req.method === 'GET' && ['/api/audit-logs','/api/audit-logs/export'].includes(url.pathname);
+      if (audit || (req.method === 'POST' && url.pathname === '/api/system/housekeeping')) {
+        const payload = verifyToken(extractToken(req));
+        if (typeof payload?.sub !== 'string' || !payload.sub) throw new UnauthorizedException();
+        const input = audit ? null : await readJsonBody(req);
+        await ready();
+        const result = await adapter.transaction(async tx => {
+          if (audit) await tx.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+          const { user, branchId } = await authorizePg(tx, req, payload, audit ? 'AUDIT_LOG_VIEW' : null);
+          return withBranchScope(adapter, { tx, branchId }, async scoped => {
+            await resolveRegister(scoped, req, branchId);
+            const statements = require('../b2b/pgErpRepository').pgStatements(scoped);
+            if (!audit) return require('../bll/housekeeping').housekeeping(statements, user, branchId, input);
+            const { query, format } = require('./auditApi').auditQuery(url, user, true);
+            const { AuditLogRepository } = require('../dal/repositories');
+            const auditLogs = new AuditLogRepository({ ...statements, branchId });
+            const data = await new SystemService(scoped, { auditLogs }).queryAuditLogs(query);
+            return { data, format };
+          });
+        });
+        if (audit) return require('./auditApi').sendAudit(res, result.data, result.format);
+        return sendJson(res, 200, result);
+      }
       const backup = req.method === 'GET' && url.pathname === '/api/system/backup';
       const restore = req.method === 'POST' && url.pathname === '/api/system/restore';
       if (backup || restore) {

@@ -60,8 +60,9 @@ async function verifyHealthAfterRestart() {
 
 function verifyBrowser() {
   const browser = [process.env.CHROME_PATH, process.env.CHROMIUM_PATH, process.env.EDGE_PATH,
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+    ...[process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA]
+      .filter(Boolean).flatMap(root => [join(root, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+        join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe')]),
     '/usr/bin/chromium', '/usr/bin/google-chrome',
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find((candidate) => candidate && existsSync(candidate));
   assert.ok(browser, 'Set CHROME_PATH, CHROMIUM_PATH or EDGE_PATH to verify the live UI.');

@@ -51,6 +51,8 @@ async function restoreAndPay(db, api) {
   assert.equal(Object.keys(old.data).length, 64);
   assert.ok(old.data.b2bOutboxEvents.length);
   for (const row of old.data.b2bOutboxEvents) for (const name of outboxFields) delete row[name];
+  assert.ok(old.data.auditLogs.length);
+  for (const row of old.data.auditLogs) delete row.branch_id;
   old.formatVersion = 1;
   old.schemaVersion = 'v2.0.0';
   old.digest = digest(old);
@@ -64,6 +66,7 @@ async function restoreAndPay(db, api) {
   assert.deepEqual(result.counts, old.counts);
   const after = await api('system/backup');
   assert.deepEqual(after.counts, old.counts);
+  assert.ok(after.data.auditLogs.every(row => row.branch_id === null));
   assert.ok(after.data.b2bOutboxEvents.every(row => outboxFields.every(name => row[name] === null)));
   await globalTx(db, async tx => {
     await tx.execute('SET CONSTRAINTS ALL IMMEDIATE');

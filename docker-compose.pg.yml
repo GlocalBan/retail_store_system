@@ -132,6 +132,7 @@ services:
       - ./tests/pg-sprint5-fixtures.cjs:/fixture/tests/pg-sprint5-fixtures.cjs:ro
       - ./tests/pg-hardening-runtime.test.js:/fixture/tests/pg-hardening-runtime.test.js:ro
       - ./tests/pg-wave2a-runtime.test.js:/fixture/tests/pg-wave2a-runtime.test.js:ro
+      - ./tests/pg-wave2b-runtime.test.js:/fixture/tests/pg-wave2b-runtime.test.js:ro
       - ./tests/pg-sprint5-soak-cutover-runtime.test.js:/fixture/tests/pg-sprint5-soak-cutover-runtime.test.js:ro
       - ./tests/pg-sprint5-migrator-runtime.test.js:/fixture/tests/pg-sprint5-migrator-runtime.test.js:ro
       - ./tests/pg-sprint1-runtime.test.js:/fixture/tests/pg-sprint1-runtime.test.js:ro

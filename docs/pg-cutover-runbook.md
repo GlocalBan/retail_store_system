@@ -102,7 +102,7 @@ Test-RetailReport $check
 
 Đọc báo cáo trước khi bật worker. Đối chiếu cả tồn theo lô, số dư công nợ, ca tiền, tổng đơn và số sự kiện hai chiều. `stockMismatches` phải bằng 0. Kiểm tra `$load.erp.sequences` có 14 identity, 6 chứng từ gồm `payable_doc_seq`, Gateway có 0 identity. Không dùng `--truncate-target` để xử lý lỗi vận hành. Hai database commit riêng rẽ. Nếu một bên thất bại, cô lập cả hai, bảo toàn chứng cứ, lập lại từ cặp nguồn đã niêm phong trên hai đích trống.
 
-Dùng phiên SQL của vai trò ứng dụng ERP mới, chưa đặt phạm vi. Cần 46 bảng ép RLS, cả hai số dòng bằng 0 và hai cờ đặc quyền đều false.
+Dùng phiên SQL của vai trò ứng dụng ERP mới, chưa đặt phạm vi. Cần 47 bảng ép RLS, cả hai số dòng bằng 0 và hai cờ đặc quyền đều false.
 
 ```sql
 SELECT count(*) FROM pg_class
@@ -220,6 +220,10 @@ if ((Get-RetailSeal) -ne $seal) { throw 'Sai bản kê sau phục hồi' }
 
 CD chỉ xét dọn sau khi `publish` thành công cho tag ổn định đã xác minh trên `main`. Lượt đầu do bot chuyển tiếp từ tag mới được phép áp dụng. Với lượt phát hành theo tag chạy thủ công hoặc chạy lại, bước lưu giữ chỉ mô phỏng. Các bước phát hành trước đó vẫn chạy. Để xem riêng kế hoạch mà không phát hành, chạy `node scripts/release-retention.cjs --dry-run` với `GITHUB_TOKEN` chỉ đọc.
 
+- Trước lần nâng cấp đầu, xác minh nguồn migration với bản phát hành tin cậy. Lần khởi động đầu điền checksum còn thiếu. Khi có lỗi checksum, dừng chuyển đổi và đối chiếu đúng tệp của bản phát hành, kể cả ký tự xuống dòng. Giữ nguyên lịch sử migration.
+- Triển khai `ghcr.io/glocalban/retail_store_system` và `ghcr.io/glocalban/retail_store_system-gateway` theo cùng SHA. Đối chiếu riêng từng digest trong CD, kiểm tra quyền ghi cả hai gói của tài khoản phát hành và kiểm tra `/readyz` của cả hai trước khi mở ghi.
+- Định kỳ dùng `POST /api/system/housekeeping` với `{}` để ghi nhận số lượng. Nếu cần dọn, gửi `dryRun=false` theo từng lô. Đối chiếu số đã xóa, giữ nguyên nhật ký và bản ghi B2B.
+- N−2 áp dụng riêng cho hai gói. Khi Gateway chưa phát hành, chỉ chế độ mô phỏng có thể dùng thêm `--allow-unpublished-gateway` để ghi nhận `UNPUBLISHED_404`. Lỗi quyền, lỗi registry hoặc loại manifest lạ phải được xử lý trước khi dọn.
 - N−2 giữ tối thiểu ba phiên bản ổn định mới nhất theo SemVer ngoài các mốc. Mọi mốc đầu phiên bản lớn như `v1.0.0` và `v2.0.0` được giữ thêm vĩnh viễn. Bản nháp và bản thử nghiệm nằm ngoài cửa sổ. Nếu có tối đa ba bản ổn định ngoài mốc, không xóa gì. Không bao giờ xóa Git tag.
 - GHCR giữ `latest`, các bí danh phiên bản và SHA của bản giữ lại, hai image SHA mới nhất của main, manifest con và các bản tải lên trong 24 giờ qua. Chỉ xét image cũ dư và GitHub Release dư. Đọc log `KEPT`, `WOULD_PRUNE`, `PRUNED` để phân biệt dự kiến và kết quả.
 - Nếu chưa có GitHub Release ổn định cho tag vừa xuất, giữ nguyên dữ liệu. Khi vượt cửa sổ, token phải đọc được manifest và có quyền quản trị package để xóa phiên bản. Nếu gặp 403, kiểm tra quyền và nhật ký trước khi xử lý tiếp. Các lệnh xóa qua API không phải một giao dịch chung.
