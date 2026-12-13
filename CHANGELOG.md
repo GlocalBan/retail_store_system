@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Sau khi phát hành thành công, CD giữ ba bản ổn định mới nhất ngoài các mốc `vX.0.0` bất biến (X ≥ 1), giữ `latest` và hai bản dựng SHA gần nhất. Không xóa Git tag. Xem [quy trình quay lui](docs/pg-cutover-runbook.md#giữ-bản-phát-hành-và-quay-lui-image).
+
 ## [2.0.0] - 2026-12-13
 
 ### Fixed

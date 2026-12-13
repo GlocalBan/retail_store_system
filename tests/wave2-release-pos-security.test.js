@@ -22,7 +22,7 @@ test('RF-08 pins every external action and limits persisted checkout credentials
   const workflows = Object.entries({ ci, cd, sync });
   const totalActions = workflows.flatMap(([, workflow]) => Object.values(workflow.jobs))
     .flatMap((job) => job.steps).filter((step) => step.uses).length;
-  assert.equal(totalActions, 19);
+  assert.equal(totalActions, 21);
   for (const [name, workflow] of workflows) {
     const steps = Object.values(workflow.jobs).flatMap((job) => job.steps);
     const sourcePins = workflowSource(name).match(/^\s*(?:-\s+)?uses: [\w/-]+@[a-f\d]{40} # v\d+\.\d+\.\d+$/gm) || [];
@@ -65,7 +65,11 @@ test('RF-04 only verified main runs can use environment-scoped GHCR credentials'
   assert.deepEqual(verify.permissions, { contents: 'read' });
   assert.deepEqual(publish.permissions, { contents: 'read' });
   for (const [jobName, job] of Object.entries(cd.jobs)) {
-    assert.notEqual(job.permissions?.packages, 'write');
+    if (jobName === 'retain-releases') {
+      assert.deepEqual(job.permissions, { contents: 'write', packages: 'write' });
+      assert.equal(job.environment, 'ghcr-release');
+      assert.deepEqual(job.needs, ['publish']);
+    } else assert.notEqual(job.permissions?.packages, 'write');
     if (jobName === 'publish') continue;
     assert.ok(job.steps.every((step) => step.with?.push !== true));
     assert.doesNotMatch(JSON.stringify(job), /GHCR_PUBLISH_TOKEN|docker\/login-action/);

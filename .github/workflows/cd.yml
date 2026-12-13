@@ -279,3 +279,48 @@ jobs:
           else
             echo "No DEPLOY_WEBHOOK_URL secret configured; GHCR image is ready."
           fi
+
+  retain-releases:
+    needs: [publish]
+    if: >-
+      needs.publish.result == 'success' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && startsWith(inputs.release_tag, 'v') &&
+      inputs.release_sha != ''
+    environment: ghcr-release
+    permissions:
+      contents: write
+      packages: write
+    concurrency: release-retention
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted main retention policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Retain stable releases and immutable milestones
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          KEEP_STABLE_RELEASES: '3'
+          PROTECT_MAJOR_ZERO_RELEASES: 'true'
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'KEPT: not a stable version'
+            exit 0
+          fi
+          TESTED_SHA="$(git rev-parse --verify "$RELEASE_SHA^{commit}")"
+          test "$TESTED_SHA" = "$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")"
+          export TESTED_SHA
+          if [[ "$GITHUB_ACTOR" == 'github-actions[bot]' && "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
+            node scripts/release-retention.cjs --apply
+          else
+            node scripts/release-retention.cjs --dry-run
+          fi
