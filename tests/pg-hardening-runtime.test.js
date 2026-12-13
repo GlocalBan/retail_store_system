@@ -160,7 +160,8 @@ test(
         await remote('/api/auth/me', 401, { token });
       });
       assert.deepEqual(actual, baseline);
-      const rows = await peer.queryMany("SELECT action FROM audit_logs WHERE action LIKE 'AUTH_%'");
+      assert.deepEqual(await peer.queryMany('SELECT action FROM audit_logs'), []);
+      const rows = await globalTx(peer, tx => tx.queryMany("SELECT action FROM audit_logs WHERE action LIKE 'AUTH_%'"));
       for (const action of [
         'AUTH_LOGIN',
         'AUTH_LOGOUT',

@@ -86,6 +86,7 @@ async function checkout(
     );
   let replay;
   if (match) {
+    await tx.queryOne("SELECT set_config('app.legacy_receipts',$1,true)", [JSON.stringify([match.id])]);
     const saved = await tx.queryOne(
       "SELECT after_json FROM audit_logs WHERE action='POS_IDEMPOTENT_RESPONSE' AND entity_id=$1",
       [match.id],

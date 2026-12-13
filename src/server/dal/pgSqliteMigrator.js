@@ -153,6 +153,7 @@ function readSource(file, schema) {
     );
     const projection = columns.map(({ name }) => {
       if (fields.delete(name)) return quote(name);
+      if (table === 'audit_logs' && name === 'branch_id') return 'NULL AS branch_id';
       check(
         table === 'b2b_outbox_events' && ['lease_owner', 'lease_expires_at', ...(legacy ? require('../bll/pgBackupFormat').outboxFields : [])].includes(name),
         'SOURCE_SCHEMA',

@@ -162,6 +162,11 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
+      - name: Verify packaged supplier-gateway without bind mounts
+        env:
+          COMPOSE_PROJECT_NAME: rf-pg-test-cd-${{ github.run_id }}-${{ github.run_attempt }}
+        run: node scripts/verify-release-images.cjs
+
       - name: Build local Docker image for smoke test
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -236,6 +241,7 @@ jobs:
             type=semver,pattern={{version}},value=${{ needs.verify-release.outputs.version_tag }},enable=${{ needs.verify-release.outputs.version_tag != '' }}
             type=raw,value=sha-${{ steps.source.outputs.short_sha }}
           labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ env.TESTED_SHA }}
 
       - name: Log in to GitHub Container Registry
@@ -257,6 +263,27 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Publish independent supplier-gateway image
+        env:
+          ERP_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          package="ghcr.io/${GITHUB_REPOSITORY,,}"
+          tags=()
+          while IFS= read -r image; do
+            [[ "$image" == "$package:"* ]]
+            tags+=(--tag "$package-gateway:${image##*:}")
+          done <<< "$ERP_TAGS"
+          metadata="$(mktemp)"
+          trap 'rm -f "$metadata"' EXIT
+          docker buildx build --file docker/backend/Dockerfile --target supplier-gateway \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$TESTED_SHA" \
+            "${tags[@]}" --metadata-file "$metadata" --push .
+          digest="$(jq -er '."containerimage.digest"' "$metadata")"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'Gateway: `%s-gateway@%s` (commit `%s`)\n' "$package" "$digest" "$TESTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Record verified release
         env:

@@ -44,7 +44,9 @@ test('concurrent migrations serialize and match the actual initialized SQLite ca
       ]);
       const wave = track === 'erp' ? '007_wave2a_connections.sql' : '004_wave2a_connections.sql';
       assert.equal(migrated.flat().filter(name => name === wave).length, 1);
-      const applied = migrated.map(files => files.filter(name => name !== wave));
+      const audit = '008_audit_branch.sql';
+      assert.equal(migrated.flat().filter(name => name === audit).length, track === 'erp' ? 1 : 0);
+      const applied = migrated.map(files => files.filter(name => name !== wave && name !== audit));
       const perf = '006_perf_indexes.sql';
       assert.deepEqual(applied.map(v => v.length).sort(), [0, track === 'erp' ? 7 : 3]);
       assert.equal(applied.flat().filter(name => name === perf).length, track === 'erp' ? 1 : 0);

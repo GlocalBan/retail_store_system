@@ -63,16 +63,18 @@ Trên cụm mới, `docker/postgres/init-roles-and-dbs.sql` tạo `pg_trgm` tron
 
 ## Phục hồi ERP PostgreSQL trong Wave 4B
 
+- ERP `008_audit_branch.sql` thêm `audit_logs.branch_id`, chỉ mục theo chi nhánh và thời gian, cùng `FORCE ROW LEVEL SECURITY`. SQLite thêm cột trước chỉ mục. Khi nâng cấp hoặc khôi phục, giữ `NULL` cho nhật ký cũ thiếu chi nhánh. Phát lại cũ trên PostgreSQL chỉ đọc biên nhận trùng mã đơn đã xác minh hoặc khóa băm gắn người dùng và chi nhánh trong giao dịch.
+- Cả ERP và Gateway lưu SHA-256 của nội dung SQL trong `schema_migrations.checksum`. Lần nâng cấp đầu điền giá trị thiếu dưới khóa migration. Thiếu tệp đã ghi nhận hoặc lệch checksum sẽ dừng migration.
 - Migration `007_wave2a_connections.sql` của ERP và `004_wave2a_connections.sql` của Gateway thêm `b2b_connections` theo mã đối tác và bốn cột nullable `delivery_id`, `replayed_by`, `replay_reason`, `replayed_at` trên outbox. ERP dùng chính sách RLS giới hạn theo mã nhân viên trong giao dịch phân công. Thanh toán khóa dòng công nợ trước khi kiểm tra số dư và ghi lịch sử.
 - Bản sao API loại trừ bảng cấu hình chứa khóa. Phục hồi giữ cấu hình đích, mặc định rỗng trên cài đặt mới. Kiểm tra SHA-256 trước khi chuyển `retailflow-postgres-v1` hoặc `formatVersion=1` với `schemaVersion=v2.0.0` sang v2.1.0. Bốn cột mới nhận `NULL`. Khi chuyển trực tiếp SQLite, công cụ chuyển cả cấu hình nếu có. Bảo vệ tệp nguồn và giới hạn quyền đọc hai database.
 - Mỗi lần xuất đọc 64 bảng nghiệp vụ trong cùng giao dịch `REPEATABLE READ READ ONLY`, với `app.scope_mode=global`. Bản sao giữ ngày dân sự, thời điểm UTC đến micro giây, boolean 0/1 và chuỗi số thập phân. Số nguyên vượt giới hạn chính xác của JSON trên JavaScript dùng chuỗi.
-- Phục hồi yêu cầu quyền quản trị trước khi nhận tệp và kiểm tra lại trong giao dịch. DAL khóa toàn bộ bảng bằng `NOWAIT`, xác minh lược đồ và 46 bảng bật `FORCE ROW LEVEL SECURITY`. Lệnh `TRUNCATE … RESTRICT` thay toàn bộ tập bảng cùng lúc, giữ nguyên các trigger bảo vệ sổ. Dữ liệu được nạp từ bảng cha đến bảng con theo khóa ngoại trong `pg_constraint`.
+- Phục hồi yêu cầu quyền quản trị trước khi nhận tệp và kiểm tra lại trong giao dịch. DAL khóa toàn bộ bảng bằng `NOWAIT`, xác minh lược đồ và 47 bảng bật `FORCE ROW LEVEL SECURITY`. Lệnh `TRUNCATE … RESTRICT` thay toàn bộ tập bảng cùng lúc, giữ nguyên các trigger bảo vệ sổ. Dữ liệu được nạp từ bảng cha đến bảng con theo khóa ngoại trong `pg_constraint`.
 - DAL dò cột identity bằng `pg_get_serial_sequence` và đối chiếu danh sách với `pg_sequences`. Hiện có 14 identity và 6 sequence chứng từ gồm `order_doc_seq`, `return_doc_seq`, `transfer_doc_seq`, `receipt_doc_seq`, `shift_doc_seq` và `payable_doc_seq`. Mỗi sequence dùng `ALTER SEQUENCE … RESTART` trong giao dịch trước khi gọi `setval` theo ID hoặc hậu tố số lớn nhất. Bảng trống bắt đầu từ 1. [Thử lỗi sau lần đặt số cuối](../tests/pg-sprint4-backup-runtime.test.js)
 
 ## Chuyển cả cặp SQLite sang PostgreSQL
 
 [Dịch vụ chuyển dữ liệu](../src/server/dal/pgSqliteMigrator.js) đọc bản sao tạm của hai tệp và các tệp WAL, SHM đi kèm. `--dry-run` hủy giao dịch sau bước lập kế hoạch. Lần nạp thật từ chối đích có dữ liệu theo mặc định. Cả hai đích được kiểm tra trước khi ghi, mỗi database có một giao dịch. Gateway commit trước ERP. Nếu một commit lỗi, giữ trạng thái bảo trì và kiểm tra lại cả hai đích.
 
-- ERP có 65 bảng, 46 bảng ép RLS, 14 identity và 6 bộ đếm chứng từ. Gateway có 8 bảng, hiện có 0 identity. Danh sách được truy vấn từ catalog khi chạy.
+- ERP có 65 bảng, 47 bảng ép RLS, 14 identity và 6 bộ đếm chứng từ. Gateway có 8 bảng, hiện có 0 identity. Danh sách được truy vấn từ catalog khi chạy.
 - Sau commit, công cụ đọc lại từng đích, đối chiếu số dòng và SHA-256 theo khóa chính sau chuẩn hóa. Tổng kiểm soát gồm tồn bán được theo lô và chi nhánh, hóa đơn, ca tiền, công nợ, inbox và outbox. `--verify-only` chạy lại bước đọc khi hai phía vẫn dừng ghi.
 - Bản sao API ERP không bao gồm Gateway. Giữ cặp sao lưu đồng thời và bản kê SHA-256 riêng. [Quy trình đối chiếu và phục hồi](pg-cutover-runbook.md).

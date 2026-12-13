@@ -28,7 +28,16 @@ Offline replay uses the checkout route with a provisional receipt identifier and
 
 Khi tranh chấp khóa SQLite làm yêu cầu thất bại, API trả `503 Service Unavailable` với header `Retry-After: 1`, mã `DB_BUSY_RETRYABLE` và `error.retryable: true`. Đợi ít nhất một giây trước khi thử lại. Với thao tác ghi hỗ trợ idempotency, gửi lại cùng nội dung và `Idempotency-Key` ban đầu.
 
-`GET /api/audit-logs` nhận `page` và `limit` là số nguyên thập phân. Giá trị vắng, rỗng hoặc bằng `0` dùng mặc định tương ứng là `1` và `15`. Số nguyên âm được đưa về `1`, còn `limit` tối đa là `100`. Giá trị sai định dạng hoặc vị trí trang vượt phạm vi số nguyên an toàn trả `400 INVALID_AUDIT_PAGINATION`.
+## Nhật ký, phiếu nháp và bảo trì
+
+Máy chủ xác minh chi nhánh trong `X-Branch-Id` và quầy đang hoạt động. Cả hai hệ quản trị dùng các hợp đồng sau.
+
+- `GET /api/audit-logs` dành cho `ADMIN` hoặc `MANAGER` có `AUDIT_LOG_VIEW`. Lọc theo `search`, `actor` (tên đăng nhập), `action`, `entityType`, `entityId`, `fromDate` và `toDate` (YYYY-MM-DD, gồm hai đầu, UTC+7). Kết quả gồm `items`, `total`, `page`, `limit`, `totalPages` và `actions` của chi nhánh. Nhật ký chưa xác định chi nhánh được giữ riêng.
+- `GET /api/audit-logs/export?format=csv|json` dùng cùng quyền và bộ lọc. Mặc định JSON, tối đa 100 dòng mỗi lần, tổng số dòng trong `X-Total-Count`. CSV thêm dấu nháy đơn trước ô có nguy cơ thành công thức. API xuất và danh sách PostgreSQL yêu cầu `limit` từ 1 đến 100, `page` từ 1 hoặc `offset` từ 0, đều là số nguyên và không lặp. Mặc định 15 dòng cho danh sách, 100 dòng cho xuất. Tham số phân trang sai trả `400`.
+- `POST /api/purchases/from-restock` cho `ADMIN` hoặc `MANAGER` có `PURCHASE_CREATE`. Ví dụ `{"supplierId":"NCC003","items":[{"productId":"SP006","qty":2,"expiryDate":"2099-11-30"}]}`. Chọn 1–100 dòng cùng nhà cung cấp, số lượng nguyên dương, hạn dùng tương lai nếu mặt hàng quản lý hạn. Máy chủ kiểm tra gợi ý hoặc lô cận hạn và tính đơn giá từ giá vốn. Trả `201` với `item.status=Draft`. Sai dòng trả `400`, sai quyền hoặc chi nhánh trả `403`, thiếu liên kết nhà cung cấp trả `404`. Phiếu vẫn cần duyệt, gửi và kiểm nhận riêng.
+- `POST /api/system/housekeeping` chỉ cho `ADMIN`. Gửi `{}` để xem trước hoặc `{"dryRun":false,"batchLimit":50}` để dọn. Giới hạn chung 1–200, mặc định 50. Trả `expired`, `deleted` theo bảng và `counts` của nhật ký, inbox, outbox trong chi nhánh. Chỉ xóa phê duyệt tạm hết hạn của chi nhánh rồi đến token thu hồi hết hạn toàn hệ thống.
+
+Riêng danh sách SQLite, `GET /api/audit-logs` nhận `page` và `limit` là số nguyên thập phân. Giá trị vắng, rỗng hoặc bằng `0` dùng mặc định tương ứng là `1` và `15`. Số nguyên âm được đưa về `1`, còn `limit` tối đa là `100`. Giá trị sai định dạng hoặc vị trí trang vượt phạm vi số nguyên an toàn trả `400 INVALID_AUDIT_PAGINATION`.
 
 ## Giới hạn yêu cầu và phân trang
 

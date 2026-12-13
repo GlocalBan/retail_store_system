@@ -126,18 +126,33 @@ function planRetention(releases, versions, keep = 3) {
   return { releases: decisions, images };
 }
 
-module.exports = { parseStable, descending, isInitialMajorMilestone, planReleases, planRetention };
+const packages = ['retail_store_system', 'retail_store_system-gateway'];
+
+function planPackage(releases, versions, keep = 3) {
+  const images = planRetention(releases, versions, keep).images;
+  const stableTags = [...new Set(versions.flatMap(tagsOf).filter(parseStable)
+    .map(tag => tag.replace(/^v/, '')).filter(tag => !/^[1-9]\d*\.0\.0$/.test(tag)))].sort(descending);
+  const floor = new Set(stableTags.slice(0, keep));
+  return images.map(item => {
+    if (!item.prune || (stableTags.length > keep && !item.tags.some(t => floor.has(t.replace(/^v/, '')))))
+      return item;
+    return { ...item, prune: false, reason: 'KEPT_PACKAGE_FLOOR' };
+  });
+}
+
+module.exports = { parseStable, descending, isInitialMajorMilestone, planReleases, planRetention,
+  packages, planPackage, markChildren, cli };
 
 function audit(action, kind, item) {
   console.log(JSON.stringify({ action, kind, ...item }));
 }
 
-async function cli(args, env) {
+async function cli(args, env, request = fetch) {
   const keep = windowSize(env.KEEP_STABLE_RELEASES);
   assert.equal(env.PROTECT_MAJOR_ZERO_RELEASES ?? 'true', 'true');
   const apply = args.includes('--apply');
   assert.ok(
-    args.every((a) => ['--dry-run', '--apply', '--fixture'].includes(a)) &&
+    args.every((a) => ['--dry-run', '--apply', '--fixture', '--allow-unpublished-gateway'].includes(a)) &&
       (!apply || args.length === 1),
     'Invalid options',
   );
@@ -160,10 +175,10 @@ async function cli(args, env) {
     );
   }
   const releasePath = '/repos/' + repo + '/releases';
-  const imagePath = '/users/GlocalBan/packages/container/retail_store_system/versions';
+  const imagePath = name => '/users/GlocalBan/packages/container/' + name + '/versions';
   async function api(path, method = 'GET') {
     assert.ok(env.GITHUB_TOKEN, 'GITHUB_TOKEN required');
-    const result = await fetch('https://api.github.com' + path, {
+    const result = await request('https://api.github.com' + path, {
       method,
       redirect: 'error',
       headers: {
@@ -172,6 +187,11 @@ async function cli(args, env) {
       },
       signal: AbortSignal.timeout(15000),
     });
+    if (result.status === 404 && !apply && args.includes('--allow-unpublished-gateway') &&
+        path === imagePath(packages[1]) + '?per_page=100&page=1') {
+      audit('UNPUBLISHED_404', 'image', { package: packages[1] });
+      return [];
+    }
     assert.ok(result.ok, method + ' ' + path + ' HTTP ' + result.status);
     if (method === 'DELETE') {
       assert.equal(result.status, 204);
@@ -192,7 +212,10 @@ async function cli(args, env) {
     return rows;
   }
   async function inventory() {
-    if (fixture) return JSON.parse(fs.readFileSync(0, 'utf8'));
+    if (fixture) {
+      const data = JSON.parse(fs.readFileSync(0, 'utf8'));
+      return { releases: data.releases, images: data.packages ?? { [packages[0]]: data.versions } };
+    }
     const releases = await all(releasePath);
     for (const r of releases) {
       assert.ok(typeof r.draft === 'boolean' && typeof r.prerelease === 'boolean');
@@ -201,11 +224,11 @@ async function cli(args, env) {
     const plans = planReleases(releases, keep);
     if (apply && !releases.some((r) => stable(r) && r.tag_name === tag)) {
       console.log('KEPT: no published stable release for this tag');
-      return { releases, versions: [] };
+      return { releases, images: {}, skip: true };
     }
     if (!plans.some((r) => r.prune)) {
       console.log('KEPT: all images (no excess stable releases)');
-      return { releases, versions: [] };
+      return { releases, images: {} };
     }
     for (const [i, r] of releases.entries()) {
       if (plans[i].prune || r.draft) continue;
@@ -213,36 +236,35 @@ async function cli(args, env) {
       assert.match(commit.sha, /^[a-f0-9]{40}$/);
       r.sha = commit.sha;
     }
-    const versions = await all(imagePath);
-    if (apply) {
-      const release = releases.find((r) => r.tag_name === tag);
-      assert.ok(
-        release.sha === env.TESTED_SHA &&
-          versions.some(
-            (v) =>
-              tagsOf(v).includes(tag.slice(1)) &&
-              tagsOf(v).includes('sha-' + release.sha.slice(0, 7)),
-          ),
-        'Published release not confirmed',
-      );
+    const images = {};
+    for (const name of packages) {
+      const versions = await all(imagePath(name));
+      if (apply) {
+        const release = releases.find(r => r.tag_name === tag);
+        assert.ok(release.sha === env.TESTED_SHA && versions.some(v =>
+          tagsOf(v).includes(tag.slice(1)) && tagsOf(v).includes('sha-' + release.sha.slice(0, 7))),
+          'Published release not confirmed for ' + name);
+      }
+      if (versions.length) await markChildren(versions, env, name, request);
+      for (const v of versions) {
+        assert.ok(Number.isFinite(Date.parse(v.created_at)));
+        if (Date.parse(v.created_at) > Date.now() - 86400000) v.recentUpload = true;
+      }
+      images[name] = versions;
     }
-    await markChildren(versions, env);
-    // Leave recent uploads alone during concurrent main builds.
-    for (const v of versions) {
-      assert.ok(Number.isFinite(Date.parse(v.created_at)));
-      if (Date.parse(v.created_at) > Date.now() - 86400000) v.recentUpload = true;
-    }
-    return { releases, versions };
+    return { releases, images };
   }
 
-  const { releases, versions } = await inventory();
-  const plan = planRetention(releases, versions, keep);
-  let pruned = 0,
-    candidates = 0;
-  for (const [kind, path, items] of [
-    ['image', imagePath, plan.images],
-    ['release', releasePath, plan.releases],
-  ]) {
+  const { releases, images, skip } = await inventory();
+  if (skip) return;
+  const decisions = planReleases(releases, keep);
+  // Finish both registry walks and validate all plans before any deletion.
+  const plans = Object.entries(images).map(([name, versions]) => [
+    'image', imagePath(name), planPackage(releases, versions, keep).map(item => ({ ...item, package: name })), versions,
+  ]);
+  plans.push(['release', releasePath, decisions]);
+  let pruned = 0, candidates = 0;
+  for (const [kind, path, items, versions] of plans) {
     for (const item of items) {
       if (!item.prune) {
         audit('KEPT', kind, item);
@@ -261,12 +283,15 @@ async function cli(args, env) {
           .sort((a, b) => a[0] - b[0]);
       assert.deepEqual(
         snapshot(planReleases(await all(releasePath), keep)),
-        snapshot(plan.releases),
+        snapshot(decisions),
         'Release inventory changed',
       );
       const current = await api(path + '/' + item.id);
       assert.equal(current.id, item.id);
       if (kind === 'image') {
+        const remaining = versions.filter(v => !v.removed);
+        const list = rows => rows.map(v => [v.id, v.name, tagsOf(v)]).sort((a,b) => a[0]-b[0]);
+        assert.deepEqual(list(await all(path)), list(remaining), 'Package inventory changed');
         assert.deepEqual(tagsOf(current), item.tags);
         assert.equal(current.name, versions.find((v) => v.id === item.id).name);
       } else {
@@ -276,6 +301,7 @@ async function cli(args, env) {
       }
       await api(path + '/' + item.id, 'DELETE');
       if (kind === 'release') item.removed = true;
+      else versions.find(v => v.id === item.id).removed = true;
       audit('PRUNED', kind, item);
       pruned++;
     }
@@ -286,11 +312,12 @@ async function cli(args, env) {
 // Buildx indexes can reference untagged platform images and attestations.
 // Keep every child of every index, including nested indexes. Fail closed on
 // missing registry access or unrecognized media types.
-async function markChildren(versions, env) {
-  const image = 'glocalban/retail_store_system';
+async function markChildren(versions, env, name, request = fetch) {
+  assert.ok(packages.includes(name));
+  const image = 'glocalban/' + name;
   const auth = Buffer.from(env.GITHUB_ACTOR + ':' + env.GITHUB_TOKEN).toString('base64');
   async function get(url, authorization, accept = 'application/json') {
-    const r = await fetch('https://ghcr.io/' + url, {
+    const r = await request('https://ghcr.io/' + url, {
       headers: { Authorization: authorization, Accept: accept },
       redirect: 'error',
       signal: AbortSignal.timeout(15000),
@@ -319,7 +346,9 @@ async function markChildren(versions, env) {
     );
     assert.ok(types.includes(doc.mediaType));
     if (types.slice(0, 2).includes(doc.mediaType)) {
+      assert.ok(Array.isArray(doc.manifests) && doc.manifests.length, 'Invalid index');
       for (const child of doc.manifests) {
+        assert.ok(types.includes(child.mediaType), 'Unknown child media type');
         assert.match(child.digest, /^sha256:[a-f0-9]{64}$/);
         children.add(child.digest);
       }

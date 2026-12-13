@@ -2,6 +2,12 @@
 
 RetailFlow ERP phục vụ POS, kho, mua hàng, cổng NCC nội bộ và báo cáo từ một tiến trình Node.js. Thành phần Supplier Gateway chạy riêng khi triển khai B2B. Mỗi dịch vụ có SQLite riêng. Trong ERP, chi nhánh xác định phạm vi nghiệp vụ và quầy xác định két thu ngân.
 
+## Phạm vi dữ liệu và phát hành
+
+[API nhật ký](../src/server/routes/auditApi.js) và [dịch vụ bảo trì](../src/server/bll/housekeeping.js) dùng chung hợp đồng SQLite và PostgreSQL. PostgreSQL đọc danh sách và tổng số trong một snapshot của chi nhánh. Dòng nhật ký cũ thiếu chi nhánh chỉ phục vụ đối chiếu quản trị hoặc phát lại giao dịch đã xác minh đúng phạm vi. [Dịch vụ kho](../src/server/bll/warehouseService.js) đưa gợi ý qua quy trình tạo phiếu nháp hiện có. Tồn kho, công nợ và outbox giữ nguyên khi tạo nháp.
+
+CD chạy [kiểm tra ảnh đóng gói](../scripts/verify-release-images.cjs) trên cả hai hệ quản trị, không gắn mã nguồn từ máy chủ. Hai target `standalone` và `supplier-gateway` có cùng tag phiên bản và SHA, mỗi ảnh có digest riêng.
+
 ## Trao đổi B2B
 
 ```mermaid

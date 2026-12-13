@@ -499,6 +499,49 @@ class WarehouseService {
     return this.runOpsTransaction(() => this.createPurchaseSteps(actor, input));
   }
 
+  fromRestock({ user, permissions }, branchId, input, db) {
+    assertRule(user.role_code === 'ADMIN' || (user.role_code === 'MANAGER' && permissions.includes('PURCHASE_CREATE')),
+      'Không đủ quyền tạo phiếu từ gợi ý.', 403);
+    assertRule([input.branchId, input.branch_id].every(value => value === undefined || value === branchId),
+      'Chi nhánh ngoài phạm vi.', 403, 'BRANCH_ACCESS_DENIED');
+    assertRule(typeof input.supplierId === 'string' && Array.isArray(input.items) &&
+      input.items.length > 0 && input.items.length <= 100, 'Gợi ý nhập hàng không hợp lệ.', 400);
+    return this.runOpsTransaction(() => this.restockSteps(user, branchId, input, db));
+  }
+
+  *restockSteps(user, branchId, input, db) {
+    const supplierId = input.supplierId.trim();
+    if (db.engine === 'postgres')
+      yield require('../dal/pgLocks').acquireIdempotencyLock(db.tx, 'restock', branchId + ':' + supplierId);
+    const linked = yield db.prepare('SELECT 1 FROM branch_suppliers WHERE branch_id=? AND supplier_id=?').get(branchId, supplierId);
+    assertRule(linked, 'Nhà cung cấp không thuộc chi nhánh.', 404);
+    const source = db.engine === 'postgres'
+      ? new WarehouseService(db.tx, yield require('../dal/pgRetailReads').retailReads(db.tx, { branchId, user }).restock())
+      : this;
+    const suggestions = new Map(source.getRestockSuggestions({ actor: user }).items.map(row => [row.productId, row]));
+    const items = [];
+    const today = todayYmdVn();
+    for (const line of input.items) {
+      assertRule(typeof line?.productId === 'string' && Number.isSafeInteger(line.qty) && line.qty > 0,
+        'Mã hàng hoặc số lượng không hợp lệ.', 400);
+      const product = yield this.repos.products.findById(line.productId);
+      assertRule(product && product.supplier_id === supplierId, 'Mặt hàng không thuộc nhà cung cấp.', 400);
+      const suggestion = suggestions.get(product.id);
+      if (!suggestion?.recommendedQty) {
+        const days = Math.min(365, Math.max(1, Number(product.expiry_warn_days) || 14));
+        const batch = yield db.prepare(`SELECT 1 FROM product_batches WHERE branch_id=? AND product_id=?
+          AND qty_remaining>0 AND status IN ('ConHan','CanDate') AND expiry_date>? AND expiry_date<=? LIMIT 1`)
+          .get(branchId, product.id, today, addDaysYmd(today, days));
+        assertRule(batch, 'Mặt hàng không còn thuộc gợi ý nhập hoặc cảnh báo cận hạn.', 400);
+      }
+      const unitCost = Math.round(Number(product.cost_price));
+      assertRule(Number.isSafeInteger(line.qty * unitCost), 'Giá trị dòng vượt giới hạn.', 400);
+      items.push({ productId: product.id, qty: line.qty, unitCost, expiryDate: line.expiryDate });
+    }
+    assertRule(Number.isSafeInteger(items.reduce((n,i) => n + i.qty * i.unitCost, 0)), 'Tổng tiền vượt giới hạn.', 400);
+    return yield* this.createPurchaseSteps(user, { supplierId, items, note: input.note, expectedDeliveryDate: input.expectedDeliveryDate });
+  }
+
   *createPurchaseSteps(actor, input) {
     const note = String(input?.note || '').trim();
     const expectedDeliveryDate = String(input?.expectedDeliveryDate || input?.expected_delivery_date || '').trim();

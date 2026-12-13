@@ -16,17 +16,18 @@ const current = { formatVersion: 2, schemaVersion: 'v2.1.0' };
 const outboxFields = ['delivery_id', 'replayed_by', 'replay_reason', 'replayed_at'];
 const catalogs = {
   'v2.0.0': { erp: [64, 647, 46], gateway: [7, 49, 0] },
-  'v2.1.0': { erp: [65, 663, 46], gateway: [8, 65, 0] },
+  'v2.1.0': { erp: [65, 664, 47], gateway: [8, 65, 0] },
 };
 
 function upgrade(snapshot) {
   validate(snapshot);
-  if (snapshot.schemaVersion === current.schemaVersion) return snapshot.data;
+  const auditLogs = snapshot.data.auditLogs.map(row => ({ branch_id: null, ...row }));
+  if (snapshot.schemaVersion === current.schemaVersion) return { ...snapshot.data, auditLogs };
   const b2bOutboxEvents = snapshot.data.b2bOutboxEvents.map(row => {
     valid(outboxFields.every(name => !Object.hasOwn(row, name)), 'INVALID_BACKUP_COLUMN');
     return { ...row, delivery_id: null, replayed_by: null, replay_reason: null, replayed_at: null };
   });
-  return { ...snapshot.data, b2bOutboxEvents };
+  return { ...snapshot.data, auditLogs, b2bOutboxEvents };
 }
 
 const tables = new Map(BACKUP_TABLES.map(({ table, key }) => [table, key]));

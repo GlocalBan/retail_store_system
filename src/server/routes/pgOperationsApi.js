@@ -90,9 +90,11 @@ function createPgOperationsApi(adapter, { authorizePg, resolveRegister }, option
             branchId,
           ]);
           const legacy = (id) => hash([user.id, branchId, id, key]);
+          const ids = [replayId, ...registers.map(({ id }) => legacy(id))];
+          await tx.queryOne("SELECT set_config('app.legacy_receipts',$1,true)", [JSON.stringify(ids)]);
           const records = await tx.queryMany(
             "SELECT entity_id,after_json FROM audit_logs WHERE action='PG_OP_REPLAY' AND entity_id=ANY($1::text[])",
-            [[replayId, ...registers.map(({ id }) => legacy(id))]],
+            [ids],
           );
           if (records.length) {
             const [record] = records;

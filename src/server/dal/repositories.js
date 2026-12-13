@@ -1,4 +1,5 @@
 'use strict';
+const { currentBranch } = require('./branchScope');
 const { vnSqlDate } = require('./dbAdapter.js');
 const crypto = require('node:crypto');
 
@@ -222,10 +223,11 @@ class AuditLogRepository {
     const nowIso = new Date().toISOString();
     this.db
       .prepare(
-        `INSERT INTO audit_logs (id, actor_id, actor_username, actor_name, actor_role, action, entity_type, entity_id, detail, before_json, after_json, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO audit_logs (branch_id, id, actor_id, actor_username, actor_name, actor_role, action, entity_type, entity_id, detail, before_json, after_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
+        currentBranch(),
         id,
         actor?.id || null,
         actor?.username || 'system',
@@ -242,9 +244,20 @@ class AuditLogRepository {
     return this.db.prepare('SELECT * FROM audit_logs WHERE id = ?').get(id);
   }
 
-  query({ search = '', action = '', actor = '', fromDate = '', toDate = '', page = 1, limit = 15 } = {}) {
-    const clauses = [];
-    const params = [];
+  query({ search = '', action = '', actor = '', entityType = '', entityId = '', offset, fromDate = '', toDate = '', page = 1, limit = 15 } = {}) {
+    const steps = require('./transactionSteps');
+    const run = this.db.engine === 'postgres' ? steps.runPostgresSteps : steps.runSyncSteps;
+    return run(() => this.querySteps({ search, action, actor, entityType, entityId, offset, fromDate, toDate, page, limit }));
+  }
+
+  *querySteps({ search, action, actor, entityType, entityId, offset, fromDate, toDate, page, limit }) {
+    const pg = this.db.engine === 'postgres';
+    const branch = pg ? this.db.branchId : currentBranch();
+    const localDate = pg ? "(created_at AT TIME ZONE 'Asia/Ho_Chi_Minh')::date" : vnSqlDate('created_at');
+    const clauses = ['branch_id = ?'];
+    const params = [branch];
+    if (entityType) { clauses.push('entity_type = ?'); params.push(entityType); }
+    if (entityId) { clauses.push('entity_id = ?'); params.push(entityId); }
     if (search && search.trim()) {
       const q = `%${search.trim().toLowerCase()}%`;
       clauses.push(
@@ -262,20 +275,20 @@ class AuditLogRepository {
     }
     if (fromDate && fromDate.trim()) {
       clauses.push(
-        `${vnSqlDate('created_at')} >= ?`,
+        `${localDate} >= ?`,
       );
       params.push(fromDate.trim());
     }
     if (toDate && toDate.trim()) {
       clauses.push(
-        `${vnSqlDate('created_at')} <= ?`,
+        `${localDate} <= ?`,
       );
       params.push(toDate.trim());
     }
     const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const total = this.db.prepare(`SELECT COUNT(*) AS cnt FROM audit_logs ${where}`).get(...params).cnt;
-    const offset = (page - 1) * limit;
-    const items = this.db
+    const total = Number((yield this.db.prepare(`SELECT COUNT(*) AS cnt FROM audit_logs ${where}`).get(...params)).cnt);
+    offset ??= (page - 1) * limit;
+    const items = yield this.db
       .prepare(
         `SELECT id, actor_id, actor_username, actor_name, actor_role, action, entity_type, entity_id, detail, created_at
          FROM audit_logs
@@ -284,9 +297,9 @@ class AuditLogRepository {
          LIMIT ? OFFSET ?`,
       )
       .all(...params, limit, offset);
-    const actions = this.db
-      .prepare('SELECT DISTINCT action FROM audit_logs ORDER BY action ASC')
-      .all()
+    const actions = (yield this.db
+      .prepare('SELECT DISTINCT action FROM audit_logs WHERE branch_id = ? ORDER BY action ASC')
+      .all(branch))
       .map((r) => r.action);
     return {
       items,

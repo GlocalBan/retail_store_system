@@ -46,6 +46,8 @@ function match(method, path) {
       id: terms[1],
     };
   const po = /^\/api\/purchases\/([^/]+)(?:\/(send|agree|counter|cancel))?$/.exec(path);
+  if (method === 'POST' && path === '/api/purchases/from-restock')
+    return { op: 'restock', permission: null };
   if (method === 'POST' && path === '/api/purchases')
     return { op: 'create', permission: 'PURCHASE_CREATE' };
   if (po && method === (po[2] ? 'POST' : 'GET'))
@@ -142,6 +144,8 @@ function createPgB2bApi(adapter, { authorizePg, resolveRegister }, options) {
           await acquireIdempotencyLock(tx, 'supplier-terms', 'configuration');
           return { item: await b2b.configureSupplier(user, id, body) };
         }
+        if (op === 'restock')
+          return { item: await warehouse.fromRestock({ user, permissions }, branchId, body, pgStatements(tx)) };
         if (op === 'create') return { item: await warehouse.createPurchase(user, body) };
         if (op === 'detail') {
           const po = await repos.purchases.findById(id);
@@ -158,7 +162,7 @@ function createPgB2bApi(adapter, { authorizePg, resolveRegister }, options) {
         return { item: await warehouse[method](user, id, body) };
       });
     });
-    sendJson(res, op === 'create' ? 201 : 200, result);
+    sendJson(res, ['create','restock'].includes(op) ? 201 : 200, result);
   }
 
   return { match, handle, transport };

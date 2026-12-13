@@ -135,6 +135,11 @@ if (process.argv.includes('--cleanup')) {
           '100',
           ...services,
         ]);
+        if (engine === 'postgres') {
+          const pg = compose(engine, ['ps', '-q', 'postgres']);
+          assert.deepEqual(JSON.parse(docker(['inspect', '--format', '{{json .HostConfig.PortBindings}}', pg])) ?? {}, {});
+          console.log('PostgreSQL publishedPorts=0');
+        }
         for (const service of services) {
           const id = compose(engine, ['ps', '-q', service]);
           assert.equal(docker(['inspect', '--format', '{{.State.Health.Status}}', id]), 'healthy');
@@ -143,13 +148,20 @@ if (process.argv.includes('--cleanup')) {
               {},
             {},
           );
+          const mounts = JSON.parse(docker(['inspect', '--format', '{{json .Mounts}}', id]));
+          assert.ok(mounts.every(m => m.Type !== 'bind'), 'Unexpected bind mount');
           const log = compose(engine, ['logs', '--no-color', service]);
           assert.ok(!log.includes('MODULE_NOT_FOUND'));
           console.log(
             service === 'backend' ? 'standalone' : service,
-            'publishedPorts=0 MODULE_NOT_FOUND=0',
+            'publishedPorts=0 bindMounts=0 MODULE_NOT_FOUND=0',
             compose(engine, ['exec', '-T', service, 'node', '-e', '(' + inside.toString() + ')()']),
           );
+          if (service === 'supplier-gateway') {
+            docker(['stop', '--signal', 'SIGTERM', '--timeout', '20', id]);
+            assert.equal(docker(['inspect', '--format', '{{.State.ExitCode}}', id]), '0');
+            console.log(engine, 'supplier-gateway SIGTERM exit=0');
+          }
         }
       } finally {
         down(engine);
