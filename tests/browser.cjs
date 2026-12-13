@@ -680,7 +680,7 @@ async function main() {
       }
     };
 
-    await command('Page.navigate', { allowedOrigins: [`http://127.0.0.1:${port}`], url: `http://127.0.0.1:${port}` });
+    await command('Page.navigate', { url: `http://127.0.0.1:${port}` });
     for (let n = 0; n < 60; n++) {
       if (await evaluate(`!!document.querySelector('#login-form')`)) break;
       await delay(100);
@@ -1173,7 +1173,7 @@ async function main() {
     assert.deepEqual(cspList, [], 'No CSP violations in browser');
     const gatewayPassword = 'BrowserSupplierFixturePassword';
     gateway = createSupplierGateway({ dbPath: ':memory:', operatorPassword: gatewayPassword,
-      b2b: { partnerId, secret, url: `http://127.0.0.1:${port}`, intervalMs: 100 } });
+      b2b: { partnerId, secret, allowedOrigins: [`http://127.0.0.1:${port}`], url: `http://127.0.0.1:${port}`, intervalMs: 100 } });
     await new Promise((resolve) => gateway.listen(0, '127.0.0.1', resolve));
     gatewayUrl = `http://127.0.0.1:${gateway.address().port}`;
     await switchUser('quanly');
