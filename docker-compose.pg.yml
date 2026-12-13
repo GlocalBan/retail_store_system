@@ -50,6 +50,7 @@ services:
       - B2B_PARTNER_ID
       - B2B_WEBHOOK_SECRET
       - B2B_GATEWAY_URL=http://supplier-gateway:4174
+      - GATEWAY_HEALTH_URL=http://supplier-gateway:4174/api/health
     command: ["node", "server.js"]
   supplier-gateway:
     <<: *cutover
@@ -106,6 +107,7 @@ services:
     security_opt: ["no-new-privileges:true"]
     networks: [pg-private]
     environment:
+      - PG_PROOF_PROJECT=${COMPOSE_PROJECT_NAME}
       - ERP_PASSWORD
       - GATEWAY_PASSWORD
       - JWT_SECRET
@@ -124,6 +126,7 @@ services:
       - ./scripts/migrate-sqlite-to-pg.cjs:/fixture/scripts/migrate-sqlite-to-pg.cjs:ro
       - ./tests/b2b-lifecycle.cjs:/fixture/tests/b2b-lifecycle.cjs:ro
       - ./tests/pg-sprint5-fixtures.cjs:/fixture/tests/pg-sprint5-fixtures.cjs:ro
+      - ./tests/pg-hardening-runtime.test.js:/fixture/tests/pg-hardening-runtime.test.js:ro
       - ./tests/pg-sprint5-soak-cutover-runtime.test.js:/fixture/tests/pg-sprint5-soak-cutover-runtime.test.js:ro
       - ./tests/pg-sprint5-migrator-runtime.test.js:/fixture/tests/pg-sprint5-migrator-runtime.test.js:ro
       - ./tests/pg-sprint1-runtime.test.js:/fixture/tests/pg-sprint1-runtime.test.js:ro

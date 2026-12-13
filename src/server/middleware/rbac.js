@@ -50,7 +50,12 @@ function sendError(res, err) {
       },
     }, { 'Retry-After': '1' });
   }
-  console.error('[RetailFlow API Error]', err);
+  if (err?.code === '23505') {
+    return sendJson(res, 409, {
+      error: { code: 'CONFLICT', message: 'Dữ liệu đã tồn tại.' },
+    });
+  }
+  // The HTTP completion logger records this 500. Driver errors can contain credentials.
   return sendJson(res, 500, {
     error: {
       code: 'INTERNAL_ERROR',

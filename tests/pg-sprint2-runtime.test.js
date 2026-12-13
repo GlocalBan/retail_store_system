@@ -38,10 +38,15 @@ test('concurrent migrations serialize and match the actual initialized SQLite ca
           url: 'http://erp',
         });
       readinessProbe(sqlite, {});
-      const versions = await Promise.all([
+      const applied = await Promise.all([
         migratePostgres(first, track),
         migratePostgres(second, track),
       ]);
+      const perf = '006_perf_indexes.sql';
+      assert.deepEqual(applied.map(v => v.length).sort(), [0, track === 'erp' ? 7 : 3]);
+      assert.equal(applied.flat().filter(name => name === perf).length, track === 'erp' ? 1 : 0);
+      // Preserve the exact count and ordering checks for the original migrations.
+      const versions = applied.map(v => v.filter(name => name !== perf));
       const leaseMigration = track === 'erp' ? '005_b2b_leases_and_restore.sql' : '003_gateway_leases_and_indexes.sql';
       assert.deepEqual(versions.map((v) => v.length).sort(), [0, track === 'erp' ? 6 : 3]);
       assert.deepEqual(versions.map((v) => v.filter(name => name !== leaseMigration).length).sort(),

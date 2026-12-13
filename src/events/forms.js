@@ -78,7 +78,8 @@ document.addEventListener('submit', async (event) => {
             const cfg = await api.getStoreConfig();
             syncStoreSettingsFromServer(cfg.storeConfig);
           } catch {}
-          const defaultPage = getDefaultPageForUser(res.user);
+          const requested = getRouteFromHash();
+          const defaultPage = requested && store.can(requested) ? requested : getDefaultPageForUser(res.user);
           forbiddenAttempt = '';
           page = defaultPage;
           window.location.hash = `#/${defaultPage}`;

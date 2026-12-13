@@ -45,6 +45,19 @@ Khi tranh chấp khóa SQLite làm yêu cầu thất bại, API trả `503 Servi
 
 Chữ ký có dạng `sha256=<hex>` của HMAC SHA-256 trên chuỗi timestamp, dấu chấm và byte thân yêu cầu gốc. Cửa sổ thời gian ±300 giây. Nội dung trùng được xác nhận `200` kèm `duplicate: true`. Cùng khóa với nội dung khác trả `409`. Chữ ký sai hoặc timestamp quá hạn trả `401`. [Giao thức](../src/server/b2b/protocol.js)
 
+## Phiên và vận hành trên PostgreSQL
+
+Đăng nhập ERP qua `POST /api/auth/login`. Trình duyệt nhận token và phạm vi chi nhánh từ máy chủ. `GET /api/auth/me` đọc phiên, `PATCH /api/auth/me` cập nhật hồ sơ. `POST /api/auth/change-password` vô hiệu hóa phiên cũ. `POST /api/auth/logout` thu hồi token hiện tại, dùng lại token sẽ nhận 401. Đăng nhập sai liên tiếp có thể nhận 429.
+
+| GET | Hợp đồng |
+|---|---|
+| `/healthz` | ERP và Gateway trả 200 khi tiến trình còn phục vụ |
+| `/readyz` | 200 khi các phụ thuộc sẵn sàng, 503 khi có lỗi hoặc đang dừng |
+| `/api/health` | Giữ hợp đồng cũ cho Compose |
+| `/api/system/runtime-metrics` | ADMIN của ERP xem pool, bộ nhớ, thời gian chạy và outbox theo chi nhánh. Thu ngân nhận 403 |
+
+Dùng `X-Request-Id` để tra nhật ký JSON. Các GET mới trong `/api/` gồm `customers`, `promotions`, `vouchers`, `orders`, `returns`, `stock-transfers`, `stock-audits`, `writeoffs`, `purchases`, `restock-suggestions`, `grns`, `payables`, `supplier-returns` và `product-images`. Thu ngân xem hóa đơn của ca đang mở tại quầy hiện tại. POS dùng `activeOnly=true` khi lấy ưu đãi.
+
 ## GET trên PostgreSQL trong Sprint 2
 
 Các đường dẫn được hỗ trợ gồm `/api/products`, `/api/products/:id`, `/api/categories`, `/api/units`, `/api/suppliers`, `/api/suppliers/:id/history`, `/api/batches`, `/api/batches/near-expiry` và `/api/stock-movements`. Máy chủ kiểm tra Bearer JWT, hiệu lực tài khoản, quyền đọc, chi nhánh và quầy. Từ khóa tìm theo nghĩa đen, kể cả ký tự phần trăm và gạch dưới. Ngày lọc thẻ kho tính theo giờ Việt Nam. Giá vốn PostgreSQL có phần lẻ được trả dạng chuỗi thập phân để bảo toàn độ chính xác. [Kiểm thử HTTP hai engine](../tests/pg-sprint2-runtime.test.js)
@@ -63,7 +76,7 @@ Phê duyệt trả hàng và GRN do người khác thực hiện. Điều chuy�
 
 ## B2B trên PostgreSQL trong Wave 4A
 
-ERP hỗ trợ các route webhook, điều khoản, outbox và phát lại ở bảng B2B, cùng `POST /api/purchases`, `GET /api/purchases/{id}` và `POST /api/purchases/{id}/{send,counter,agree,cancel}`. GRN cho PO liên kết đối tác cần cấu hình B2B và ASN hợp lệ. Công nợ được đối chiếu khi duyệt GRN hoặc khi nhận hóa đơn hay credit đến sau. API chi tiền NCC và đăng nhập ERP vẫn dùng SQLite. [Router ERP](../src/server/routes/pgB2bApi.js)
+ERP hỗ trợ các route webhook, điều khoản, outbox và phát lại ở bảng B2B, cùng `POST /api/purchases`, `GET /api/purchases/{id}` và `POST /api/purchases/{id}/{send,counter,agree,cancel}`. GRN cho PO liên kết đối tác cần cấu hình B2B và ASN hợp lệ. Công nợ được đối chiếu khi duyệt GRN hoặc khi nhận hóa đơn hay credit đến sau. API chi tiền NCC vẫn dùng SQLite. [Router ERP](../src/server/routes/pgB2bApi.js)
 
 Gateway hỗ trợ các route trong bảng B2B trên cả hai engine. Header `X-B2B-Nonce` mang mã sự kiện đã ký trong thân yêu cầu, giữ nguyên khi thử lại. Bên nhận vẫn chấp nhận phiên bản 1.0 với các header bắt buộc cũ. [Kiểm thử hai dịch vụ](../tests/pg-sprint4-b2b-runtime.test.js)
 

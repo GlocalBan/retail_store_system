@@ -73,15 +73,21 @@ test(
             values,
           );
         }
-        for (const id of ['CN01', 'O-B']) {
+        for (const id of ['CN01', 'O-B', 'CN02']) {
           await seed('branches', { id, code: id, name: id, address: 'VN', created_at: created });
           await seed('registers', {
-            id: id === 'CN01' ? 'POS-01' : 'OPS-B',
+            id: id === 'CN01' ? 'POS-01' : id === 'CN02' ? 'CN02-POS' : 'OPS-B',
             code: 'POS-01',
             name: 'POS',
             branch_id: id,
           });
         }
+        await seed('registers', {
+          id: 'OPS-ALT',
+          code: 'OPS-ALT',
+          name: 'Second',
+          branch_id: 'CN01',
+        });
         for (const role of ['MANAGER', 'WAREHOUSE'])
           await seed('roles', { code: role, display_name: role, short_name: role });
         for (const code of [
@@ -101,6 +107,7 @@ test(
           ['OPS-A', 'MANAGER', true],
           ['OPS-B', 'MANAGER', true],
           ['OPS-W', 'WAREHOUSE', false],
+          ['OPS-D', 'MANAGER', false],
         ])
           await seed('users', {
             id,
@@ -110,7 +117,7 @@ test(
             password_hash: 'fixture',
             created_at: created,
             updated_at: created,
-            branch_id: 'CN01',
+            branch_id: id === 'OPS-D' ? 'CN02' : 'CN01',
             is_hq: hq,
           });
         await seed('categories', { code: 'OPS', name: 'OPS', created_at: created });
@@ -220,7 +227,7 @@ test(
       }
       [local, pg] = servers.map((s) => 'http://127.0.0.1:' + s.address().port);
       const tokens = Object.fromEntries(
-        ['A', 'B', 'W'].map((s) => [s, signToken({ sub: 'OPS-' + s, tv: 1 }).token]),
+        ['A', 'B', 'W', 'D'].map((s) => [s, signToken({ sub: 'OPS-' + s, tv: 1 }).token]),
       );
       async function post(url, path, body = {}, actor = 'A', branch = 'CN01', extra = {}) {
         const resp = await fetch(url + path, {
@@ -338,7 +345,9 @@ test(
       const dispatch = (id) => transfers + '/' + id + '/dispatch';
       const arrive = (id) => transfers + '/' + id + '/receive';
       const items = [{ productId: 'OPS-STO', quantity: 2 }];
-      expected(await post(pg, transfers, { destinationBranchId: 'O-B', items }, 'W'), 403);
+      const spoof = await post(pg, transfers, { destinationBranchId: 'CN01', items }, 'W', 'O-B');
+      assert.equal(expected(spoof, 403).error.code, 'BRANCH_ACCESS_DENIED');
+      expected(await post(pg, transfers, { destinationBranchId: 'O-B', items }, 'W'), 409);
       const pair = await both(transfers, { destinationBranchId: 'O-B', items }, 201);
       const off = await Promise.all([local, pg].map((url, i) => post(url, dispatch(pair[i].id))));
       assert.deepEqual(...off.map((r) => parityValue(expected(r, 200))));
@@ -556,6 +565,33 @@ test(
         'P11 blind=true blocks 409; false allows; self-approval 403, AP fault rolled back, then one batch/AP/movement',
       );
       assert.ok(shift.id);
+
+      const draft = { destinationBranchId: 'CN02', items };
+      const key = { 'Idempotency-Key': 'warehouse-transfer' };
+      const create = (fields, headers) =>
+        post(pg, transfers, fields, 'W', 'CN01', { ...key, ...headers });
+      const sent = expected(await create(draft), 201);
+      assert.equal(expected(await create(draft), 200).id, sent.id);
+      for (const conflict of [
+        await create(draft, { 'X-Register-Id': 'OPS-ALT' }),
+        await create({ ...draft, note: 'changed' }),
+      ])
+        assert.equal(expected(conflict, 409).error.code, 'IDEMPOTENCY_KEY_CONFLICT');
+      assert.equal(
+        (await one("SELECT count(*)::int AS n FROM stock_transfers WHERE created_by='OPS-W'")).n,
+        1,
+      );
+      const denied = await post(pg, dispatch(sent.id), {}, 'D', 'CN02');
+      assert.equal(expected(denied, 403).error.code, 'BRANCH_ACCESS_DENIED');
+      const stockBefore = await one(stockTotals);
+      expected(await post(pg, dispatch(sent.id), {}, 'W'), 200);
+      const received = expected(await post(pg, arrive(sent.id), { items }, 'D', 'CN02'), 200);
+      assert.equal(received.status, 'Received');
+      assert.equal(received.received_by, 'OPS-D');
+      assert.deepEqual(await one(stockTotals), stockBefore);
+      console.log(
+        'RF-COLD-02 non-HQ CN01 warehouse -> CN02 manager, wrong dispatch=403, register/payload conflict=409, drafts=1',
+      );
     } finally {
       for (const server of servers)
         if (server.listening) await new Promise((resolve) => server.close(resolve));

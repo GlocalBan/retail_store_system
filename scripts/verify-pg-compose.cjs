@@ -17,7 +17,7 @@ function docker(args, capture = false) {
   return execFileSync('docker', args, { cwd, env, timeout: seconds * 1000, encoding: 'utf8',
     stdio: capture ? ['ignore', 'pipe', 'inherit'] : ['ignore', 'inherit', 'inherit'] })?.trim();
 }
-const compose = (args, capture) => docker(['compose', '-f', 'docker-compose.pg.yml', ...args], capture);
+const compose = (args, capture) => docker(['compose', '-f', 'docker-compose.pg.yml', '-f', 'docker-compose.pg.browser.yml', ...args], capture);
 function assertEmptyProject() {
   const filter = 'label=com.docker.compose.project=' + project;
   for (const resource of ['container', 'network', 'volume']) {
@@ -52,9 +52,12 @@ async function smoke() {
     });
     assert.ok((await request('/api/orders', auth(token))).items.length > 0);
   } else {
-    const { signToken } = require('./src/server/bll/security');
-    await request('/api/shifts/current', auth(signToken({ sub: 'NV002', tv: 1 }).token));
-    const snapshot = await request('/api/system/backup', auth(signToken({ sub: 'NV001', tv: 1 }).token));
+    const login = async username => auth((await request('/api/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username, password: '123456' }),
+    })).token);
+    await request('/api/shifts/current', await login('quanly'));
+    const snapshot = await request('/api/system/backup', await login('admin'));
     assert.equal(Object.keys(snapshot.data).length, 64);
     assert.equal(snapshot.digest, require('./src/server/bll/pgBackupFormat').digest(snapshot));
   }
@@ -77,6 +80,7 @@ function verifyCutover() {
   }
 }
 function verifyCluster(migration) {
+  let ownsImage = false;
   assertEmptyProject();
   console.log('Fresh project', project, '0 volumes, networks and containers');
   try {
@@ -97,7 +101,12 @@ function verifyCluster(migration) {
     if (migration) {
       compose([...probe, 'node', '--test', 'tests/pg-sprint5-migrator-runtime.test.js']);
       compose([...probe, 'node', '--test', 'tests/pg-sprint5-soak-cutover-runtime.test.js']);
+      compose([...probe, 'node', '--test', 'tests/pg-hardening-runtime.test.js']);
       verifyCutover();
+      assert.equal(docker(['image', 'ls', '-q', project + '-browser'], true), '', 'Browser image tag already in use');
+      ownsImage = true;
+      compose([...profiles, 'build', 'browser']);
+      compose([...profiles, 'run', '--rm', '--no-deps', '-T', 'browser']);
       return;
     }
     compose([...probe, 'node', '--test', 'tests/pg-sprint3-migration-runtime.test.js']);
@@ -111,6 +120,8 @@ function verifyCluster(migration) {
     console.log('Node probe exited 0');
   } finally {
     compose([...profiles, 'down', '-v', '--remove-orphans']);
+    if (ownsImage && docker(['image', 'ls', '-q', project + '-browser'], true))
+      docker(['image', 'rm', project + '-browser']);
     assertEmptyProject();
     console.log('Teardown verified: 0 volumes, networks and containers');
   }

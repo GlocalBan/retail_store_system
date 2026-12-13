@@ -80,18 +80,29 @@ function createPgOperationsApi(adapter, { authorizePg, resolveRegister }, option
           'BRANCH_ACCESS_DENIED',
         );
         const scope = { branchId, actor: user, ...(await resolveRegister(tx, req, branchId)) };
-        const requestSignature = key && hash([route.kind, route.op, route.id, canonical(body)]);
-        const replayId = key && hash([user.id, branchId, scope.registerId, key]);
+        const operation = key && [route.kind, route.op, route.id, canonical(body)];
+        const requestSignature = key && hash([scope.registerId, ...operation]);
+        const replayId = key && hash([user.id, branchId, key]);
         if (replayId) {
           await acquireIdempotencyLock(tx, 'operations', replayId);
-          const record = await tx.queryOne(
-            "SELECT after_json FROM audit_logs WHERE action='PG_OP_REPLAY' AND entity_id=$1",
-            [replayId],
+          // Recognize pre-upgrade receipts even if their register is now inactive.
+          const registers = await tx.queryMany('SELECT id FROM registers WHERE branch_id=$1', [
+            branchId,
+          ]);
+          const legacy = (id) => hash([user.id, branchId, id, key]);
+          const records = await tx.queryMany(
+            "SELECT entity_id,after_json FROM audit_logs WHERE action='PG_OP_REPLAY' AND entity_id=ANY($1::text[])",
+            [[replayId, ...registers.map(({ id }) => legacy(id))]],
           );
-          if (record) {
+          if (records.length) {
+            const [record] = records;
             const saved = JSON.parse(record.after_json);
             assertRule(
-              saved.requestSignature === requestSignature,
+              records.length === 1 &&
+                (record.entity_id === replayId
+                  ? saved.requestSignature === requestSignature
+                  : record.entity_id === legacy(scope.registerId) &&
+                    saved.requestSignature === hash(operation)),
               'Nội dung khác giao dịch gốc.',
               409,
               'IDEMPOTENCY_KEY_CONFLICT',

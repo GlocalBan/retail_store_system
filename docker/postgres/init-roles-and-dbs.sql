@@ -12,6 +12,9 @@ GRANT CONNECT ON DATABASE retailflow_gateway TO retailflow_gateway_app;
 \connect retailflow_erp
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 CREATE SCHEMA retailflow_erp_app AUTHORIZATION retailflow_erp_app;
+-- Install the bundled operator classes before the first app connection.
+-- The application role never receives CREATE on the database.
+CREATE EXTENSION pg_trgm WITH SCHEMA retailflow_erp_app;
 \connect retailflow_gateway
 REVOKE ALL ON SCHEMA public FROM PUBLIC;
 CREATE SCHEMA retailflow_gateway_app AUTHORIZATION retailflow_gateway_app;

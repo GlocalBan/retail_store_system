@@ -384,6 +384,16 @@ async function apiRequest(method, url, body = null, options = {}) {
     }
     throw error;
   }
+  // A contended transaction was rolled back. Keep the same checkout attempt
+  // available to retry instead of enqueuing a second, offline receipt.
+  if (res.status === 503) {
+    const busy = await res.clone().json().catch(() => null);
+    if (busy?.error?.code === 'DB_BUSY_RETRYABLE') {
+      throw Object.assign(new Error('Dữ liệu đang bận. Vui lòng thử lại giao dịch.'), {
+        status: res.status, code: busy.error.code,
+      });
+    }
+  }
   if ([502, 503, 504].includes(res.status)) {
     markPosOffline();
     throw Object.assign(new Error('Máy chủ RetailFlow tạm thời chưa sẵn sàng.'), { offline: true, status: res.status });

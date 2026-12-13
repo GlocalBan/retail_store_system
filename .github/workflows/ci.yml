@@ -44,7 +44,7 @@ jobs:
 
   postgres-integration:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       COMPOSE_PROJECT_NAME: rf-pg-test-${{ github.run_id }}-${{ github.run_attempt }}
       COMPOSE_DISABLE_ENV_FILE: '1'
@@ -61,6 +61,11 @@ jobs:
           cache: 'npm'
       - name: Install locked dependencies
         run: npm ci --ignore-scripts
+      - name: Boot standalone and supplier-gateway images on SQLite and PostgreSQL
+        run: node scripts/verify-release-images.cjs
+      - name: Clean up release image probes
+        if: always()
+        run: node scripts/verify-release-images.cjs --cleanup
       - name: Verify PostgreSQL schema, scoped catalog reads and adapter isolation
         run: node scripts/verify-pg-compose.cjs
       - name: Tear down PostgreSQL fixture

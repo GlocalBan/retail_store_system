@@ -123,17 +123,22 @@ function buildGateway(options, postgres) {
     return json(res, 404, { error: { code: 'NOT_FOUND', message: 'Không tìm thấy chức năng.' } });
   }
 
-  const server = http.createServer((req, res) => {
-    dispatch(req, res).catch((error) => {
+  const server = http.createServer();
+  server.db = db;
+  server.b2bTransport = store.transport;
+  require('../../src/server/b2b/httpRuntime').attachHttpRuntime(server, 'gateway', (req, res) => {
+    return dispatch(req, res).catch((error) => {
       const status = error.statusCode || 500;
       json(res, status, { error: { code: error.code || 'INTERNAL_ERROR',
         message: status < 500 ? error.message : 'Cổng nhà cung cấp tạm thời không khả dụng.' } });
     });
-  });
-  server.db = db;
-  server.b2bTransport = store.transport;
+  }, options);
   if (options.b2bRuntime?.autoStart !== false) server.on('listening', () => store.transport.start());
-  server.on('close', () => { void store.transport.stop(); });
+  server.on('close', () => {
+    if (!server.isDraining()) {
+      void store.transport.stop().finally(() => postgres?.close());
+    }
+  });
   return server;
 }
 

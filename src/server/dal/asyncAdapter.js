@@ -7,6 +7,7 @@ function createAsyncAdapter(options = {}) {
   const engine = options.engine ?? process.env.DB_CLIENT ?? 'sqlite';
   let acquire;
   let closeStorage;
+  let poolStats = () => null;
   let rootQuery;
   if (engine === 'sqlite') {
     const db = openStorage(options.path ?? ':memory:', 'sqlite');
@@ -46,6 +47,7 @@ function createAsyncAdapter(options = {}) {
       return { query: (...args) => query(client, ...args), release: err => client.release(err) };
     };
     rootQuery = (...args) => query(pool, ...args);
+    poolStats = () => ({ total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount });
     closeStorage = () => pool.end();
   } else {
     throw new Error('Unsupported DB_CLIENT: ' + engine);
@@ -155,6 +157,7 @@ function createAsyncAdapter(options = {}) {
       return rootQuery(...args);
     }),
     transaction,
+    poolStats,
     close: () => (closing ??= closeStorage()),
   };
 }

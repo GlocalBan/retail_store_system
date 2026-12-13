@@ -72,9 +72,15 @@ There is no typecheck script in the manifest. [ROADMAP / ASSUMPTION] A dedicated
 
 ## Danh mục và POS trên PostgreSQL
 
-Với `DB_CLIENT=postgres` và `DATABASE_URL`, máy chủ nhận JWT cấp sẵn, khởi tạo migration ERP và phục vụ các GET danh mục, ca thu ngân, POS và các lệnh ghi Wave 3B. Mỗi lần thử ghi kiểm tra lại tài khoản, quyền, chi nhánh và quầy trên kết nối của giao dịch. Hai engine dùng cùng logic hoàn tiền, tính điểm, WAC và khấu trừ hoặc hoàn tồn theo lô. Đăng nhập ERP vẫn vận hành trên SQLite. [Router ghi Wave 3B](../src/server/routes/pgOperationsApi.js)
+Với `DB_CLIENT=postgres` và `DATABASE_URL`, máy chủ cấp và kiểm tra JWT, khởi tạo migration ERP và phục vụ các GET danh mục, ca thu ngân, POS và các lệnh ghi Wave 3B. Mỗi lần thử ghi kiểm tra lại tài khoản, quyền, chi nhánh và quầy trên kết nối của giao dịch. Hai engine dùng cùng logic hoàn tiền, tính điểm, WAC và khấu trừ hoặc hoàn tồn theo lô. Đăng nhập, cập nhật hồ sơ, đổi mật khẩu và thu hồi phiên đi qua `pgAuthApi`. Các màn hình POS, trả hàng, tồn kho và nhận hàng đọc dữ liệu bằng `pgRetailReads` trong giao dịch REPEATABLE READ chỉ đọc, dùng lại lớp nghiệp vụ để định dạng kết quả. [Router ghi Wave 3B](../src/server/routes/pgOperationsApi.js)
 
 Với PostgreSQL, [SystemService](../src/server/bll/systemService.js) kiểm tra quyền quản trị và điều phối sao lưu, phục hồi. [Định dạng bản sao](../src/server/bll/pgBackupFormat.js) quy định cách chuẩn hóa và kiểm tra dữ liệu. [DAL PostgreSQL](../src/server/dal/pgBackup.js) đọc lược đồ, sắp xếp khóa ngoại và đặt lại các sequence. Phạm vi chỉ gồm ERP. Gateway cần bản sao riêng cùng mốc vận hành.
+
+### Sẵn sàng và dừng dịch vụ
+
+ERP và Gateway dùng chung `src/server/b2b/httpRuntime.js`. `/healthz` kiểm tra tiến trình. `/readyz` kiểm tra kết nối, phiên bản migration PostgreSQL, worker và Gateway khi ERP được cấu hình. Nhật ký JSON chỉ ghi trường cho phép, có mã yêu cầu. Khi dừng, máy chủ ngừng nhận việc, đợi yêu cầu và worker hoàn tất rồi đóng pool. Thời hạn mặc định để đóng kết nối HTTP còn lại là 8 giây.
+
+`docker-compose.pg.browser.yml` chỉ được nạp khi kiểm thử. Trình duyệt dùng mạng của backend để truy cập giao diện qua loopback. Bộ kiểm thử tạo tài khoản tạm và đọc sổ PostgreSQL độc lập với phiên HTTP. Không dùng cấu hình này cho triển khai.
 
 ## B2B trên PostgreSQL
 

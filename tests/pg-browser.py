@@ -1,0 +1,332 @@
+"""H-P5. Disposable, internal Compose network only. Never print session data."""
+import hashlib
+from http.client import HTTPConnection
+import json
+import os
+import time
+import re
+import secrets
+from urllib.parse import urlsplit
+
+import psycopg
+from playwright.sync_api import sync_playwright, expect
+
+BASE = "http://127.0.0.1:3000"
+assert re.fullmatch(r"rf-pg-test-[a-z0-9-]+", os.environ["PG_PROOF_PROJECT"])
+
+
+def row(sql, *args):
+    result = db.execute(sql, args).fetchall()
+    assert len(result) == 1, (sql, len(result))
+    return result[0]
+
+
+def fixture(width):
+    password = secrets.token_hex(16)
+    salt = secrets.token_hex(16)
+    derived = hashlib.scrypt(password.encode(), salt=salt.encode(), n=16384, r=8, p=1)
+    digest = f"scrypt${salt}${derived.hex()}"
+    with db.transaction():
+        for prefix, role, branch in [
+            ("cash", "CASHIER", "CN01"), ("lead", "MANAGER", "CN01"),
+            ("dest", "MANAGER", "CN02"), ("check", "MANAGER", "CN01"),
+        ]:
+            actor = prefix + str(width)
+            db.execute("""INSERT INTO users
+                (id,username,full_name,role_code,branch_id,is_hq,password_hash,created_at,updated_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,now(),now())""",
+                       (actor, actor, actor, role, branch, False, digest))
+        po = "PO-UI-" + str(width)
+        db.execute("""INSERT INTO purchases(id,supplier_id,created_by,status,total_amount,created_at)
+                    VALUES (%s,'NCC001',%s,'DaThongNhat',27000,now())""", (po,"lead"+str(width)))
+        db.execute("""INSERT INTO purchase_items(purchase_id,product_id,qty,unit_cost,expiry_date)
+                     VALUES (%s,'SP001',1,27000,'2099-11-30')""", (po,))
+    return password, po
+
+
+def submit(page, form):
+    page.locator(f"#{form}-form button[type=submit]").click()
+
+
+def action(page, name, attr=""):
+    page.locator(f'[data-action="{name}"]{attr}').first.click()
+
+
+def post(page, path, click, status=200):
+    with page.expect_response(lambda r: r.request.method == "POST" and
+                              r.url == BASE + "/api/" + path) as pending:
+        click()
+    response = pending.value
+    print("POST", path, response.status)
+    assert response.status == status, (path, response.status)
+    return response.json()
+
+
+def wait_until(page, condition):
+    deadline = time.monotonic() + 15
+    while not page.evaluate(condition):
+        assert time.monotonic() < deadline, condition
+        page.wait_for_timeout(50)
+
+
+def layout(page, step):
+    page.wait_for_load_state("networkidle")
+    wait_until(page, "!document.querySelector('#content') || !Object.values(apiState.loading).some(Boolean)")
+    size = page.evaluate("""() => [innerWidth,document.documentElement.scrollWidth,
+                                      document.body.scrollWidth]""")
+    print("layout", step, size)
+    assert size[0] == page.viewport_size["width"] and max(size) == size[0], step
+
+
+def login(browser, name, password, route, width):
+    page = browser.new_page(viewport={"width": width, "height": 1000}, base_url=BASE)
+    page.set_default_timeout(10000)
+    page.on("pageerror", lambda e: errors.append(("page", e.name)))
+    page.on("console", lambda m: errors.append(("console", m.type)) if m.type == "error" else None)
+    page.on("response", lambda r: errors.append((urlsplit(r.url).path,r.status)) if r.status >= 400 else None)
+    page.goto("/#/" + route)
+    layout(page, "login")
+    page.fill("#login-form [name=username]", name)
+    page.fill("#login-form [name=password]", password)
+    result = post(page,"auth/login",lambda: submit(page,"login"))
+    assert result["user"]["id"] == name
+    expect(page.locator("#content")).to_be_visible()
+    assert row("SELECT last_login_at IS NOT NULL FROM users WHERE id=%s",name) == (True,)
+    layout(page,route)
+    return page, result["token"]
+
+
+def logout(page, token):
+    if page.locator("button.mobile-menu").is_visible():
+        page.locator("button.mobile-menu").click()
+    action(page, "logout")
+    post(page, "auth/logout", lambda: action(page,"confirm"))
+    expect(page.locator("#login-form")).to_be_visible()
+    rejected = page.request.get("/api/auth/me",headers={"Authorization":"Bearer " + token})
+    assert rejected.status == 401
+    layout(page,"logout")
+    page.context.close()
+
+
+def retry_proof(page, cashier):
+    # Send the two deliberate faults through a loopback HTTP client. Chromium
+    # logs HTTP 4xx/5xx as console errors for native fetch. Replay the actual
+    # response through the application's fetch boundary, with no log filtering.
+    attempts = []
+    faults = []
+
+    def exchange(opts):
+        key = opts["headers"]["Idempotency-Key"]
+        attempts.append(key)
+        body = json.loads(opts["body"])
+        with db.transaction():
+            if len(attempts) == 1:
+                row("SELECT id FROM cashier_shifts WHERE cashier_id=%s AND status='DangMo' FOR UPDATE", cashier)
+            else:
+                body["idempotencyKey"] = key + "-mismatch"
+            conn = HTTPConnection("127.0.0.1", 3000, timeout=10)
+            try:
+                conn.request("POST","/api/pos/checkout",json.dumps(body).encode(),opts["headers"])
+                res = conn.getresponse()
+                data = res.read().decode()
+                code = json.loads(data)["error"]["code"]
+                faults.append((res.status,code))
+                print("checkout fault",res.status,code)
+                return [res.status,data]
+            finally:
+                conn.close()
+
+    page.expose_function("probeCheckout", exchange)
+    page.evaluate("""() => {
+        const original = window.fetch;
+        let left = 2;
+        window.fetch = async (url,opts) => {
+            if(url !== '/api/pos/checkout') return original(url,opts);
+            if (--left === 0) window.fetch = original;
+            const [status, body] = await window.probeCheckout(opts);
+            return new Response(body, {status, headers: {'Content-Type':'application/json'}});
+        };
+    }""")
+    for message in ["đang bận", "Idempotency-Key"]:
+        submit(page,"checkout")
+        expect(page.locator("#checkout-form #form-error")).to_contain_text(message,timeout=12000)
+        assert page.evaluate("!posIsOffline() && posCart.items.length === 1")
+        assert row("SELECT count(*) FROM orders WHERE cashier_id=%s",cashier) == (0,)
+        layout(page,message)
+    assert len(attempts) == 2 and attempts[0] == attempts[1]
+    assert faults == [(503,"DB_BUSY_RETRYABLE"),(409,"IDEMPOTENCY_KEY_MISMATCH")]
+    return attempts[0]
+
+
+def stock():
+    return row("""SELECT (SELECT stock_qty FROM products WHERE id='SP001'),
+                    coalesce((SELECT stock_qty FROM branch_inventory WHERE branch_id='CN02' AND product_id='SP001'),0)""")
+
+
+def verify_grn(gid, po, approver):
+    # A PO may have several receipts. Only its receipt line identifies the lot.
+    with db.transaction():
+        db.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        db.execute("""SELECT set_config('app.scope_mode','branch',true),
+                      set_config('app.current_branch_id','CN01',true)""")
+        lot, = row("""SELECT batch_code FROM purchase_receipt_items
+                      WHERE receipt_id=%s AND product_id='SP001' AND received_qty=1""", gid)
+        assert re.fullmatch(r"LO-\d{8}-" + re.escape(gid) + "-SP001", lot), lot
+        ledger = row("""SELECT r.status,r.approved_by,r.total_received_amount,
+                    p.total_amount,p.balance_amount,b.batch_code,b.initial_qty,b.qty_remaining
+                FROM purchase_receipts r
+                JOIN supplier_payables p ON p.receipt_id=r.id AND p.branch_id=r.branch_id
+                    AND p.purchase_id=r.purchase_id AND p.supplier_id=r.supplier_id
+                JOIN product_batches b ON b.purchase_id=r.purchase_id AND b.branch_id=r.branch_id
+                    AND b.product_id='SP001' AND b.batch_code=%s
+                WHERE r.id=%s AND r.purchase_id=%s AND r.branch_id='CN01'""", lot, gid, po)
+        assert ledger == ("DaDuyet", approver, 27000, 27000, 27000, lot, 1, 1), ledger
+        print("GRN ledger", gid, po, ledger)
+
+
+def journey(browser,width):
+    password,po = fixture(width)
+    suffix = str(width)
+    cashier = "cash" + suffix
+    cash,token = login(browser,cashier,password,"pos",width)
+    cashier_auth = {"Authorization": "Bearer " + token}
+    assert cash.request.get("/api/payables", headers=cashier_auth).status == 403
+    assert cash.request.get("/api/orders", headers={**cashier_auth, "X-Branch-Id": "CN02"}).status == 403
+    wait_until(cash, "apiState.currentShiftLoaded && apiState.productsLoaded && !apiState.loading.pos")
+    action(cash,"shift-open")
+    cash.fill('[name=openingCash]',"100000")
+    post(cash,"shifts/open",lambda: submit(cash,"shift-open"),201)
+    shift, = row("SELECT id FROM cashier_shifts WHERE cashier_id=%s AND status='DangMo'",cashier)
+    initial,destination = stock()
+    lot,qty = row("""SELECT id,qty_remaining FROM product_batches WHERE branch_id='CN01' AND product_id='SP001'
+        AND qty_remaining>0 AND status IN ('ConHan','CanDate') AND (expiry_date IS NULL OR expiry_date>(now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
+        ORDER BY expiry_date ASC NULLS LAST,created_at,id LIMIT 1""")
+    layout(cash,"shift")
+    action(cash,"add-cart","[data-id=SP001]")
+    action(cash,"checkout")
+    cash.fill("#cash-input","1000000")
+    key=retry_proof(cash,cashier)
+    with cash.expect_request("**/api/pos/checkout") as sale:
+        order = post(cash,"pos/checkout",lambda:submit(cash,"checkout"),201)["item"]["id"]
+    assert sale.value.headers["idempotency-key"] == key
+    assert row("""SELECT o.id,o.shift_id,b.batch_id,b.qty,p.qty_remaining FROM orders o
+                  JOIN order_item_batches b ON b.order_id=o.id JOIN product_batches p ON p.id=b.batch_id
+                  WHERE o.cashier_id=%s""",cashier) == (order,shift,lot,1,qty-1)
+    assert stock() == (initial-1,destination)
+    print("FEFO",lot,"qty",qty,"->",qty-1)
+    today, = row("SELECT (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date")
+    query = f"/api/orders?fromDate={today}&toDate={today}"
+    visible = cash.request.get(query, headers=cashier_auth).json()
+    assert [item["id"] for item in visible["items"]] == [order]
+    empty = cash.request.get(query + "&search=%25_", headers=cashier_auth).json()
+    assert empty["items"] == [] and empty["summary"] == visible["summary"]
+    assert visible["summary"]["total"] == 1
+    expect(cash.locator("#modal [data-action=return-new]")).to_be_visible()
+    layout(cash,"receipt")
+    action(cash,"return-new")
+    cash.fill("[data-return-id]","1")
+    cash.fill("[name=reason]","Trả nguyên kiện")
+    rid=post(cash,"returns",lambda:submit(cash,"return"),201)["item"]["id"]
+    assert row("SELECT status,created_by FROM returns WHERE id=%s",rid) == ("ChoDuyet",cashier)
+    assert stock()==(initial-1,destination)
+    lead,lead_token=login(browser,"lead"+suffix,password,"returns",width)
+    action(lead,"return-detail",f'[data-id="{rid}"]')
+    action(lead,"return-approve")
+    post(lead,f"returns/{rid}/approve",lambda:action(lead,"confirm"))
+    assert row("""SELECT status,refund_shift_id,approved_by FROM returns WHERE id=%s""",rid)==("DaXacNhan",shift,"lead"+suffix)
+    assert row("SELECT qty_remaining FROM product_batches WHERE id=%s",lot)==(qty,)
+    assert stock()==(initial,destination)
+    layout(lead,"return")
+    print("return",rid,"restored",lot)
+
+    def navigate(page, name):
+        page.goto("/#/" + name)
+        wait_until(page,"page === '" + name + "'")
+        layout(page,name)
+
+    def transfers(page):
+        action(page,"inventory-tab","[data-tab=transfers]")
+        expect(page.locator("[data-action=stock-transfer-new]")).to_be_visible()
+        layout(page,"transfers")
+
+    expect(lead.locator("#modal [data-action=close-modal]").first).to_be_visible()
+    action(lead,"close-modal")
+    navigate(lead,"inventory")
+    transfers(lead)
+    action(lead,"stock-transfer-new")
+    lead.select_option("[name=destinationBranchId]", "CN02")
+    lead.select_option("#stock-transfer-create-form [name=productId]","SP001")
+    lead.fill("#stock-transfer-create-form [name=quantity]","1")
+    tid = post(lead,"stock-transfers",lambda:submit(lead,"stock-transfer-create"),201)["item"]["id"]
+    assert row("SELECT status,source_branch_id,destination_branch_id FROM stock_transfers WHERE id=%s",tid)==("Draft","CN01","CN02")
+    action(lead,"stock-transfer-detail",f'[data-id="{tid}"]')
+    action(lead,"stock-transfer-dispatch")
+    post(lead,f"stock-transfers/{tid}/dispatch",lambda:action(lead,"confirm"))
+    assert row("SELECT status,dispatched_by FROM stock_transfers WHERE id=%s",tid)==("InTransit","lead"+suffix)
+    assert stock()==(initial-1,destination)
+    dest,dest_token = login(browser,"dest"+suffix,password,"inventory",width)
+    assert dest.request.get("/api/orders/" + order, headers={"Authorization": "Bearer " + dest_token}).status == 404
+    print("RBAC cashier AP 403, branch switch 403, foreign order 404")
+    transfers(dest)
+    action(dest,"stock-transfer-detail",f'[data-id="{tid}"]')
+    post(dest,f"stock-transfers/{tid}/receive",lambda:submit(dest,"stock-transfer-receive"))
+    assert row("""SELECT t.status,t.received_by,i.quantity,i.received_quantity FROM stock_transfers t
+               JOIN stock_transfer_items i ON t.id=i.transfer_id WHERE t.id=%s""",tid)==("Received","dest"+suffix,1,1)
+    assert stock()==(initial-1,destination+1)
+    assert row("SELECT branch_id,is_hq FROM users WHERE id=%s","dest"+suffix)==("CN02",False)
+    print("transfer",tid,"CN01 -1 CN02 +1 non-HQ")
+    layout(dest,"receive")
+    expect(dest.locator("#stock-transfer-receive-form")).to_contain_text("Đã nhận")
+    action(dest,"close-modal")
+    expect(dest.locator("#modal")).not_to_be_visible()
+    expect(lead.locator("#modal [data-action=close-modal]").first).to_be_visible()
+    action(lead,"close-modal")
+    navigate(lead,"purchases")
+    action(lead,"grn-new",f'[data-purchase-id="{po}"]')
+    lead.fill("[data-grn-qty=SP001]","1")
+    layout(lead,"create GRN")
+    gid=post(lead,"grns",lambda:submit(lead,"grn-api"),201)["item"]["id"]
+    assert row("SELECT status,received_by FROM purchase_receipts WHERE id=%s",gid)==("ChoDuyet","lead"+suffix)
+    assert stock()==(initial-1,destination+1)
+    check,check_token = login(browser,"check"+suffix,password,"purchases",width)
+    action(check,"purchases-tab","[data-tab=grns]")
+    action(check,"grn-confirm",f'[data-id="{gid}"]')
+    post(check,f"grns/{gid}/confirm",lambda:action(check,"confirm"))
+    verify_grn(gid, po, "check"+suffix)
+    assert stock()==(initial,destination+1)
+    print("GRN",gid,"CN01 +1 AP 27000")
+    layout(check,"confirmed GRN")
+    action(cash,"close-modal")
+    action(cash,"shift-close")
+    cash.fill("#shift-actual-cash","100000")
+    layout(cash,"close shift")
+    post(cash,f"shifts/{shift}/close",lambda:submit(cash,"shift-close"))
+    assert row("""SELECT status,actual_cash,variance,order_count,cash_sales=cash_refunds
+                 FROM cashier_shifts WHERE id=%s""",shift)==("DaDong",100000,0,1,True)
+    for page,session in [(check,check_token),(lead,lead_token),(dest,dest_token),(cash,token)]:
+        logout(page,session)
+    assert row("SELECT count(DISTINCT user_id) FROM revoked_tokens WHERE user_id=ANY(%s)",
+               [role+suffix for role in ("cash","lead","dest","check")])==(4,)
+    print("shift closed variance=0, 4 revocations, 4 post-logout HTTP 401")
+
+with psycopg.connect(host="postgres",dbname="retailflow_erp",user="retailflow_erp_app",
+                     password=os.environ.pop("ERP_PASSWORD"),autocommit=True,connect_timeout=5) as db:
+    assert row("""SELECT NOT rolsuper AND NOT rolbypassrls AND
+        NOT has_database_privilege(current_database(),'CREATE'),
+        EXISTS(SELECT 1 FROM pg_opclass WHERE opcname='gin_trgm_ops' AND pg_opclass_is_visible(oid))
+        FROM pg_roles WHERE rolname=current_user""") == (True,True)
+    print("pg_trgm visible, CREATE=false, superuser=false, bypassrls=false")
+    db.execute("SET app.scope_mode='global'")
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(args=["--disable-dev-shm-usage"])
+        try:
+            for width in [1440, 768]:
+                errors = []
+                try:
+                    journey(browser,width)
+                finally:
+                    print("browser diagnostics",width,errors[:6])
+                assert not errors
+                print("H-P5",width,"console=0 page_errors=0 overflow=0")
+        finally:
+            browser.close()
