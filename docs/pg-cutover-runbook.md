@@ -215,3 +215,19 @@ if ((Get-RetailSeal) -ne $seal) { throw 'Sai bản kê sau phục hồi' }
 ```
 
 Đăng nhập lại ERP và Gateway, so sánh ca, hóa đơn cuối, tồn lô, công nợ và đơn nhà cung cấp với biên bản đóng ghi đã điều chỉnh. Chỉ mở lại tuyến SQLite sau khi xác nhận không còn worker PostgreSQL và không có giao dịch bị mất hoặc ghi hai lần.
+
+## Giữ bản phát hành và quay lui image
+
+CD chỉ xét dọn sau khi `publish` thành công cho tag ổn định đã xác minh trên `main`. Lượt đầu do bot chuyển tiếp từ tag mới được phép áp dụng. Với lượt phát hành theo tag chạy thủ công hoặc chạy lại, bước lưu giữ chỉ mô phỏng. Các bước phát hành trước đó vẫn chạy. Để xem riêng kế hoạch mà không phát hành, chạy `node scripts/release-retention.cjs --dry-run` với `GITHUB_TOKEN` chỉ đọc.
+
+- N−2 giữ tối thiểu ba phiên bản ổn định mới nhất theo SemVer ngoài các mốc. Mọi mốc đầu phiên bản lớn như `v1.0.0` và `v2.0.0` được giữ thêm vĩnh viễn. Bản nháp và bản thử nghiệm nằm ngoài cửa sổ. Nếu có tối đa ba bản ổn định ngoài mốc, không xóa gì. Không bao giờ xóa Git tag.
+- GHCR giữ `latest`, các bí danh phiên bản và SHA của bản giữ lại, hai image SHA mới nhất của main, manifest con và các bản tải lên trong 24 giờ qua. Chỉ xét image cũ dư và GitHub Release dư. Đọc log `KEPT`, `WOULD_PRUNE`, `PRUNED` để phân biệt dự kiến và kết quả.
+- Nếu chưa có GitHub Release ổn định cho tag vừa xuất, giữ nguyên dữ liệu. Khi vượt cửa sổ, token phải đọc được manifest và có quyền quản trị package để xóa phiên bản. Nếu gặp 403, kiểm tra quyền và nhật ký trước khi xử lý tiếp. Các lệnh xóa qua API không phải một giao dịch chung.
+
+**Quay lui ứng dụng.** Đối chiếu digest đã phát hành, cấu hình và tính tương thích schema trước khi đổi image. Với Compose ba tầng của repo, giữ nguyên frontend, dịch vụ dữ liệu, mạng và volume. Thay `2.0.0` bằng phiên bản cần khôi phục trong mẫu `ghcr.io/glocalban/retail_store_system:<version>`. Lệnh PowerShell sau chạy image standalone ở chế độ chỉ API cho backend.
+
+```powershell
+'{"services":{"backend":{"image":"ghcr.io/glocalban/retail_store_system:2.0.0","environment":{"RETAILFLOW_API_ONLY":"1"}}}}' | docker compose -f docker-compose.yml -f - up -d --no-deps --no-build --pull always --wait backend
+```
+
+Lệnh này không hoàn tác cơ sở dữ liệu. Giữ cấu hình override cùng hồ sơ triển khai nếu tiếp tục dùng phiên bản cũ. Kiểm tra `/readyz`, ca và tồn kho trước khi mở lại.
