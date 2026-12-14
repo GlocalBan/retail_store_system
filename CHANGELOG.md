@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-14
+
+### Bảo mật giao diện và phát hành
+
+- Hiển thị nhãn bộ lọc (`filterSelect`), thông báo Notyf (`notify`) và trạng thái B2B chưa biết (`b2bStatus`) dưới dạng văn bản. Mã khuyến mãi, voucher và phiếu trả hàng trong tiêu đề xác nhận (`confirmation`) được mã hóa HTML trước khi hiển thị.
+- Ảnh Supplier Gateway dùng cùng nhãn phiên bản OCI `org.opencontainers.image.version` với ảnh ERP.
+
 ### Wave 3 · Giao diện POS, Trung tâm B2B và chuẩn WCAG 2.2 AA
 
 - Đồng bộ hệ thống design token cho ERP và Cổng nhà cung cấp đạt tương phản WCAG 2.2 AA, chuẩn hóa `:focus-visible`, `tabular-nums`, vùng thông báo `aria-live`, empty/loading skeleton và sửa tràn khung ở `1440px` / `1024px` / `768px`.
