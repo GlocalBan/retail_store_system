@@ -265,6 +265,17 @@ function handleSalesAction(a) {
       break;
     }
 
+    case 'pos-quick-cash-checkout': {
+      checkoutModal('CASH');
+      const amt = Number(a.amount || 0);
+      const inp = $('#cash-input');
+      if (inp && amt > 0) {
+        inp.value = String(amt);
+        if (typeof updateCash === 'function') updateCash();
+      }
+      break;
+    }
+
     case 'checkout':
       if (!posCart.items.length) throw new Error('Vui lòng chọn ít nhất 1 sản phẩm trước khi thanh toán.');
       if (computePosCartPricing().hasLineDiscountViolation && !activeDiscountOverride()) supervisorModal(false);

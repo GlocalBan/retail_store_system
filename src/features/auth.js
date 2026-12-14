@@ -1,6 +1,6 @@
 function loginScreen(initialError = '') {
   if (typeof destroyAllCharts === 'function') destroyAllCharts();
-  document.body.classList.remove('sidebar-collapsed', 'menu-open');
+  document.body.classList.remove('sidebar-collapsed', 'menu-open', 'pos-mode');
   const errMsg = initialError || store.loadError || '';
   const demoRoles = [
     {
@@ -51,9 +51,9 @@ function loginScreen(initialError = '') {
     <section class="login-story">
       <div class="login-story-inner">
         ${logo()}
-        <div class="login-kicker">RETAIL OPERATIONS PLATFORM · OOD 3-TIER</div>
+        <div class="login-kicker">NỀN TẢNG VẬN HÀNH BÁN LẺ ĐA CHI NHÁNH</div>
         <h1>Quản trị bán lẻ chuẩn mực.<br><span>Chính xác đến từng giao dịch.</span></h1>
-        <p class="login-lead">Kiến trúc 3 tầng tách biệt (Presentation · BLL · DAL), bảo mật RBAC 3 lớp (5 vai trò), xuất kho FEFO theo lô/HSD, giao dịch SQLite nguyên tử và chuẩn hạch toán tách VAT.</p>
+        <p class="login-lead">Vận hành quầy bán hàng POS tốc độ cao, kiểm soát lô hạn dùng FEFO, điều phối nhà cung cấp B2B và hạch toán tách VAT chính xác theo chi nhánh.</p>
         <div class="login-metrics">
           <div class="login-metric-card">
             <div class="login-metric-ico">${icon('shield')}</div>

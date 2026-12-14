@@ -258,23 +258,26 @@ function posView() {
       </div>`
     : '';
 
+  const quickCashTenders =
+    posCart.items.length && typeof buildQuickCashDenominations === 'function'
+      ? buildQuickCashDenominations(t.totalAmount).slice(0, 3)
+      : [];
+
   return (
-    heading(
-      'BÁN HÀNG / POS',
-      'Bán hàng tại quầy (POS)',
-      'Quét mã vạch (USB hoặc Camera) hoặc nhấn Enter để thêm nhanh. Hàng cận date và đang khuyến mãi được gắn nhãn nổi bật và ưu tiên đẩy bán FEFO.',
-      action('held-orders', `Đơn tạm <span class="badge">${posHeldOrders.length}/5</span>`, 'clock'),
-    ) +
-    shiftBar +
+    `<div class="pos-top-strip">` +
+    (shiftBar || `<div class="shift-bar"><div class="row gap8"><strong>Bán hàng tại quầy (POS)</strong><span class="sub">Quét mã vạch hoặc nhấn F2 để tìm sản phẩm</span></div></div>`) +
+    `<div class="row gap8">` +
+    action('held-orders', `Đơn tạm <span class="badge teal">${posHeldOrders.length}/5</span>`, 'clock', 'small') +
+    `</div></div>` +
     offlinePosControls() +
     `<div class="pos-layout">
-      <section class="panel">
+      <section class="panel pos-catalog-pane">
         <div class="panel-head">
           <div>
             <h2>Chọn sản phẩm đang kinh doanh</h2>
             <p class="sub">${number(products.length)} mặt hàng · Quét barcode hoặc nhập SKU rồi nhấn <strong>Enter</strong> để thêm ngay</p>
           </div>
-          ${shift ? badge(`Ca đang mở · ${e(shift.id)}`, 'green') : badge('Chưa mở ca bán hàng', 'yellow')}
+          <span class="badge gray">${number(products.length)} SKU</span>
         </div>
         <div class="table-tools">
           <div class="pos-search">
@@ -311,7 +314,7 @@ function posView() {
           ${categories
             .map(
               (c) =>
-                `<button type="button" class="${activeCategory === c ? 'active' : ''}" data-action="category" data-category="${e(c)}">${e(c)}</button>`,
+                `<button type="button" class="${activeCategory === c ? 'active' : ''}" data-action="category" data-category="${e(c)}">${e(typeof stripRawEmoji === 'function' ? stripRawEmoji(c) : c)}</button>`,
             )
             .join('')}
         </div>
@@ -387,7 +390,7 @@ function posView() {
           </div>
           ${action('clear-cart', 'Xóa giỏ', 'trash', 'danger small', posCart.items.length ? '' : 'disabled title="Giỏ hàng đang trống"')}
         </div>
-        <div class="cart-body">
+        <div class="cart-scroll-body">
           ${customerLookupHTML()}
           <div class="cart-items">
             ${
@@ -579,15 +582,6 @@ function posView() {
               : ''
           }
 
-          <div class="cart-summary">
-            <div class="between"><span>1. Tạm tính${t.totalLineDiscount > 0 ? ` (đã trừ giảm dòng ${money(t.totalLineDiscount)})` : ''}</span><span class="money">${money(t.subtotal)}</span></div>
-            <div class="between ${t.invoiceDiscount ? 'positive' : ''}"><span>2. Giảm giá hóa đơn${t.discountLabel ? ` (${e(t.discountLabel)})` : ''}</span><span class="money">−${money(t.invoiceDiscount)}</span></div>
-            ${t.pointsDiscount > 0 ? `<div class="between positive"><span>2b. Quy đổi điểm (${number(t.redeemPoints)}đ · trước VAT)</span><span class="money">−${money(t.pointsDiscount)}</span></div>` : ''}
-            <div class="between"><span>3. Tiền sau giảm</span><span class="money">${money(t.afterDiscount)}</span></div>
-            ${taxBreakdownRows(t.taxBreakdown)}
-            ${t.activeCustomer && t.loyaltyEnabled ? `<div class="between"><span>Điểm tích dự kiến</span><strong class="positive">+${number(t.pointsEarned)} điểm</strong></div>` : ''}
-          </div>
-
           ${
             discountApprovalRequired
               ? `<div class="note red mt8" role="alert"><strong>Vượt hạn mức giảm giá Thu ngân (${t.maxCashierPct}%)</strong> ${action('supervisor-override', 'Phê duyệt Quản lý (PIN)', 'lock', 'small')}</div>`
@@ -597,11 +591,30 @@ function posView() {
           <div class="mt16">
             ${field('Ghi chú hóa đơn', 'cart-note', posCart.note || '', 'text', 'id="cart-note" placeholder="Ghi chú giao hàng / xuất hóa đơn…"')}
           </div>
+        </div>
+        <div class="cart-pinned-footer">
+          <div class="cart-summary">
+            <div class="between"><span>Tạm tính${t.totalLineDiscount > 0 ? ` (đã giảm dòng ${money(t.totalLineDiscount)})` : ''}</span><span class="money">${money(t.subtotal)}</span></div>
+            ${t.invoiceDiscount > 0 ? `<div class="between positive"><span>Giảm hóa đơn${t.discountLabel ? ` (${e(t.discountLabel)})` : ''}</span><span class="money">−${money(t.invoiceDiscount)}</span></div>` : ''}
+            ${t.pointsDiscount > 0 ? `<div class="between positive"><span>Quy đổi điểm (${number(t.redeemPoints)}đ)</span><span class="money">−${money(t.pointsDiscount)}</span></div>` : ''}
+            ${taxBreakdownRows(t.taxBreakdown)}
+            ${t.activeCustomer && t.loyaltyEnabled ? `<div class="between"><span>Điểm tích dự kiến</span><strong class="positive">+${number(t.pointsEarned)} điểm</strong></div>` : ''}
+          </div>
 
           <div class="cart-total between">
-            <span>5. Tổng thanh toán (100%)</span>
+            <span>Tổng thanh toán</span>
             <span class="money">${money(t.totalAmount)}</span>
           </div>
+
+          ${
+            posCart.items.length && !discountApprovalRequired && shift
+              ? `<div class="pos-quick-tender" aria-label="Gợi ý tiền mặt nhận nhanh">
+                  <span class="pos-quick-tender-label">Tiền mặt nhanh:</span>
+                  <button type="button" class="pos-tender-chip" data-action="pos-quick-cash-checkout" data-amount="${t.totalAmount}">Đủ ${money(t.totalAmount)}</button>
+                  ${quickCashTenders.map((amt) => `<button type="button" class="pos-tender-chip" data-action="pos-quick-cash-checkout" data-amount="${amt}">${money(amt)}</button>`).join('')}
+                </div>`
+              : ''
+          }
 
           <div class="cart-actions">
             ${action('hold', 'Lưu đơn <kbd class="kbd-hint">F4</kbd>', 'save', '', posCart.items.length ? '' : 'disabled title="Chưa có sản phẩm trong giỏ"')}
@@ -615,7 +628,7 @@ function posView() {
                 : `disabled title="${t.hasLineDiscountViolation ? 'Vượt hạn mức giảm giá Thu ngân' : 'Vui lòng chọn ít nhất 1 sản phẩm'}"`,
             )}
           </div>
-          <div class="cart-notice">${icon('shield')} Thanh toán nguyên tử · Cấm xuất âm kho · Xuất lô FEFO (BR-03)</div>
+          <div class="cart-notice">${icon('shield')} Thanh toán nguyên tử · Xuất lô FEFO · Giữ giỏ khi lỗi mạng/503</div>
         </div>
         <div class="held-banner">
           <span>${posHeldOrders.length} đơn tạm đang giữ</span>

@@ -27,7 +27,7 @@ function dashboardView() {
     return headerHTML + `<div class="note red" role="alert">${e(apiState.dashboardError)}</div>`;
   }
   if (!apiState.dashboardData) {
-    return headerHTML + '<section class="panel"><div class="panel-body"><div class="note">Đang tải số liệu tổng quan từ SQLite…</div></div></section>';
+    return headerHTML + '<section class="panel">' + loadingBlock('Đang tải số liệu tổng quan cửa hàng…') + '</section>';
   }
 
   const d = apiState.dashboardData;
@@ -38,6 +38,40 @@ function dashboardView() {
   const methods = d.paymentBreakdown || [];
   const lowList = queues.lowStockProducts || [];
 
+  const series = d.series || [];
+  const revSpark = typeof rfSparklineSvg === 'function'
+    ? rfSparklineSvg(series.map((x) => Number(x.netRevenuePreTax ?? x.netRevenue) || 0), { stroke: '#0F766E', fill: 'rgba(15, 118, 110, 0.14)', ariaLabel: 'Xu hướng doanh thu' })
+    : '';
+  const profitSpark = typeof rfSparklineSvg === 'function'
+    ? rfSparklineSvg(series.map((x) => Number(x.grossProfit) || 0), { stroke: '#047857', fill: 'rgba(4, 120, 87, 0.14)', ariaLabel: 'Xu hướng lợi nhuận' })
+    : '';
+  const orderSpark = typeof rfSparklineSvg === 'function'
+    ? rfSparklineSvg(series.map((x) => Number(x.orderCount) || 0), { stroke: '#1D4ED8', fill: 'rgba(29, 78, 216, 0.12)', ariaLabel: 'Xu hướng số đơn' })
+    : '';
+  const healthyProducts = Math.max(0, Number(queues.activeProducts || 0) - Number(queues.lowStockCount || 0));
+  const lowOnlyCount = Math.max(0, Number(queues.lowStockCount || 0) - Number(queues.outOfStockCount || 0));
+  const stockBar = typeof rfStackedBarSvg === 'function'
+    ? rfStackedBarSvg([
+        { value: healthyProducts, color: '#0F766E' },
+        { value: lowOnlyCount, color: '#D97706' },
+        { value: Number(queues.outOfStockCount || 0), color: '#DC2626' },
+      ], { height: 9, ariaLabel: 'Phân bổ sức khỏe tồn kho' })
+    : '';
+  const fefoBar = typeof rfStackedBarSvg === 'function'
+    ? rfStackedBarSvg([
+        { value: Math.max(1, Number(queues.activeProducts || 0) - Number(queues.nearExpiryBatchCount || 0) - Number(queues.expiredBatchCount || 0)), color: '#047857' },
+        { value: Number(queues.nearExpiryBatchCount || 0), color: '#D97706' },
+        { value: Number(queues.expiredBatchCount || 0), color: '#DC2626' },
+      ], { height: 9, ariaLabel: 'Phân bổ hạn sử dụng FEFO' })
+    : '';
+  const opsBar = typeof rfStackedBarSvg === 'function'
+    ? rfStackedBarSvg([
+        { value: Number(queues.draftPurchases || 0), color: '#1D4ED8' },
+        { value: Number(queues.pendingAudits || 0), color: '#D97706' },
+        { value: Number(queues.pendingReturns || 0), color: '#DC2626' },
+      ], { height: 9, ariaLabel: 'Phân bổ chứng từ chờ duyệt' })
+    : '';
+
   return (
     headerHTML +
     stats([
@@ -46,32 +80,55 @@ function dashboardView() {
         money(summary.netRevenuePreTax ?? summary.netRevenue ?? 0),
         `Hôm nay: ${money(today.netRevenuePreTax ?? today.netRevenue ?? 0)} · VAT ròng: ${money(summary.netTax || 0)}`,
         'receipt',
+        { spark: revSpark },
       ],
       [
         `Lợi nhuận gộp (${days} ngày)`,
         money(summary.grossProfit || 0),
-        `Biên LN ${summary.grossMarginPct ?? 0}% · Giá vốn ${money(summary.netCogs || 0)}${summary.totalShrinkageLoss > 0 ? ` · Hao hụt kho ${money(summary.totalShrinkageLoss)}` : summary.nonRestockedReturnCogs > 0 ? ` · Hao hụt ${money(summary.nonRestockedReturnCogs)}` : ''}`,
+        `Biên LN ${summary.grossMarginPct ?? 0}% · Giá vốn ${money(summary.netCogs || 0)}${summary.totalShrinkageLoss > 0 ? ` · Hao hụt ${money(summary.totalShrinkageLoss)}` : ''}`,
         'chart',
+        { tone: 'green', spark: profitSpark },
       ],
       [
         `Tổng thu gồm VAT (${days} ngày)`,
         money(summary.netCollected ?? 0),
         `${number(summary.orderCount || 0)} đơn · Hoàn ${number(summary.returnCount || 0)} phiếu (−${money(summary.refundTotal || 0)})`,
         'cart',
+        { tone: 'blue', spark: orderSpark },
       ],
       [
-        'Mặt hàng đang kinh doanh',
-        number(queues.activeProducts || 0),
-        `Bán ròng ${number(summary.netQtyTotal || 0)} đv trong kỳ`,
-        'box',
-      ],
-      [
-        'Cảnh báo tồn tối thiểu',
+        'Cảnh báo tồn & FEFO',
         number(queues.lowStockCount || 0),
-        `${number(queues.outOfStockCount || 0)} hết hàng · Cần nhập bổ sung`,
+        `${number(queues.activeProducts || 0)} SKU bán · ${number(queues.outOfStockCount || 0)} hết hàng · ${number(queues.nearExpiryBatchCount || 0)} cận date`,
         'bell',
+        {
+          tone: Number(queues.lowStockCount || 0) > 0 ? 'amber' : 'green',
+          spark: typeof rfSparklineSvg === 'function'
+            ? rfSparklineSvg([Math.max(0, Number(queues.activeProducts || 1) - Number(queues.lowStockCount || 0)), Number(queues.lowStockCount || 0), Number(queues.nearExpiryBatchCount || 0), Number(queues.expiredBatchCount || 0)], { stroke: '#B45309', fill: 'rgba(180, 83, 9, 0.14)', ariaLabel: 'Phân bố cảnh báo tồn kho và FEFO' })
+            : '',
+        },
       ],
     ]) +
+    `<div class="dash-svg-strip">
+      <div class="dash-mini-card">
+        <div class="dash-mini-head"><span>Sức khỏe Tồn kho</span><span class="badge ${Number(queues.outOfStockCount || 0) > 0 ? 'red' : 'green'}"><i class="dot"></i>${number(queues.activeProducts || 0)} SKU</span></div>
+        <div class="dash-mini-val">${number(healthyProducts)} ổn định · ${number(queues.lowStockCount || 0)} cần nhập</div>
+        ${stockBar}
+        <div class="between"><small class="muted">${number(queues.outOfStockCount || 0)} hết hàng · Bán ròng ${number(summary.netQtyTotal || 0)} đv</small>${store.can('purchases') ? action('navigate', 'Gợi ý nhập →', '', 'ghost xs', 'data-page="purchases"') : ''}</div>
+      </div>
+      <div class="dash-mini-card">
+        <div class="dash-mini-head"><span>Rủi ro Hạn dùng (FEFO)</span><span class="badge ${Number(queues.expiredBatchCount || 0) > 0 ? 'red' : Number(queues.nearExpiryBatchCount || 0) > 0 ? 'yellow' : 'green'}"><i class="dot"></i>${number((queues.nearExpiryBatchCount || 0) + (queues.expiredBatchCount || 0))} lô</span></div>
+        <div class="dash-mini-val">${number(queues.nearExpiryBatchCount || 0)} cận date · ${number(queues.expiredBatchCount || 0)} hết hạn</div>
+        ${fefoBar}
+        <div class="between"><small class="muted">Giá trị rủi ro: <strong class="money">${money(d.nearExpirySummary?.atRiskCostValue || 0)}</strong></small>${store.can('inventory') ? action('navigate', 'Mở Kho FEFO →', '', 'ghost xs', 'data-page="inventory"') : ''}</div>
+      </div>
+      <div class="dash-mini-card">
+        <div class="dash-mini-head"><span>Hàng đợi Duyệt &amp; B2B</span><span class="badge ${Number(queues.totalAttentionCount || 0) > 0 ? 'yellow' : 'green'}"><i class="dot"></i>${number(queues.totalAttentionCount || 0)} việc</span></div>
+        <div class="dash-mini-val">${number(queues.draftPurchases || 0)} PO · ${number(queues.pendingAudits || 0)} kiểm kê · ${number(queues.pendingReturns || 0)} trả</div>
+        ${opsBar}
+        <div class="between"><small class="muted">Ưu tiên xử lý trong ca làm việc</small>${store.can('purchases') ? action('navigate', 'B2B Console →', '', 'ghost xs', 'data-page="purchases"') : ''}</div>
+      </div>
+    </div>` +
     `<div class="dashboard-grid">
       <section class="panel">
         <div class="panel-head">

@@ -3,22 +3,57 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Cổng nhà cung cấp RetailFlow</title>
+  <meta name="theme-color" content="#0f766e">
+  <title>RetailFlow · Cổng Nhà cung cấp B2B</title>
   <link rel="stylesheet" href="/portal.css">
   <script src="/portal.js" defer></script>
 </head>
 <body>
-  <header><h1>Cổng nhà cung cấp</h1><button id="logout" type="button" hidden>Đăng xuất</button></header>
-  <main>
-    <p id="feedback" role="status" aria-live="polite"></p>
-    <form id="login">
-      <h2>Đăng nhập đối tác</h2>
-      <label>Mật khẩu vận hành<input type="password" name="password" required autocomplete="current-password"></label>
-      <button type="submit">Đăng nhập</button>
+  <header class="portal-topbar">
+    <div class="portal-brand">
+      <svg width="32" height="32" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+        <rect width="32" height="32" rx="9" fill="#0F766E"/>
+        <path d="M8.5 11.5L16 7.5L23.5 11.5V16.5L16 20.5L8.5 16.5V11.5Z" fill="#5EEAD4" fill-opacity="0.24" stroke="#CCFBF1" stroke-width="1.6" stroke-linejoin="round"/>
+        <path d="M8.5 11.5L16 15.5L23.5 11.5" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M16 15.5V20.5" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round"/>
+        <path d="M10.5 22.8L16 25.5L21.5 22.8" stroke="#99F6E4" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <div>
+        <h1>RetailFlow</h1>
+        <small>CỔNG NHÀ CUNG CẤP B2B</small>
+      </div>
+    </div>
+    <button id="logout" class="btn-secondary" type="button" hidden>Đăng xuất</button>
+  </header>
+  <main class="portal-main">
+    <p id="feedback" class="portal-feedback" role="status" aria-live="polite"></p>
+    <form id="login" class="portal-login-shell">
+      <div class="portal-login-aside">
+        <span class="portal-kicker-dark">B2B SUPPLIER GATEWAY</span>
+        <h2>Cổng kết nối đối tác RetailFlow</h2>
+        <p>Tiếp nhận đơn đặt hàng (PO), xác nhận giao hàng theo lô/HSD (ASN), nộp hóa đơn điện tử và theo dõi đồng bộ B2B thời gian thực.</p>
+        <ul class="portal-login-bullets">
+          <li>Ký xác thực HMAC-SHA256 hai chiều &amp; tự động xoay khóa</li>
+          <li>Đối chiếu 3 bên PO · GRN · Hóa đơn chính xác từng lô</li>
+          <li>Giám sát hàng đợi đồng bộ &amp; xử lý DLQ có kiểm toán</li>
+        </ul>
+      </div>
+      <div class="portal-login-card">
+        <div class="portal-login-head">
+          <span class="portal-kicker">ĐĂNG NHẬP ĐỐI TÁC</span>
+          <h2>Xác thực vận hành</h2>
+          <p class="muted">Nhập mật khẩu vận hành do quản trị viên RetailFlow cung cấp.</p>
+        </div>
+        <label>Mật khẩu vận hành (*)<input type="password" name="password" required autocomplete="current-password" placeholder="Nhập mật khẩu cổng nhà cung cấp…"></label>
+        <button type="submit" class="btn-primary">Đăng nhập hệ thống</button>
+      </div>
     </form>
     <div id="workspace" hidden>
-      <nav aria-label="Điều hướng cổng nhà cung cấp"><button id="orders" type="button" class="active">Đơn đặt hàng</button><button id="outbox" type="button">Theo dõi đồng bộ</button></nav>
-      <section id="view" aria-label="Nội dung cổng nhà cung cấp"></section>
+      <nav class="portal-nav" aria-label="Điều hướng cổng nhà cung cấp">
+        <button id="orders" type="button" class="active">Đơn đặt hàng (PO)</button>
+        <button id="outbox" type="button">Theo dõi đồng bộ &amp; DLQ</button>
+      </nav>
+      <section id="view" class="portal-view-panel" aria-label="Nội dung cổng nhà cung cấp"></section>
     </div>
   </main>
 </body>

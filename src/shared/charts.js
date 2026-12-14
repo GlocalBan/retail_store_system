@@ -26,7 +26,7 @@ function mountCharts() {
   if (typeof window === 'undefined' || typeof window.Chart !== 'function') return;
 
   window.Chart.defaults.font.family = "'Be Vietnam Pro', system-ui, -apple-system, sans-serif";
-  window.Chart.defaults.color = '#64748b';
+  window.Chart.defaults.color = '#475569';
 
   for (const spec of pending) {
     const canvas = document.getElementById(spec.id);
@@ -65,25 +65,25 @@ function revenueTrendChart(
     id: canvasId,
     build(ctx) {
       const gradIndigo = ctx.createLinearGradient(0, 0, 0, 260);
-      gradIndigo.addColorStop(0, 'rgba(79, 70, 229, 0.22)');
-      gradIndigo.addColorStop(1, 'rgba(79, 70, 229, 0.0)');
+      gradIndigo.addColorStop(0, 'rgba(15, 118, 110, 0.22)');
+      gradIndigo.addColorStop(1, 'rgba(15, 118, 110, 0.0)');
 
       const gradTeal = ctx.createLinearGradient(0, 0, 0, 260);
-      gradTeal.addColorStop(0, 'rgba(13, 148, 136, 0.16)');
-      gradTeal.addColorStop(1, 'rgba(13, 148, 136, 0.0)');
+      gradTeal.addColorStop(0, 'rgba(4, 120, 87, 0.14)');
+      gradTeal.addColorStop(1, 'rgba(4, 120, 87, 0.0)');
 
       const datasets = [
         {
           label: 'Doanh thu thuần (trước VAT)',
           data: netRevenueData,
-          borderColor: '#4f46e5',
-          backgroundColor: isSinglePoint ? 'rgba(79, 70, 229, 0.78)' : gradIndigo,
+          borderColor: '#0f766e',
+          backgroundColor: isSinglePoint ? 'rgba(15, 118, 110, 0.85)' : gradIndigo,
           borderWidth: 2.4,
           fill: !isSinglePoint,
           tension: 0.32,
           pointRadius: series.length <= 14 ? 4 : 2.5,
           pointHoverRadius: 6,
-          pointBackgroundColor: '#4f46e5',
+          pointBackgroundColor: '#0f766e',
           pointBorderColor: '#ffffff',
           pointBorderWidth: 2,
           borderRadius: isSinglePoint ? 8 : 0,
@@ -94,15 +94,15 @@ function revenueTrendChart(
         datasets.push({
           label: 'Lợi nhuận gộp',
           data: grossProfitData,
-          borderColor: '#0d9488',
-          backgroundColor: isSinglePoint ? 'rgba(13, 148, 136, 0.78)' : gradTeal,
+          borderColor: '#047857',
+          backgroundColor: isSinglePoint ? 'rgba(4, 120, 87, 0.82)' : gradTeal,
           borderWidth: 2.2,
           borderDash: isSinglePoint ? [] : [5, 4],
           fill: !isSinglePoint,
           tension: 0.32,
           pointRadius: series.length <= 14 ? 3.5 : 2,
           pointHoverRadius: 5.5,
-          pointBackgroundColor: '#0d9488',
+          pointBackgroundColor: '#047857',
           pointBorderColor: '#ffffff',
           pointBorderWidth: 1.8,
           borderRadius: isSinglePoint ? 8 : 0,
@@ -158,7 +158,7 @@ function revenueTrendChart(
               grid: { display: false },
               border: { display: false },
               ticks: {
-                color: '#64748b',
+                color: '#475569',
                 font: { size: 11.5 },
                 maxRotation: 0,
                 autoSkip: true,
@@ -170,7 +170,7 @@ function revenueTrendChart(
               border: { display: false },
               grid: { color: '#eef2f7' },
               ticks: {
-                color: '#64748b',
+                color: '#475569',
                 font: { size: 11.5 },
                 maxTicksLimit: 5,
                 callback(val) {
@@ -202,7 +202,7 @@ function paymentDonutChart(methods = [], orderCount = 0, { id = '' } = {}) {
     return empty('Chưa có giao dịch thanh toán', 'Số liệu sẽ hiển thị sau khi phát sinh hóa đơn.', 'card');
   }
   const canvasId = id || `rf-donut-${_pendingChartConfigs.length + 1}`;
-  const payColors = { CASH: '#4f46e5', VIETQR: '#0d9488', CARD: '#f59e0b' };
+  const payColors = { CASH: '#0f766e', VIETQR: '#047857', CARD: '#f59e0b' };
   const enriched = methods.map((m) => ({
     ...m,
     color: m.color || payColors[m.method] || '#64748b',
@@ -283,7 +283,7 @@ function categoryBarChart(categories = [], { id = '' } = {}) {
   }
   const topCats = categories.slice(0, 8);
   const canvasId = id || `rf-catbar-${_pendingChartConfigs.length + 1}`;
-  const palette = ['#4f46e5', '#0d9488', '#0284c7', '#7c3aed', '#d97706', '#059669', '#e11d48', '#475569'];
+  const palette = ['#0f766e', '#047857', '#0284c7', '#7c3aed', '#d97706', '#059669', '#e11d48', '#475569'];
 
   _pendingChartConfigs.push({
     id: canvasId,
@@ -332,7 +332,7 @@ function categoryBarChart(categories = [], { id = '' } = {}) {
             border: { display: false },
             grid: { color: '#eef2f7' },
             ticks: {
-              color: '#64748b',
+              color: '#475569',
               font: { size: 11 },
               maxTicksLimit: 5,
               callback(val) {
