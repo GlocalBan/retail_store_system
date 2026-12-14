@@ -9,9 +9,9 @@
   position: relative;
   overflow: hidden;
   background:
-    radial-gradient(ellipse at 85% 15%, rgba(79, 70, 229, 0.38) 0%, transparent 55%),
-    radial-gradient(ellipse at 15% 88%, rgba(13, 148, 136, 0.25) 0%, transparent 50%),
-    #0f1b33;
+    radial-gradient(ellipse at 85% 12%, rgba(20, 184, 166, 0.26) 0%, transparent 54%),
+    radial-gradient(ellipse at 12% 90%, rgba(15, 118, 110, 0.34) 0%, transparent 52%),
+    #0b2226;
   padding: 56px 9%;
   display: flex;
   flex-direction: column;
@@ -24,6 +24,12 @@
 }
 .login-story .logo {
   margin-bottom: 34px;
+}
+.login-story .logo strong {
+  color: #ffffff;
+}
+.login-story .logo small {
+  color: #99f6e4;
 }
 .login-kicker {
   display: inline-block;
@@ -71,8 +77,8 @@
   width: 38px;
   height: 38px;
   border-radius: 9px;
-  background: rgba(99, 102, 241, 0.22);
-  color: #a5b4fc;
+  background: rgba(94, 234, 212, 0.16);
+  color: #5eead4;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -101,7 +107,9 @@
   align-items: center;
   justify-content: center;
   padding: 40px 32px;
-  background: #f8fafc;
+  background-color: #f4f6f9;
+  background-image: radial-gradient(rgba(15, 23, 42, 0.075) 1px, transparent 1px);
+  background-size: 20px 20px;
 }
 .login-form {
   width: 500px;
@@ -110,7 +118,7 @@
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 30px 28px 24px;
-  box-shadow: var(--shadow-md);
+  box-shadow: var(--shadow-modal);
 }
 .login-form-mobile-logo {
   display: none;
@@ -170,8 +178,8 @@
 }
 .role-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 10px;
+  grid-template-columns: 1fr;
+  gap: 7px;
 }
 .role-card {
   display: flex;
@@ -212,8 +220,8 @@
   flex-shrink: 0;
 }
 .role-indigo .role-card-icon {
-  background: #eef2ff;
-  color: #4f46e5;
+  background: var(--primary-soft);
+  color: #0f766e;
 }
 .role-teal .role-card-icon {
   background: #f0fdfa;
@@ -261,7 +269,7 @@
   margin-top: 4px;
 }
 .login-footer {
-  color: #94a3b8;
+  color: var(--muted);
   text-align: center;
   font-size: 11px;
   margin-top: 20px;
@@ -274,9 +282,9 @@ dialog {
   border-radius: 14px;
   width: 580px;
   max-width: calc(100vw - 28px);
-  max-height: 90vh;
+  max-height: calc(100vh - 40px);
   color: var(--ink);
-  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.25);
+  box-shadow: var(--shadow-modal);
 }
 dialog.wide-modal {
   width: 840px;
@@ -338,25 +346,25 @@ dialog[open] > form {
 /* Payment Modal */
 .payment-total {
   text-align: center;
-  background: #eef2ff;
-  border: 1px solid #c7d2fe;
-  border-radius: 11px;
-  padding: 18px;
-  margin-bottom: 18px;
-  color: #4338ca;
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  border-radius: 12px;
+  padding: 16px;
+  margin-bottom: 16px;
+  color: var(--primary);
   font-size: 12px;
   font-weight: 600;
 }
 .payment-total b {
   display: block;
-  color: #312e81;
+  color: var(--primary-active);
   font-size: 28px;
   margin-top: 6px;
   letter-spacing: -0.025em;
 }
 .payment-methods {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
   gap: 10px;
   margin-bottom: 18px;
 }
@@ -374,7 +382,7 @@ dialog[open] > form {
   font-weight: 600;
 }
 .payment-methods button.active {
-  background: #eef2ff;
+  background: var(--primary-soft);
   border-color: var(--primary);
   color: var(--primary);
 }
@@ -395,13 +403,13 @@ dialog[open] > form {
   color: #334155;
 }
 .cash-quick button:hover {
-  background: #eef2ff;
+  background: var(--primary-soft);
   border-color: var(--primary);
   color: var(--primary);
 }
 .numpad {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
   gap: 7px;
   margin-top: 12px;
 }
@@ -415,7 +423,7 @@ dialog[open] > form {
   font-weight: 600;
 }
 .numpad button:hover {
-  background: #eef2ff;
+  background: var(--primary-soft);
 }
 
 /* Receipt Preview */

@@ -40,9 +40,9 @@ function inventoryView() {
     ['stock', 'Tồn kho hiện tại'],
     [
       'near-expiry',
-      `Hàng cận date & Hủy hàng${nearSummary.expiredCount || nearSummary.nearExpiryCount ? ` (${(nearSummary.expiredCount || 0) + (nearSummary.nearExpiryCount || 0)})` : ''}`,
+      `Cận date & Hủy${nearSummary.expiredCount || nearSummary.nearExpiryCount ? ` (${(nearSummary.expiredCount || 0) + (nearSummary.nearExpiryCount || 0)})` : ''}`,
     ],
-    ['movements', 'Thẻ kho (LichSuTonKho)'],
+    ['movements', 'Thẻ kho'],
     ['transfers', 'Điều chuyển kho'],
     [
       'audits',
@@ -92,12 +92,16 @@ function inventoryView() {
               <div class="product-thumb">${productImage(item, 'product-thumb-img')}</div>
               <div>
                 <strong>${e(item.name)}</strong>
-                <div class="sub">${e(item.categoryName)} · ${e(item.unitName)}</div>
+                <div class="sub">${e(typeof stripRawEmoji === "function" ? stripRawEmoji(item.categoryName) : item.categoryName)} · ${e(item.unitName)}</div>
               </div>
             </div>
           </td>
           <td><code>${e(item.sku)}</code></td>
-          <td class="${!isBlindLocked && (item.isLowStock || item.isOutOfStock) ? 'negative' : 'name'}">${isBlindLocked ? '<span class="badge blue">Đang kiểm mù</span>' : `<strong>${number(item.stockQty)}</strong> ${e(item.unitName)}`}</td>
+          <td class="${!isBlindLocked && (item.isLowStock || item.isOutOfStock) ? 'negative' : 'name'}">${isBlindLocked ? '<span class="badge blue">Đang kiểm mù</span>' : (() => {
+            const pct = item.isOutOfStock ? 0 : Math.min(100, Math.max(6, Math.round((Number(item.stockQty || 0) / Math.max(1, Number(item.minStock || 10) * 3)) * 100)));
+            const cls = item.isOutOfStock || item.isLowStock ? 'is-low' : pct < 50 ? 'is-warn' : '';
+            return `<div><strong>${number(item.stockQty)}</strong> ${e(item.unitName)}</div><div class="stock-micro"><div class="stock-micro-fill ${cls}" style="width:${pct}%"></div></div>`;
+          })()}</td>
           <td>${number(item.minStock)}</td>
           ${
             canViewCost

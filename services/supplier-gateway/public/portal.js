@@ -167,14 +167,62 @@ function setActiveNav(id) {
   }
 }
 
+function portalEmpty(title, subtitle) {
+  const wrap = el('div', '', { class: 'portal-empty' });
+  wrap.innerHTML = '<svg width="64" height="64" viewBox="0 0 80 80" fill="none" aria-hidden="true"><rect x="16" y="16" width="48" height="48" rx="12" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1.5"/><path d="M29 33l11-6 11 6v14l-11 6-11-6V33Z" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.75" stroke-linejoin="round"/><path d="M29 33l11 6 11-6M40 39v14" stroke="#0F766E" stroke-width="1.5" stroke-linecap="round"/></svg>';
+  wrap.append(el('strong', title), el('p', subtitle, { class: 'muted' }));
+  return wrap;
+}
+
+function orderStepper(item) {
+  const wrap = el('div', '', { class: 'portal-stepper', role: 'list', 'aria-label': 'Tiến độ xử lý đơn hàng' });
+  const hasAsn = (item.asns || []).length > 0;
+  const hasInv = (item.asns || []).some((a) => Boolean(a.invoice));
+  const agreed = item.status === 'AGREED' || hasAsn;
+  const steps = [
+    ['Nhận PO', 'done'],
+    ['Xác nhận', agreed ? 'done' : item.status === 'AWAITING_SUPPLIER' ? 'active' : ''],
+    ['Giao hàng ASN', hasAsn ? 'done' : agreed ? 'active' : ''],
+    ['Hóa đơn & Đối chiếu', hasInv ? 'done' : hasAsn ? 'active' : ''],
+  ];
+  steps.forEach(([label, state], idx) => {
+    const node = el('div', '', { class: 'portal-step ' + state, role: 'listitem' });
+    node.append(el('span', state === 'done' ? '✓' : String(idx + 1), { class: 'step-dot' }), el('span', label));
+    wrap.append(node);
+  });
+  return wrap;
+}
+
 async function orderList() {
   setActiveNav('orders');
   const callId = ++viewRequest;
   const { items } = await request('/api/orders');
   if (callId !== viewRequest) return;
-  view.replaceChildren(el('h2', 'Đơn đặt hàng'), items.length ? table(['Chi nhánh', 'PO', 'Phiên bản', 'Trạng thái'], items.map((order) => [
-    order.branchId, button(order.purchaseId, () => orderDetail(order)), order.revision, statusPill(order.status),
-  ])) : el('p', 'Chưa nhận đơn đặt hàng nào.', { class: 'muted' }));
+  const head = el('div', '', { class: 'portal-view-head' });
+  const refreshBtn = button('Làm mới', orderList);
+  refreshBtn.className = 'btn-secondary';
+  head.append(el('h2', 'Đơn đặt hàng (PO)'), refreshBtn);
+  const kpis = el('div', '', { class: 'kpis' });
+  const statsList = [
+    ['Tổng đơn PO', items.length, ''],
+    ['Chờ phản hồi', items.filter((o) => o.status === 'AWAITING_SUPPLIER').length, 'is-warn'],
+    ['Đã thống nhất', items.filter((o) => o.status === 'AGREED').length, 'is-ok'],
+    ['Đã hủy', items.filter((o) => o.status === 'CANCELLED').length, 'is-danger'],
+  ];
+  for (const [label, val, cls] of statsList) {
+    const box = el('div', '', { class: 'kpi ' + cls });
+    box.append(el('small', label), el('strong', String(val)));
+    kpis.append(box);
+  }
+  view.replaceChildren(
+    head,
+    kpis,
+    items.length
+      ? table(['Chi nhánh', 'Mã PO', 'Phiên bản', 'Trạng thái'], items.map((order) => [
+          order.branchId, button(order.purchaseId, () => orderDetail(order)), el('span', 'v' + order.revision, { class: 'num' }), statusPill(order.status),
+        ]))
+      : portalEmpty('Chưa nhận đơn đặt hàng nào', 'Các đơn PO từ hệ thống RetailFlow ERP sẽ xuất hiện tại đây.'),
+  );
 }
 
 async function orderDetail(order) {
@@ -186,10 +234,26 @@ async function orderDetail(order) {
     await request(path + '/' + kind, payload);
     await orderDetail(order);
   };
-  view.replaceChildren(el('h2', item.purchaseId + ' · ' + item.branchId),
-    el('p', labels[item.status] + ' · ' + item.correlationId + ' · Lần ' + item.revision, { class: 'muted' }),
-    button('Làm mới PO', () => orderDetail(order)),
-    table(['Sản phẩm', 'Số lượng', 'Đơn giá VND'], item.items.map((row) => [row.productName || row.productId, row.qty, amount.format(row.unitCost)])));
+  const head = el('div', '', { class: 'portal-view-head' });
+  const titleWrap = el('div');
+  titleWrap.append(el('h2', item.purchaseId + ' · ' + item.branchId), el('p', item.correlationId + ' · Phiên bản ' + item.revision, { class: 'muted' }));
+  const actWrap = el('div', '', { class: 'replay-inline' });
+  const backBtn = button('← Danh sách PO', orderList);
+  backBtn.className = 'btn-secondary';
+  actWrap.append(statusPill(item.status), backBtn);
+  head.append(titleWrap, actWrap);
+  const refBtn = button('Làm mới PO', () => orderDetail(order));
+  refBtn.className = 'btn-secondary';
+  view.replaceChildren(
+    head,
+    refBtn,
+    orderStepper(item),
+    table(['Sản phẩm', 'Số lượng', 'Đơn giá (₫)'], item.items.map((row) => [
+      row.productName || row.productId,
+      el('span', amount.format(row.qty), { class: 'num' }),
+      el('span', amount.format(row.unitCost) + ' ₫', { class: 'num' }),
+    ])),
+  );
   if (item.status === 'AWAITING_SUPPLIER') {
     for (const [action, label] of [['ACCEPT', 'Xác nhận giao đủ'], ['COUNTER', 'Đề xuất lại'], ['REJECT', 'Từ chối PO']]) {
       view.append(responseForm(item, action, label, save));
@@ -225,8 +289,8 @@ async function outbox() {
     dlq: items.filter((r) => r.status === 'DEAD_LETTER').length,
   };
   const kpis = el('div', '', { class: 'kpis' });
-  for (const [label, val] of [['Hoạt động / Đã giao', counts.delivered], ['Chờ gửi / Đang gửi', counts.pending], ['Đang thử lại', counts.retrying], ['Cần xử lý (DLQ)', counts.dlq]]) {
-    const box = el('div', '', { class: 'kpi' });
+  for (const [label, val, cls] of [['Hoạt động / Đã giao', counts.delivered, 'is-ok'], ['Chờ gửi / Đang gửi', counts.pending, ''], ['Đang thử lại', counts.retrying, 'is-warn'], ['Cần xử lý (DLQ)', counts.dlq, counts.dlq > 0 ? 'is-danger' : '']]) {
+    const box = el('div', '', { class: 'kpi ' + cls });
     box.append(el('small', label), el('strong', String(val)));
     kpis.append(box);
   }
@@ -252,7 +316,11 @@ async function outbox() {
     });
     return f;
   };
-  view.replaceChildren(el('h2', 'Theo dõi đồng bộ'), kpis, button('Làm mới', outbox), items.length ?
+  const head = el('div', '', { class: 'portal-view-head' });
+  const refBtn = button('Làm mới', outbox);
+  refBtn.className = 'btn-secondary';
+  head.append(el('h2', 'Theo dõi đồng bộ & DLQ'), refBtn);
+  view.replaceChildren(head, kpis, items.length ?
     table(['Mã liên kết', 'Sự kiện', 'Lần gửi', 'Trạng thái', 'Thao tác'], items.map((row) => [
       row.correlationId, row.eventType, row.attempts,
       (() => {
@@ -262,7 +330,7 @@ async function outbox() {
         return wrap;
       })(),
       replayCell(row),
-    ])) : el('p', 'Chưa có sự kiện gửi đi.', { class: 'muted' }));
+    ])) : portalEmpty('Hàng đợi đồng bộ sạch', 'Chưa phát sinh sự kiện gửi đi hoặc lỗi cần xử lý.'));
 }
 
 login.addEventListener('submit', async (event) => {
@@ -273,7 +341,8 @@ login.addEventListener('submit', async (event) => {
     ({ token } = await request('/api/auth/login', { password }));
     login.hidden = true;
     workspace.hidden = logout.hidden = false;
-    await orderList();
+    if (window.location.hash === '#outbox') await outbox();
+    else await orderList();
     message('');
   } catch (error) {
     message(error.message, true);
@@ -281,8 +350,16 @@ login.addEventListener('submit', async (event) => {
 });
 
 for (const [id, handler] of [['orders', orderList], ['outbox', outbox]]) {
-  document.querySelector('#' + id).addEventListener('click', () => handler().catch((error) => message(error.message, true)));
+  document.querySelector('#' + id).addEventListener('click', () => {
+    if (window.location.hash !== '#' + id) history.replaceState(null, '', '#' + id);
+    handler().catch((error) => message(error.message, true));
+  });
 }
+window.addEventListener('hashchange', () => {
+  if (!token) return;
+  const run = window.location.hash === '#outbox' ? outbox : orderList;
+  run().catch((error) => message(error.message, true));
+});
 logout.addEventListener('click', async () => {
   try { await request('/api/auth/logout', {}); } catch { /* The local session still ends when offline. */ } finally {
     signedOut();

@@ -18,7 +18,7 @@ function auditLogsView() {
         <div class="sub"><code>${e(log.actor_username)}</code> · ${e(log.actor_role)}</div>
       </td>
       <td>${badge(e(log.action), actionColor)}</td>
-      <td><code>${e(log.entity_type)}${log.entity_id ? ` #${e(log.entity_id)}` : ''}</code></td>
+      <td><span class="badge blue">${e(log.entity_type)}</span>${log.entity_id ? ` <code>#${e(log.entity_id)}</code>` : ''}</td>
       <td style="white-space:normal;max-width:460px">${e(log.detail)}</td>
     </tr>`;
   });
@@ -57,7 +57,7 @@ function auditLogsView() {
       'QUẢN TRỊ HỆ THỐNG / NHẬT KÝ KIỂM TOÁN',
       'Nhật ký kiểm toán bất biến (Audit Log)',
       'Ghi nhận tự động mọi thao tác nhạy cảm: đăng nhập, đổi mật khẩu, tạo/sửa/khóa nhân viên và thay đổi THAM_SO (BR-07).',
-      exportBtns + action('audit-refresh', 'Tải lại nhật ký', 'clock', 'primary'),
+      exportBtns + action('audit-refresh', 'Tải lại nhật ký', 'refresh', 'primary'),
     ) +
     `<section class="panel">
       <div class="panel-head">
@@ -82,7 +82,7 @@ function auditLogsView() {
       ${apiState.auditLogError ? `<div class="panel-body"><div class="note" style="background:#fef2f2;color:#991b1b;border:1px solid #fecaca" role="alert">${e(apiState.auditLogError)}</div></div>` : ''}
       ${apiState.loading.auditLogs && !apiState.auditLogsLoaded ? loadingBlock('Đang tải nhật ký kiểm toán…') : table(['Thời gian', 'Người thực hiện', 'Hành động', 'Đối tượng', 'Chi tiết thao tác'], rows)}
       <div class="table-foot">
-        <span>${data.total ? `${startIdx}–${endIdx}` : '0'} / ${number(data.total)} bản ghi</span>
+        <span class="table-foot-meta">Trang <strong>${current} / ${totalPages}</strong> · Tổng <strong>${number(data.total)}</strong> bản ghi${data.total ? ` (${startIdx}–${endIdx})` : ''}</span>
         <div class="row gap8">
           ${action('audit-paginate', '← Trước', '', 'small', `data-delta="-1" aria-label="Trang trước" ${current <= 1 ? 'disabled' : ''}`)}
           <span>Trang ${current} / ${totalPages}</span>

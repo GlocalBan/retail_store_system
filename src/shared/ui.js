@@ -6,10 +6,10 @@ function getNotyf() {
   if (_notyfInstance) return _notyfInstance;
   if (typeof window !== 'undefined' && typeof window.Notyf === 'function') {
     _notyfInstance = new window.Notyf({
-      duration: 3800,
+      duration: 2800,
       ripple: false,
       dismissible: true,
-      position: { x: 'right', y: 'bottom' },
+      position: { x: 'right', y: 'top' },
       types: [
         {
           type: 'success',
@@ -135,12 +135,11 @@ function paginate(list, key) {
   const totalSuffix = meta?.hasMore && effectiveTotal <= baseIndex + list.length ? '+' : '';
   return {
     items: list.slice((current - 1) * size, current * size),
-    foot: '<div class="table-foot"><span>' +
-      (list.length ? `${startRow}–${endRow}` : '0') +
-      ` / ${number(effectiveTotal)}${totalSuffix} kết quả</span>` +
-      '<div class="row gap8">' +
+    foot: '<div class="table-foot"><span class="table-foot-meta">' +
+      `Trang <strong>${globalPage} / ${globalTotalPages}${totalSuffix}</strong> · Tổng <strong>${number(effectiveTotal)}${totalSuffix}</strong> bản ghi` +
+      (list.length ? ` (${startRow}–${endRow})` : '') +
+      '</span><div class="row gap8">' +
       action('paginate', '← Trước', '', 'small', `data-key="${key}" data-delta="-1" aria-label="Trang trước" ${hasPrev ? '' : 'disabled'}`) +
-      `<span>Trang ${globalPage} / ${globalTotalPages}${totalSuffix}</span>` +
       action('paginate', 'Sau →', '', 'small', `data-key="${key}" data-delta="1" aria-label="Trang sau" ${hasNext ? '' : 'disabled'}`) +
       '</div></div>',
   };

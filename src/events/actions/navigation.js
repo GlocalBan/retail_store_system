@@ -67,6 +67,11 @@ function handleNavigationAction(a) {
       break;
     }
 
+    case 'mobile-menu-close':
+      $('.sidebar')?.classList.remove('open');
+      document.body.classList.remove('menu-open');
+      break;
+
     case 'toggle-sidebar': {
       setSidebarCollapsed(!sidebarCollapsed);
       const toggleBtn = $('[data-action="toggle-sidebar"]');

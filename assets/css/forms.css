@@ -43,11 +43,17 @@
 .date-filter {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  color: #475569;
+  gap: 6px;
+  color: var(--muted);
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.date-filter > span {
+  white-space: nowrap;
 }
 .date-filter input {
-  width: 142px;
+  width: 134px;
+  min-width: 130px;
 }

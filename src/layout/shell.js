@@ -28,6 +28,7 @@ function renderBreadcrumb() {
 function shell() {
   const u = store.user;
   if (!u) {
+    document.body.classList.remove('pos-mode');
     loginScreen();
     return;
   }
@@ -41,7 +42,7 @@ function shell() {
     .join('')
     .toUpperCase();
 
-  $('#root').innerHTML = `<div class="sidebar-backdrop" data-action="mobile-menu" aria-hidden="true"></div>
+  $('#root').innerHTML = `<div class="sidebar-backdrop" data-action="mobile-menu-close" aria-hidden="true"></div>
   <aside class="sidebar" aria-label="Menu điều hướng chính">
     <div class="sidebar-brand">
       ${logo()}
@@ -49,13 +50,6 @@ function shell() {
     </div>
     <nav class="sidebar-nav">${buildSidebarNav()}</nav>
     <div class="sidebar-bottom">
-      <div class="sidebar-note">
-        ${icon('shield')}
-        <div>
-          <strong>Phiên bảo mật RBAC</strong>
-          <p>Vai trò: ${e(roleShort)} · ${e((u.permissions || []).length || (ACCESS[u.role] || []).length)} quyền đang kích hoạt.</p>
-        </div>
-      </div>
       <div class="sidebar-user">
         <div class="avatar">${e(initials)}</div>
         <div class="sidebar-user-meta">
@@ -63,7 +57,6 @@ function shell() {
           <small>${e(ROLES[u.role] || u.role)}</small>
         </div>
         <div class="sidebar-user-actions">
-          ${ib('open-profile', 'user', 'Hồ sơ cá nhân')}
           ${ib('open-change-password', 'key', 'Đổi mật khẩu')}
           ${ib('logout', 'logout', 'Đăng xuất')}
         </div>
@@ -78,16 +71,17 @@ function shell() {
       </div>
       <div class="global-search">
         ${icon('search')}
-        <input id="global-search" placeholder="Tìm màn hình, sản phẩm, hóa đơn…" aria-label="Tìm kiếm toàn hệ thống" autocomplete="off">
-        <span class="key">/</span>
+        <input id="global-search" placeholder="Tìm nhanh màn hình, SP…" aria-label="Tìm kiếm toàn hệ thống" autocomplete="off">
+        <span class="key">Ctrl+K</span>
         <div id="global-results" hidden></div>
       </div>
       <div class="topbar-right">
         ${branchScopeControl()}
-        <span class="badge green"><i class="dot"></i>${e(roleShort)}</span>
+        <span id="topbar-shift-pill" class="topbar-shift-pill" hidden></span>
+        <span class="badge teal"><i class="dot"></i>${e(roleShort)}</span>
         ${ib('notifications', 'bell', 'Thông báo cửa hàng')}
         ${ib('open-profile', 'user', 'Hồ sơ cá nhân')}
-        ${ib('open-change-password', 'key', 'Đổi mật khẩu')}
+        ${ib('logout', 'logout', 'Đăng xuất')}
         <div class="topbar-user">
           <div class="avatar">${e(u.username.slice(0, 2).toUpperCase())}</div>
           <div>
@@ -151,8 +145,26 @@ function navigate(target, options = {}) {
   if (!options.fromHash && getRouteFromHash() !== page) {
     window.location.hash = `#/${page}`;
   }
+  document.body.classList.toggle('pos-mode', page === 'pos');
+  $$('.nav-item').forEach((n) => {
+    const active = n.dataset.page === page;
+    n.classList.toggle('active', active);
+    n.setAttribute('aria-current', active ? 'page' : 'false');
+  });
   const bc = $('#topbar-breadcrumb');
   if (bc) bc.innerHTML = renderBreadcrumb();
+  const shiftPill = $('#topbar-shift-pill');
+  if (shiftPill) {
+    if (store.hasPermission('SHIFT_MANAGE') && apiState.currentShiftLoaded) {
+      const s = apiState.currentShift;
+      shiftPill.hidden = false;
+      shiftPill.className = 'topbar-shift-pill ' + (s ? 'open' : 'closed');
+      shiftPill.innerHTML = '<i class="dot"></i>' + (s ? 'Ca mở · ' + e(s.id) : 'Chưa mở ca');
+    } else {
+      shiftPill.innerHTML = '';
+      shiftPill.hidden = true;
+    }
+  }
   if (page === 'products') {
     loadCatalogMeta();
     loadProductsData(true);
@@ -224,8 +236,26 @@ function render() {
   $('#content').innerHTML =
     viewFn() +
     `<footer class="footer">RetailFlow · Quản lý cửa hàng bán lẻ &nbsp;·&nbsp; ${e(store.data.settings.name)}</footer>`;
+  document.body.classList.toggle('pos-mode', page === 'pos');
+  $$('.nav-item').forEach((n) => {
+    const active = n.dataset.page === page;
+    n.classList.toggle('active', active);
+    n.setAttribute('aria-current', active ? 'page' : 'false');
+  });
   const bc = $('#topbar-breadcrumb');
   if (bc) bc.innerHTML = renderBreadcrumb();
+  const shiftPill = $('#topbar-shift-pill');
+  if (shiftPill) {
+    if (store.hasPermission('SHIFT_MANAGE') && apiState.currentShiftLoaded) {
+      const s = apiState.currentShift;
+      shiftPill.hidden = false;
+      shiftPill.className = 'topbar-shift-pill ' + (s ? 'open' : 'closed');
+      shiftPill.innerHTML = '<i class="dot"></i>' + (s ? 'Ca mở · ' + e(s.id) : 'Chưa mở ca');
+    } else {
+      shiftPill.innerHTML = '';
+      shiftPill.hidden = true;
+    }
+  }
   if (typeof hydrateIcons === 'function') hydrateIcons();
   if (typeof mountCharts === 'function') mountCharts();
   if (focused) {

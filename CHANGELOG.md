@@ -7,6 +7,7 @@
 - Đồng bộ hệ thống design token cho ERP và Cổng nhà cung cấp đạt tương phản WCAG 2.2 AA, chuẩn hóa `:focus-visible`, `tabular-nums`, vùng thông báo `aria-live`, empty/loading skeleton và sửa tràn khung ở `1440px` / `1024px` / `768px`.
 - Tăng tốc thu ngân POS với gợi ý phím tắt (`F2`, `Enter`, `F4`, `F8`, `Ctrl+K`), giữ focus quét mã, nhãn truy cập trên bộ đếm số lượng, khóa chống gửi lặp `Pending` và thông báo tiếng Việt rõ ràng khi gặp `503` / `409` / xung đột tồn kho mà vẫn giữ nguyên giỏ.
 - Hợp nhất **Trung tâm B2B** gồm KPI hàng đợi, trạng thái mạch Circuit Breaker và xoay khóa ẩn bí mật, vòng đời đơn mua 6 bước, trạng thái `IN_PROGRESS`, gửi lại DLQ có ghi nhận lý do, cùng các luồng phân trang `>200` dòng, tạo PO nháp từ gợi ý nhập hàng, lịch sử thanh toán công nợ và xuất nhật ký CSV/JSON.
+- Đại tu thẩm mỹ toàn bộ 8 bề mặt ERP và Cổng nhà cung cấp theo hệ thống **Modern Retail Precision** (`Deep Retail Teal`, `src/shared/icons.js` SVG logomark/line-icon/empty-state không phụ thuộc CDN, bỏ emoji thô): Sidebar Rail nhóm 4 khu vực kèm mobile drawer/scrim, Sticky 56px Command Bar, Dashboard bổ sung sparkline & thanh tổng quan SVG nội tuyến, POS Split-Screen khóa khung hình với chân giỏ cố định và chip tiền mặt VND nhanh, thẻ đối tác B2B + Stepper 6 bước ngang + đối chiếu 3 bên, thanh phân tích tuổi nợ AP Aging + timeline lịch sử chi, micro-bar tồn kho và Cổng nhà cung cấp đồng bộ 1:1.
 
 ### Wave 2B · Nhật ký, nhập hàng và bảo trì
 

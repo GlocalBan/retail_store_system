@@ -153,7 +153,44 @@ function purchasesView() {
   if (purchasesTab === 'payables') {
     const payables = apiState.payables || [];
     const pp = paginate(payables, 'payables');
-    tabContent = `<section class="panel">
+    const todayYmd = todayVnYmd();
+    const aging = { current: 0, dueSoon: 0, over15: 0, overLate: 0, cCount: 0, sCount: 0, o15Count: 0, olCount: 0 };
+    for (const ap of payables) {
+      const bal = Number(ap.balanceAmount || 0);
+      if (bal <= 0) continue;
+      const diff = ap.dueDate
+        ? Math.round((Date.parse(String(ap.dueDate).slice(0, 10) + 'T00:00:00Z') - Date.parse(todayYmd + 'T00:00:00Z')) / 86400000)
+        : 30;
+      if (diff < -15) { aging.overLate += bal; aging.olCount += 1; }
+      else if (diff < 0) { aging.over15 += bal; aging.o15Count += 1; }
+      else if (diff <= 3) { aging.dueSoon += bal; aging.sCount += 1; }
+      else { aging.current += bal; aging.cCount += 1; }
+    }
+    const agingBar = typeof rfStackedBarSvg === 'function'
+      ? rfStackedBarSvg([
+          { value: aging.current, color: '#0F766E' },
+          { value: aging.dueSoon, color: '#D97706' },
+          { value: aging.over15, color: '#EA580C' },
+          { value: aging.overLate, color: '#DC2626' },
+        ], { height: 10, ariaLabel: 'Phân bổ tuổi nợ nhà cung cấp' })
+      : '';
+    const agingCard = `<div class="aging-card">
+      <div class="between wrap">
+        <div>
+          <h3>Phân tích tuổi nợ phải trả (AP Aging)</h3>
+          <p class="sub">Phân bổ dư nợ còn lại theo hạn thanh toán thực tế</p>
+        </div>
+        <strong class="money">${money(paySum.totalBalance || 0)}</strong>
+      </div>
+      <div class="mt8">${agingBar}</div>
+      <div class="aging-buckets">
+        <div class="aging-bucket"><span class="aging-swatch" style="background:#0F766E"></span><div><span>Trong hạn (${number(aging.cCount)})</span><span class="aging-val">${money(aging.current)}</span></div></div>
+        <div class="aging-bucket"><span class="aging-swatch" style="background:#D97706"></span><div><span>Sắp đến hạn ≤3n (${number(aging.sCount)})</span><span class="aging-val">${money(aging.dueSoon)}</span></div></div>
+        <div class="aging-bucket"><span class="aging-swatch" style="background:#EA580C"></span><div><span>Quá hạn 1–15n (${number(aging.o15Count)})</span><span class="aging-val">${money(aging.over15)}</span></div></div>
+        <div class="aging-bucket"><span class="aging-swatch" style="background:#DC2626"></span><div><span>Quá hạn &gt;15n (${number(aging.olCount)})</span><span class="aging-val negative">${money(aging.overLate)}</span></div></div>
+      </div>
+    </div>`;
+    tabContent = agingCard + `<section class="panel">
       <div class="panel-head">
         <div>
           <h2>Công nợ phải trả Nhà cung cấp (AP · ${number(payables.length)})</h2>
@@ -518,17 +555,13 @@ async function payableDetailModal(payableId) {
       </div>
       <h3>Lịch sử thanh toán (${number(payments.length)} đợt)</h3>
       ${payments.length
-        ? table(
-            ['Thời gian', 'Phương thức', 'Mã tham chiếu', 'Số tiền', 'Người ghi nhận', 'Ghi chú'],
-            payments.map((p) => `<tr>
-              <td>${date(p.createdAt)}</td>
-              <td>${e(p.paymentMethod === 'BANK_TRANSFER' ? 'Chuyển khoản' : p.paymentMethod === 'CASH' ? 'Tiền mặt' : p.paymentMethod)}</td>
-              <td><code>${e(p.paymentRef || '—')}</code></td>
-              <td class="money positive"><strong>${money(p.amount)}</strong></td>
-              <td>${e(p.actorName || '—')}</td>
-              <td class="wrap-cell">${e(p.note || '—')}</td>
-            </tr>`),
-          )
+        ? `<div class="payment-timeline">${payments.map((p) => `<div class="payment-timeline-item">
+            <div class="between wrap">
+              <div><strong>${e(p.paymentMethod === 'BANK_TRANSFER' ? 'Chuyển khoản ngân hàng' : p.paymentMethod === 'CASH' ? 'Tiền mặt tại quầy' : p.paymentMethod)}</strong> · <code>${e(p.paymentRef || '—')}</code></div>
+              <strong class="money positive">+${money(p.amount)}</strong>
+            </div>
+            <div class="sub">${date(p.createdAt)} · Người ghi nhận: <strong>${e(p.actorName || '—')}</strong>${p.note ? ' · ' + e(p.note) : ''}</div>
+          </div>`).join('')}</div>`
         : empty('Chưa phát sinh thanh toán', 'Chứng từ này chưa có đợt chi tiền nào.', 'cash')}
     </div>
     <div class="modal-footer">
@@ -563,19 +596,25 @@ function b2bReplayModal(eventId, correlationId = '') {
 
 function b2bLifecycleSteps(po) {
   const st = po.status;
+  const isCancelled = st === 'Cancelled';
   const confirmed = ['GuiNCC', 'NCCPhanHoi', 'ThuongLuong', 'DaThongNhat', 'DangNhanHang', 'Confirmed'].includes(st);
   const agreed = ['DaThongNhat', 'DangNhanHang', 'Confirmed'].includes(st);
   const hasGrn = Number(po.totalReceivedQty || 0) > 0 || ['DangNhanHang', 'Confirmed'].includes(st);
   const fullyReceived = st === 'Confirmed';
   const steps = [
-    ['PO', true],
-    ['Xác nhận', agreed ? 'done' : confirmed ? 'active' : ''],
-    ['ASN', agreed ? 'active' : ''],
-    ['GRN', fullyReceived ? 'done' : hasGrn ? 'active' : ''],
-    ['Hóa đơn', fullyReceived ? 'active' : ''],
-    ['Công nợ', fullyReceived ? 'active' : ''],
+    ['PO', isCancelled ? 'err' : 'done'],
+    ['Xác nhận', isCancelled ? 'err' : agreed ? 'done' : confirmed ? 'active' : ''],
+    ['ASN', isCancelled ? '' : hasGrn ? 'done' : agreed ? 'active' : ''],
+    ['GRN', isCancelled ? '' : fullyReceived ? 'done' : hasGrn ? 'active' : ''],
+    ['Hóa đơn', isCancelled ? '' : fullyReceived ? 'done' : hasGrn ? 'active' : ''],
+    ['Công nợ', isCancelled ? '' : fullyReceived ? 'active' : ''],
   ];
-  return `<div class="b2b-lifecycle">${steps.map(([label, state]) => `<span class="b2b-step ${state === true ? 'done' : state}">${e(label)}</span>`).join('')}</div>`;
+  return `<div class="b2b-stepper b2b-lifecycle" role="list" aria-label="Tiến độ vòng đời PO">${steps
+    .map(([label, state], idx) => `<div class="b2b-stepper-node ${state}" role="listitem">
+      <span class="b2b-stepper-dot">${state === 'done' ? '✓' : state === 'err' ? '!' : idx + 1}</span>
+      <span class="b2b-stepper-label">${e(label)}</span>
+    </div>`)
+    .join('')}</div>`;
 }
 
 function b2bConsoleView() {
@@ -618,23 +657,24 @@ function b2bConsoleView() {
     </div>` +
     (isHqManager
       ? (filteredPartners.length
-          ? table(
-              ['Đối tác', 'Trạng thái', 'Mạch Circuit Breaker', 'Xoay khóa (Masked)', 'Đồng thời / Timeout', 'Hàng đợi / DLQ / Đã giao'],
-              filteredPartners.map((p) => {
-                const circuitBadge = p.circuit === 'OPEN' ? badge(`OPEN (${number(p.failures || 0)} lỗi)`, 'red') : b2bStatus(p.circuit || 'CLOSED');
-                const keyMeta = p.activeKeyId
-                  ? `<div class="b2b-key-meta"><span>Active: <code>${e(p.activeKeyId)}</code></span>${p.graceKeyId ? `<span class="sub">Grace: <code>${e(p.graceKeyId)}</code> · ${date(p.graceExpiresAt)}</span>` : '<span class="sub">Không có grace key</span>'}</div>`
-                  : '<span class="sub">Cấu hình biến môi trường</span>';
-                return `<tr>
-                  <td class="name"><strong>${e(p.supplierCode)}</strong><div class="sub">${e(p.endpointUrl || p.source || 'env')}</div></td>
-                  <td>${p.enabled ? badge('Đang bật', 'green') : badge('Đang tắt', 'gray')}</td>
-                  <td>${circuitBadge}</td>
-                  <td>${keyMeta}</td>
-                  <td class="money">${number(p.maxConcurrency || 1)} luồng · ${number(p.timeoutMs || 4000)}ms</td>
-                  <td class="money">${number(p.queue || 0)} / <span class="${p.deadLetter ? 'negative' : ''}">${number(p.deadLetter || 0)}</span> / ${number(p.delivered || 0)}</td>
-                </tr>`;
-              }),
-            )
+          ? `<div class="b2b-conn-grid">${filteredPartners.map((p) => {
+              const circuitBadge = p.circuit === 'OPEN' ? badge(`OPEN (${number(p.failures || 0)} lỗi)`, 'red') : b2bStatus(p.circuit || 'CLOSED');
+              return `<article class="b2b-conn-card">
+                <div class="b2b-conn-head">
+                  <div>
+                    <div class="b2b-conn-title">${e(p.supplierCode)}</div>
+                    <div class="sub">${e(p.endpointUrl || p.source || 'env')}</div>
+                  </div>
+                  <div class="row gap4">${p.enabled ? badge('Đang bật', 'green') : badge('Đang tắt', 'gray')}${circuitBadge}</div>
+                </div>
+                <div class="b2b-conn-meta">
+                  <div><small>Khóa chính (Masked)</small><strong><code>${e(p.activeKeyId || 'env-key')}</code></strong></div>
+                  <div><small>Khóa chuyển tiếp (Grace)</small><strong>${p.graceKeyId ? `<code>${e(p.graceKeyId)}</code>` : 'Không có'}</strong></div>
+                  <div><small>Luồng / Timeout</small><strong>${number(p.maxConcurrency || 1)} luồng · ${number(p.timeoutMs || 4000)}ms</strong></div>
+                  <div><small>Chờ / DLQ / Đã giao</small><strong>${number(p.queue || 0)} / <span class="${p.deadLetter ? 'negative' : ''}">${number(p.deadLetter || 0)}</span> / ${number(p.delivered || 0)}</strong></div>
+                </div>
+              </article>`;
+            }).join('')}</div>`
           : empty('Không có đối tác B2B khớp bộ lọc', 'Cấu hình kết nối B2B tại mục Nhà cung cấp (Trụ sở HQ).', 'branch'))
       : '<div class="panel-body"><div class="note">Cấu hình khóa HMAC và Circuit Breaker được quản lý ở cấp Trụ sở (HQ). Tại chi nhánh hiện tại bạn vẫn theo dõi được vòng đời đơn mua và hàng đợi đồng bộ ở các tab bên cạnh.</div></div>');
   } else if (b2bConsoleSubTab === 'lifecycle') {
@@ -663,7 +703,7 @@ function b2bConsoleView() {
     </div>` +
     (rows.length
       ? table(
-          ['Chi nhánh / Đối tác / Mã liên kết', 'Sự kiện', 'Lần gửi & Tuổi', 'Trạng thái & Lý do lỗi', 'Thao tác'],
+          ['Chi nhánh / Đối tác / Mã liên kết', 'Sự kiện', 'Lần gửi', 'Trạng thái & Lỗi', 'Thao tác'],
           rows.map((item) => `<tr>
             <td>${e(item.branchId)} · ${e(item.partnerId || '—')}<div class="sub"><code>${e(item.correlationId)}</code></div></td>
             <td>${e(item.eventType)}</td>
@@ -673,6 +713,7 @@ function b2bConsoleView() {
               ? action('b2b-replay-modal', 'Gửi lại (DLQ)', 'refresh', 'xs primary', `data-id="${e(item.eventId)}" data-correlation="${e(item.correlationId)}"`)
               : '<span class="sub">—</span>'}</td>
           </tr>`),
+          'b2b-queue-table',
         )
       : empty('Hàng đợi B2B sạch', 'Không có sự kiện nào khớp điều kiện lọc hiện tại.', 'check'));
   }
@@ -999,6 +1040,11 @@ async function purchaseDetail(purchaseId, isPortal = false) {
           </tr>`,
         ),
       )}
+      <div class="b2b-recon-grid">
+        <div class="b2b-recon-cell"><small>1. Đơn đặt hàng (PO)</small><strong>${number(po.totalQty)} đv · ${money(po.totalAmount)}</strong></div>
+        <div class="b2b-recon-cell ${Number(po.totalReceivedQty || 0) !== Number(po.totalQty || 0) && Number(po.totalReceivedQty || 0) > 0 ? 'is-diff' : ''}"><small>2. Thực nhận kho (GRN)</small><strong>${number(po.totalReceivedQty || 0)} / ${number(po.totalQty)} đv</strong></div>
+        <div class="b2b-recon-cell ${(po.b2b?.asns || []).some((r) => r.match_status && r.match_status !== 'MATCHED') ? 'is-diff' : ''}"><small>3. Đối chiếu 3 bên (PO · GRN · HĐ)</small><strong>${(po.b2b?.asns || []).length ? `${number(po.b2b.asns.length)} chuyến ASN` : status(po.status)}</strong></div>
+      </div>
       <div class="right"><strong>Tổng cộng (${number(po.totalQty)} sản phẩm): ${money(po.totalAmount)}</strong></div>
       ${po.b2b?.warnings.map((warning) => `<p class="note yellow">${e(warning)}</p>`).join('') || ''}
       ${po.b2b?.correlationId ? `<h3>Chuyến hàng và đối chiếu B2B</h3>

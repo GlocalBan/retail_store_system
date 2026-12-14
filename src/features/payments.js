@@ -447,22 +447,22 @@ function checkoutModal(method = 'CASH') {
               : ''
         }
         <div class="payment-breakdown" style="background:#f8fafc;padding:12px 14px;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:12px;font-size:12.5px;display:flex;flex-direction:column;gap:6px">
-          <div class="between"><span class="muted">1. Tạm tính (${number(totalQty)} sản phẩm)</span><span class="money">${money(t.subtotal)}</span></div>
+          <div class="between"><span class="muted">Tạm tính (${number(totalQty)} sản phẩm)</span><span class="money">${money(t.subtotal)}</span></div>
           ${
             t.invoiceDiscount > 0
-              ? `<div class="between positive"><span>2. Giảm giá hóa đơn (${e(t.discountLabel || '')})</span><span class="money">−${money(t.invoiceDiscount)}</span></div>`
+              ? `<div class="between positive"><span>Giảm giá hóa đơn (${e(t.discountLabel || '')})</span><span class="money">−${money(t.invoiceDiscount)}</span></div>`
               : ''
           }
           ${
             t.pointsDiscount > 0
-              ? `<div class="between positive"><span>2b. Quy đổi điểm (${number(t.redeemPoints)}đ · trước VAT)</span><span class="money">−${money(t.pointsDiscount)}</span></div>`
+              ? `<div class="between positive"><span>Quy đổi điểm (${number(t.redeemPoints)}đ · trước VAT)</span><span class="money">−${money(t.pointsDiscount)}</span></div>`
               : ''
           }
-          <div class="between"><span class="muted">3. Tiền sau giảm</span><span class="money">${money(t.afterDiscount)}</span></div>
+          <div class="between"><span class="muted">Tiền sau giảm</span><span class="money">${money(t.afterDiscount)}</span></div>
           ${taxBreakdownRows(t.taxBreakdown)}
           ${t.activeCustomer && t.loyaltyEnabled ? `<div class="between"><span class="muted">Điểm tích lũy sau thanh toán</span><strong class="positive">+${number(t.pointsEarned)} điểm</strong></div>` : ''}
         </div>
-        <div class="payment-total">5. TỔNG THANH TOÁN ĐỦ 100%<b>${money(t.totalAmount)}</b></div>
+        <div class="payment-total">TỔNG THANH TOÁN ĐỦ 100%<b>${money(t.totalAmount)}</b></div>
         <div class="payment-methods">
           ${POS_PAYMENT_METHODS.map(
             ([key, label, ico]) =>

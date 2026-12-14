@@ -172,10 +172,7 @@ const LUCIDE_ICON_MAP = {
   'collapse-right': 'panel-left-open',
 };
 
-const icon = (name) => {
-  const lucideName = LUCIDE_ICON_MAP[name] || 'package';
-  return `<i data-lucide="${lucideName}" class="icon" aria-hidden="true"></i>`;
-};
+const icon = (name) => (typeof rfIcon === 'function' ? rfIcon(name) : `<i data-lucide="${LUCIDE_ICON_MAP[name] || 'package'}" class="icon" aria-hidden="true"></i>`);
 
 function hydrateIcons() {
   if (typeof window !== 'undefined' && window.lucide && typeof window.lucide.createIcons === 'function') {
@@ -189,7 +186,7 @@ function hydrateIcons() {
 }
 
 const logo = () =>
-  `<div class="logo"><div class="logo-mark">${icon('layers')}</div><div class="logo-text"><strong>RetailFlow</strong><small>RETAIL MANAGEMENT</small></div></div>`;
+  `<div class="logo"><div class="logo-mark">${typeof rfLogomark === 'function' ? rfLogomark(34) : icon('layers')}</div><div class="logo-text"><strong>RetailFlow</strong><small>RETAIL OPERATIONS</small></div></div>`;
 const action = (name, label, ico = '', kind = '', attrs = '') =>
   `<button type="button" class="btn ${kind}" data-action="${name}" ${attrs}>${ico ? icon(ico) : ''}${label}</button>`;
 const ib = (name, ico, label, attrs = '') =>
@@ -198,7 +195,7 @@ const empty = (
   label = 'Chưa có dữ liệu',
   desc = 'Các thông tin mới sẽ xuất hiện tại đây.',
   ico = 'box',
-) => `<div class="empty">${icon(ico)}<strong>${label}</strong><div class="sub">${desc}</div></div>`;
+) => `<div class="empty">${typeof rfEmptyIllustration === 'function' ? rfEmptyIllustration(ico) : icon(ico)}<strong>${label}</strong><div class="sub">${desc}</div></div>`;
 const badge = (label, color = 'green') =>
   `<span class="badge ${color}"><i class="dot"></i>${label}</span>`;
 const productImage = (p, cls = 'product-thumb-img', attrs = '') => {
@@ -292,7 +289,11 @@ const statusLabels = {
 };
 const status = (value) => badge(...(statusLabels[value] || [e(value), 'gray']));
 const stats = (values) =>
-  `<div class="stats">${values.map(([label, value, desc, ico]) => `<div class="panel stat"><div class="stat-icon">${icon(ico || 'receipt')}</div><div class="stat-label">${label}</div><div class="money"><h2 class="stat-value">${value}</h2></div><p class="sub stat-foot">${desc}</p></div>`).join('')}</div>`;
+  `<div class="stats">${values.map(([label, value, desc, ico, extra]) => {
+    const tone = typeof extra === 'object' && extra?.tone ? extra.tone : '';
+    const spark = typeof extra === 'object' && extra?.spark ? extra.spark : '';
+    return `<div class="panel stat ${tone ? 'stat-' + tone : ''}"><div class="stat-head"><span class="stat-label">${label}</span><div class="stat-icon ${tone ? 'tone-' + tone : ''}">${icon(ico || 'receipt')}</div></div><div class="stat-main"><div class="money"><h2 class="stat-value">${value}</h2></div>${spark}</div><p class="sub stat-foot">${desc}</p></div>`;
+  }).join('')}</div>`;
 const table = (headers, rows, cls = '') =>
   `<div class="table-wrap ${cls}"><table><thead><tr>${headers.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table>${rows.length ? '' : empty('Không có kết quả', 'Thử đổi bộ lọc hoặc thêm dữ liệu mới.', 'search')}</div>`;
 const field = (label, name, value = '', type = 'text', attrs = '', full = false) =>
@@ -305,21 +306,21 @@ const formError = () => '<div class="error-text full" id="form-error" role="aler
 const foot = (submit = 'Lưu thông tin', cls = 'primary') =>
   `<div class="modal-footer">${action('close-modal', 'Đóng')}<button class="btn ${cls}" type="submit">${icon('check')}${submit}</button></div>`;
 const pages = [
-  ['dashboard', 'Tổng quan', 'grid', 'BÁN HÀNG (POS)'],
-  ['pos', 'Bán hàng POS', 'cart', 'BÁN HÀNG (POS)'],
-  ['orders', 'Hóa đơn', 'receipt', 'BÁN HÀNG (POS)'],
-  ['returns', 'Đổi trả & Hoàn tiền', 'return', 'BÁN HÀNG (POS)'],
-  ['products', 'Sản phẩm & Bảng giá', 'box', 'QUẢN LÝ HÀNG HÓA'],
-  ['inventory', 'Kho & Kiểm kê', 'warehouse', 'QUẢN LÝ KHO'],
-  ['purchases', 'Nhập hàng & Công nợ', 'truck', 'QUẢN LÝ KHO'],
-  ['promotions', 'Khuyến mãi & Voucher', 'tag', 'KHUYẾN MÃI & ĐỐI TÁC'],
-  ['suppliers', 'Nhà cung cấp', 'branch', 'KHUYẾN MÃI & ĐỐI TÁC'],
-  ['supplier-portal', 'Cổng Nhà cung cấp', 'truck', 'KHUYẾN MÃI & ĐỐI TÁC'],
-  ['customers', 'Khách hàng', 'users', 'KHUYẾN MÃI & ĐỐI TÁC'],
-  ['reports', 'Báo cáo & Thống kê', 'chart', 'BÁO CÁO & THỐNG KÊ'],
-  ['staff', 'Nhân viên & Phân quyền', 'user', 'QUẢN TRỊ HỆ THỐNG'],
-  ['settings', 'Tham số & Cấu hình', 'settings', 'QUẢN TRỊ HỆ THỐNG'],
-  ['audit-logs', 'Nhật ký kiểm toán', 'shield', 'QUẢN TRỊ HỆ THỐNG'],
+  ['dashboard', 'Tổng quan', 'grid', 'Bán hàng & Ca'],
+  ['pos', 'Bán hàng POS', 'cart', 'Bán hàng & Ca'],
+  ['orders', 'Hóa đơn', 'receipt', 'Bán hàng & Ca'],
+  ['returns', 'Đổi trả & Hoàn tiền', 'return', 'Bán hàng & Ca'],
+  ['products', 'Sản phẩm & Bảng giá', 'box', 'Kho & Tồn kho'],
+  ['inventory', 'Kho & Kiểm kê', 'warehouse', 'Kho & Tồn kho'],
+  ['purchases', 'Nhập hàng & B2B', 'truck', 'Mua hàng & B2B'],
+  ['suppliers', 'Nhà cung cấp', 'branch', 'Mua hàng & B2B'],
+  ['supplier-portal', 'Cổng Nhà cung cấp', 'link', 'Mua hàng & B2B'],
+  ['promotions', 'Khuyến mãi & Voucher', 'tag', 'Tài chính & Quản trị'],
+  ['customers', 'Khách hàng', 'users', 'Tài chính & Quản trị'],
+  ['reports', 'Báo cáo & Thống kê', 'chart', 'Tài chính & Quản trị'],
+  ['staff', 'Nhân viên & Phân quyền', 'user', 'Tài chính & Quản trị'],
+  ['settings', 'Tham số & Cấu hình', 'settings', 'Tài chính & Quản trị'],
+  ['audit-logs', 'Nhật ký kiểm toán', 'shield', 'Tài chính & Quản trị'],
 ];
 function getDefaultPageForUser(user) {
   if (!user) return 'pos';
