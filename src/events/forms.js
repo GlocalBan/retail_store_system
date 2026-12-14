@@ -1,16 +1,31 @@
 /* Form submit dispatcher (M1–M5 + Phase 2) with unified .btn-loading feedback. */
 'use strict';
 
-function setSubmitLoading(btn, isLoading) {
+function setSubmitLoading(btn, isLoading, pendingText = 'Đang ghi nhận giao dịch. Vui lòng chờ.') {
   if (!btn) return;
-  btn.disabled = Boolean(isLoading);
-  btn.classList.toggle('btn-loading', Boolean(isLoading));
+  if (isLoading) {
+    if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+    btn.disabled = true;
+    btn.classList.add('btn-loading');
+    btn.setAttribute('aria-busy', 'true');
+    btn.textContent = pendingText;
+  } else {
+    btn.disabled = false;
+    btn.classList.remove('btn-loading');
+    btn.removeAttribute('aria-busy');
+    if (btn.dataset.origHtml) {
+      btn.innerHTML = btn.dataset.origHtml;
+      delete btn.dataset.origHtml;
+    }
+  }
 }
 
 document.addEventListener('submit', async (event) => {
   const form = event.target;
   if (!form.id) return;
   event.preventDefault();
+  if (form.dataset.submitting === '1') return;
+  form.dataset.submitting = '1';
   const v = dataForm(form);
   const submitBtn = form.querySelector('button[type="submit"]');
   try {
@@ -966,6 +981,44 @@ document.addEventListener('submit', async (event) => {
         }
         break;
       }
+      case 'restock-po-form': {
+        setSubmitLoading(submitBtn, true);
+        try {
+          const picked = $$('input[name="restockPick"]:checked', form).map((cb) => {
+            const qtyInput = form.querySelector(`[data-restock-qty="${cb.value}"]`);
+            const expInput = form.querySelector(`[data-restock-expiry="${cb.value}"]`);
+            const expiryDate = expInput ? String(expInput.value || '').trim() : '';
+            return {
+              productId: cb.value,
+              qty: Math.max(1, Math.floor(Number(qtyInput?.value || 0))),
+              ...(expiryDate ? { expiryDate } : {}),
+            };
+          });
+          if (!picked.length) throw new Error('Vui lòng chọn ít nhất 1 mặt hàng cần nhập.');
+          const res = await api.createPurchaseFromRestock({ supplierId: v.supplierId, items: picked });
+          closeModal();
+          notify(`Đã tạo PO nháp ${res.item.id} từ gợi ý nhập hàng (cần Quản lý duyệt/gửi).`);
+          await loadPurchasesData(true);
+          await purchaseDetail(res.item.id);
+        } finally {
+          setSubmitLoading(submitBtn, false);
+        }
+        break;
+      }
+      case 'b2b-replay-form': {
+        setSubmitLoading(submitBtn, true);
+        try {
+          const reason = (v.reason || '').trim();
+          if (!reason) throw new Error('Vui lòng nhập lý do gửi lại.');
+          await api.replayB2bEvent(modalContext.eventId, reason);
+          closeModal();
+          notify('Đã đưa sự kiện vào hàng đợi gửi lại (PENDING) và ghi Nhật ký kiểm toán.');
+          if (page === 'purchases' && purchasesTab === 'b2b-console') await loadB2bConsoleData(true);
+        } finally {
+          setSubmitLoading(submitBtn, false);
+        }
+        break;
+      }
       case 'scan-form': {
         if (typeof submitActiveScannerForm === 'function') {
           submitActiveScannerForm(v.code);
@@ -976,6 +1029,9 @@ document.addEventListener('submit', async (event) => {
   } catch (error) {
     const target = $('#form-error', form) || $('#login-error', form);
     if (target) target.textContent = error.message;
-    else notify(error.message, true);
+    if (typeof announceLive === 'function') announceLive(error.message, true);
+    if (!target) notify(error.message, true);
+  } finally {
+    delete form.dataset.submitting;
   }
 });

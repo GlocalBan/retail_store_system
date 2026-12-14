@@ -8,8 +8,13 @@ const feedback = document.querySelector('#feedback');
 const day = () => new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10);
 const amount = new Intl.NumberFormat('vi-VN');
 const labels = { AWAITING_SUPPLIER: 'Chờ phản hồi', AWAITING_ERP: 'Chờ ERP xác nhận', AGREED: 'Đã thống nhất', CANCELLED: 'Đã hủy',
-  PENDING: 'Chờ gửi', RETRYING: 'Hẹn gửi lại', DELIVERED: 'Đã giao', DEAD_LETTER: 'Cần xử lý',
+  PENDING: 'Chờ gửi', IN_PROGRESS: 'Đang gửi', RETRYING: 'Hẹn gửi lại', DELIVERED: 'Đã giao', DEAD_LETTER: 'Cần xử lý',
   ACCEPT_CREDIT: 'Đã chấp nhận credit', DISPUTE_CLAIM: 'Đã tranh chấp' };
+const badgeClass = { DELIVERED: 'green', AGREED: 'green', ACCEPT_CREDIT: 'green', IN_PROGRESS: 'blue', AWAITING_ERP: 'blue',
+  PENDING: 'yellow', RETRYING: 'yellow', AWAITING_SUPPLIER: 'yellow', DEAD_LETTER: 'red', CANCELLED: 'red', DISPUTE_CLAIM: 'red' };
+function statusPill(code) {
+  return el('span', labels[code] || code, { class: 'badge ' + (badgeClass[code] || '') });
+}
 let token = '';
 let viewRequest = 0;
 
@@ -78,7 +83,10 @@ function formPanel(title, fields, onSubmit) {
   panel.append(el('summary', title), form);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (save.disabled) return;
+    const prev = save.textContent;
     save.disabled = true;
+    save.textContent = 'Đang ghi nhận giao dịch. Vui lòng chờ.';
     try {
       await onSubmit(new FormData(form));
       message('Đã ghi chứng từ vào hàng đợi.');
@@ -86,6 +94,7 @@ function formPanel(title, fields, onSubmit) {
       message(error.message, true);
     } finally {
       save.disabled = false;
+      save.textContent = prev;
     }
   });
   return panel;
@@ -151,13 +160,21 @@ function invoiceForm(order, asn, save) {
   });
 }
 
+function setActiveNav(id) {
+  for (const btnId of ['orders', 'outbox']) {
+    const node = document.querySelector('#' + btnId);
+    if (node) node.classList.toggle('active', btnId === id);
+  }
+}
+
 async function orderList() {
+  setActiveNav('orders');
   const callId = ++viewRequest;
   const { items } = await request('/api/orders');
   if (callId !== viewRequest) return;
   view.replaceChildren(el('h2', 'Đơn đặt hàng'), items.length ? table(['Chi nhánh', 'PO', 'Phiên bản', 'Trạng thái'], items.map((order) => [
-    order.branchId, button(order.purchaseId, () => orderDetail(order)), order.revision, labels[order.status],
-  ])) : el('p', 'Chưa nhận đơn đặt hàng nào.'));
+    order.branchId, button(order.purchaseId, () => orderDetail(order)), order.revision, statusPill(order.status),
+  ])) : el('p', 'Chưa nhận đơn đặt hàng nào.', { class: 'muted' }));
 }
 
 async function orderDetail(order) {
@@ -197,17 +214,55 @@ async function orderDetail(order) {
 }
 
 async function outbox() {
+  setActiveNav('outbox');
   const callId = ++viewRequest;
   const { items } = await request('/api/b2b/outbox');
   if (callId !== viewRequest) return;
-  view.replaceChildren(el('h2', 'Theo dõi đồng bộ'), button('Làm mới', outbox), items.length ?
-    table(['Mã liên kết', 'Sự kiện', 'Lần gửi', 'Trạng thái', 'Thao tác'], items.map((row) => [
-      row.correlationId, row.eventType, row.attempts, labels[row.status] + (row.lastError ? ' · ' + row.lastError : ''),
-      row.status === 'DEAD_LETTER' ? button('Gửi lại', async () => {
-        await request('/api/b2b/outbox/' + row.eventId + '/replay', {});
+  const counts = {
+    delivered: items.filter((r) => r.status === 'DELIVERED').length,
+    pending: items.filter((r) => ['PENDING', 'IN_PROGRESS'].includes(r.status)).length,
+    retrying: items.filter((r) => r.status === 'RETRYING').length,
+    dlq: items.filter((r) => r.status === 'DEAD_LETTER').length,
+  };
+  const kpis = el('div', '', { class: 'kpis' });
+  for (const [label, val] of [['Hoạt động / Đã giao', counts.delivered], ['Chờ gửi / Đang gửi', counts.pending], ['Đang thử lại', counts.retrying], ['Cần xử lý (DLQ)', counts.dlq]]) {
+    const box = el('div', '', { class: 'kpi' });
+    box.append(el('small', label), el('strong', String(val)));
+    kpis.append(box);
+  }
+  const replayCell = (row) => {
+    if (row.status !== 'DEAD_LETTER') return '';
+    const f = el('form', '', { class: 'replay-inline' });
+    const reasonIn = el('input', '', { name: 'reason', type: 'text', value: 'Gửi lại thủ công', maxlength: '300', 'aria-label': 'Lý do gửi lại' });
+    const btn = el('button', 'Gửi lại', { type: 'submit' });
+    f.append(reasonIn, btn);
+    f.addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      if (btn.disabled) return;
+      btn.disabled = true;
+      try {
+        await request('/api/b2b/outbox/' + row.eventId + '/replay', { reason: reasonIn.value.trim() || 'Gửi lại thủ công' });
+        message('Đã đưa sự kiện vào hàng đợi gửi lại.');
         await outbox();
-      }) : '',
-    ])) : el('p', 'Chưa có sự kiện gửi đi.'));
+      } catch (err) {
+        message(err.message, true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    return f;
+  };
+  view.replaceChildren(el('h2', 'Theo dõi đồng bộ'), kpis, button('Làm mới', outbox), items.length ?
+    table(['Mã liên kết', 'Sự kiện', 'Lần gửi', 'Trạng thái', 'Thao tác'], items.map((row) => [
+      row.correlationId, row.eventType, row.attempts,
+      (() => {
+        const wrap = el('div');
+        wrap.append(statusPill(row.status));
+        if (row.lastError) wrap.append(el('div', row.lastError, { class: 'muted' }));
+        return wrap;
+      })(),
+      replayCell(row),
+    ])) : el('p', 'Chưa có sự kiện gửi đi.', { class: 'muted' }));
 }
 
 login.addEventListener('submit', async (event) => {

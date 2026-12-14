@@ -55,7 +55,10 @@ document.addEventListener('keydown', (event) => {
   }
   if (event.key === 'F2' && store.can('pos')) {
     event.preventDefault();
-    if (!$('#modal').open) navigate('pos');
+    if (!$('#modal').open) {
+      if (page !== 'pos') navigate('pos');
+      setTimeout(() => $('#filter-pos')?.focus(), 0);
+    }
   }
   if (event.key === 'F4' && page === 'pos' && !$('#modal').open) {
     event.preventDefault();

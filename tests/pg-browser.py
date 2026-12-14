@@ -69,6 +69,84 @@ def wait_until(page, condition):
         page.wait_for_timeout(50)
 
 
+A11Y_AUDIT_JS = """() => {
+  const parseRgba = (s) => {
+    const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?\)/.exec(s || '');
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])] : [0, 0, 0, 0];
+  };
+  const blend = (fg, bg) => {
+    const a = fg[3];
+    return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
+  };
+  const effBg = (el) => {
+    const layers = [];
+    for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
+      const bg = parseRgba(getComputedStyle(cur).backgroundColor);
+      if (bg[3] > 0) layers.push(bg);
+    }
+    let out = [255, 255, 255, 1];
+    for (let i = layers.length - 1; i >= 0; i--) out = blend(layers[i], out);
+    return out;
+  };
+  const lum = ([r, g, b]) => {
+    const f = (c) => { c /= 255; return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  };
+  const contrast = (a, b) => {
+    const la = lum(a), lb = lum(b);
+    return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05);
+  };
+  const visible = (el) => {
+    if (!el || el.closest('[hidden], .sr-only')) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) === 0) return false;
+    const r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  };
+  const missingNames = [];
+  for (const el of document.querySelectorAll('#root button, #root a[href], #root input:not([type="hidden"]), #root select, #root textarea, dialog[open] button, dialog[open] input:not([type="hidden"]), dialog[open] select, dialog[open] textarea')) {
+    if (!visible(el) || el.disabled) continue;
+    const labelAttr = el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || '';
+    const labelledBy = el.getAttribute('aria-labelledby') ? (document.getElementById(el.getAttribute('aria-labelledby'))?.innerText || '') : '';
+    const parentLabel = el.closest('label')?.innerText || '';
+    const text = (el.innerText || '').trim();
+    const imgAlt = el.querySelector('img[alt]')?.getAttribute('alt') || '';
+    if (![labelAttr, labelledBy, parentLabel, text, imgAlt].some((v) => v.trim().length > 0)) {
+      missingNames.push(el.tagName + ':' + (el.dataset.action || el.name || el.id || 'unnamed'));
+    }
+  }
+  const nonTabular = [];
+  for (const el of document.querySelectorAll('#root .money, dialog[open] .money')) {
+    if (!visible(el)) continue;
+    if (!getComputedStyle(el).fontVariantNumeric.includes('tabular-nums')) nonTabular.push(el.textContent.trim());
+  }
+  const contrastFails = [];
+  for (const el of document.querySelectorAll('#root button, #root a, #root th, #root td, #root label, #root h1, #root h2, #root h3, #root p, #root span, #root strong, #root small, dialog[open] button, dialog[open] label, dialog[open] th, dialog[open] td, dialog[open] p, dialog[open] span, dialog[open] strong')) {
+    if (!visible(el) || el.disabled || el.closest(':disabled')) continue;
+    const hasDirectText = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim().length > 0);
+    if (!hasDirectText) continue;
+    const cs = getComputedStyle(el);
+    const bg = effBg(el);
+    const fg = blend(parseRgba(cs.color), bg);
+    const r = contrast(fg, bg);
+    const fs = parseFloat(cs.fontSize) || 13;
+    const fw = Number(cs.fontWeight) || 400;
+    const req = (fs >= 24 || (fs >= 18.66 && fw >= 700)) ? 3.0 : 4.5;
+    if (r < req) {
+      contrastFails.push({ tag: el.tagName, cls: el.className, text: el.textContent.trim().slice(0, 24), ratio: Number(r.toFixed(2)), req });
+    }
+  }
+  return { missingNames, nonTabular, contrastFails: contrastFails.slice(0, 8) };
+}"""
+
+
+def audit_a11y(page, step):
+    res = page.evaluate(A11Y_AUDIT_JS)
+    assert not res["missingNames"], (step, "missingNames", res["missingNames"])
+    assert not res["nonTabular"], (step, "nonTabular", res["nonTabular"])
+    assert not res["contrastFails"], (step, "contrastFails", res["contrastFails"])
+
+
 def layout(page, step):
     page.wait_for_load_state("networkidle")
     wait_until(page, "!document.querySelector('#content') || !Object.values(apiState.loading).some(Boolean)")
@@ -76,6 +154,7 @@ def layout(page, step):
                                       document.body.scrollWidth]""")
     print("layout", step, size)
     assert size[0] == page.viewport_size["width"] and max(size) == size[0], step
+    audit_a11y(page, step)
 
 
 def login(browser, name, password, route, width):
@@ -147,7 +226,7 @@ def retry_proof(page, cashier):
             return new Response(body, {status, headers: {'Content-Type':'application/json'}});
         };
     }""")
-    for message in ["đang bận", "Idempotency-Key"]:
+    for message in ["Hệ thống đang bận. Giỏ hàng đã được giữ lại", "Thông tin giao dịch chưa đồng nhất"]:
         submit(page,"checkout")
         expect(page.locator("#checkout-form #form-error")).to_contain_text(message,timeout=12000)
         assert page.evaluate("!posIsOffline() && posCart.items.length === 1")
@@ -202,7 +281,14 @@ def journey(browser,width):
         AND qty_remaining>0 AND status IN ('ConHan','CanDate') AND (expiry_date IS NULL OR expiry_date>(now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date)
         ORDER BY expiry_date ASC NULLS LAST,created_at,id LIMIT 1""")
     layout(cash,"shift")
-    action(cash,"add-cart","[data-id=SP001]")
+    cash.locator("#filter-pos").focus()
+    assert cash.evaluate("getComputedStyle(document.activeElement).outlineStyle !== 'none'")
+    cash.fill("#filter-pos", "SP001")
+    cash.locator("#filter-pos").press("Enter")
+    wait_until(cash, "posCart.items.length === 1 && document.activeElement?.id === 'filter-pos'")
+    assert cash.locator('[data-action="hold"] .kbd-hint').is_visible()
+    assert cash.locator('[data-action="checkout"] .kbd-hint').is_visible()
+    assert cash.locator('[data-action="cart-qty"][data-delta="1"]').get_attribute("aria-label")
     action(cash,"checkout")
     cash.fill("#cash-input","1000000")
     key=retry_proof(cash,cashier)
@@ -296,6 +382,21 @@ def journey(browser,width):
     assert stock()==(initial,destination+1)
     print("GRN",gid,"CN01 +1 AP 27000")
     layout(check,"confirmed GRN")
+    action(check, "purchases-tab", '[data-tab="b2b-console"]')
+    layout(check, "b2b-console-overview")
+    action(check, "b2b-subtab", '[data-subtab="lifecycle"]')
+    layout(check, "b2b-console-lifecycle")
+    action(check, "b2b-subtab", '[data-subtab="queue"]')
+    layout(check, "b2b-console-queue")
+    action(check, "purchases-tab", '[data-tab="payables"]')
+    layout(check, "payables-tab")
+    action(check, "payable-detail")
+    expect(check.locator("#modal")).to_contain_text("Lịch sử thanh toán")
+    layout(check, "payable-detail-modal")
+    action(check, "close-modal")
+    navigate(check, "orders")
+    expect(check.locator(".table-foot [aria-label='Trang trước']")).to_be_visible()
+    expect(check.locator(".table-foot [aria-label='Trang sau']")).to_be_visible()
     action(cash,"close-modal")
     action(cash,"shift-close")
     cash.fill("#shift-actual-cash","100000")
@@ -309,6 +410,48 @@ def journey(browser,width):
                [role+suffix for role in ("cash","lead","dest","check")])==(4,)
     print("shift closed variance=0, 4 revocations, 4 post-logout HTTP 401")
 
+def wave3_pg_proof(browser):
+    password = secrets.token_hex(16)
+    salt = secrets.token_hex(16)
+    derived = hashlib.scrypt(password.encode(), salt=salt.encode(), n=16384, r=8, p=1)
+    digest = f"scrypt${salt}${derived.hex()}"
+    with db.transaction():
+        for uid, role, hq in [("adm_w3", "ADMIN", True), ("hqm_w3", "MANAGER", True)]:
+            db.execute("""INSERT INTO users
+                (id,username,full_name,role_code,branch_id,is_hq,password_hash,created_at,updated_at)
+                VALUES (%s,%s,%s,%s,'CN01',%s,%s,now(),now())""", (uid, uid, uid, role, hq, digest))
+        db.execute("UPDATE products SET stock_qty = 1 WHERE id = 'SP002'")
+        db.execute("""INSERT INTO b2b_outbox_events
+            (event_id,branch_id,partner_id,idempotency_key,correlation_id,event_type,raw_body,status,attempts,next_attempt_at,lease_until,lease_owner,lease_expires_at,last_error,created_at)
+            VALUES
+              ('evt-pg-prog','CN01','S5','ik-pg-1','CORR-PG-1','PO_SENT','{}','IN_PROGRESS',1,now(),now() + interval '10 minutes','w3-lease',now() + interval '10 minutes',NULL,now()),
+              ('evt-pg-dlq','CN01','S5','ik-pg-2','CORR-PG-2','PO_SENT','{}','DEAD_LETTER',5,now(),to_timestamp(0),NULL,NULL,'HTTP 502 PG',now())""")
+    adm, adm_token = login(browser, "adm_w3", password, "audit-logs", 1440)
+    expect(adm.locator('[data-action="audit-export-csv"]')).to_be_visible()
+    expect(adm.locator('[data-action="audit-export-json"]')).to_be_visible()
+    adm_auth = {"Authorization": "Bearer " + adm_token}
+    assert adm.request.get("/api/audit-logs/export?format=csv", headers=adm_auth).status == 200
+    assert adm.request.get("/api/audit-logs/export?format=json", headers=adm_auth).status == 200
+    logout(adm, adm_token)
+    hqm, hqm_token = login(browser, "hqm_w3", password, "purchases", 1440)
+    action(hqm, "restock-draft-po-modal")
+    expect(hqm.locator("#restock-po-form")).to_be_visible()
+    layout(hqm, "restock-po-modal")
+    draft_po = post(hqm, "purchases/from-restock", lambda: submit(hqm, "restock-po"), 201)["item"]["id"]
+    assert row("SELECT status FROM purchases WHERE id=%s", draft_po) == ("Draft",)
+    action(hqm, "close-modal")
+    action(hqm, "purchases-tab", '[data-tab="b2b-console"]')
+    layout(hqm, "hqm-b2b-console")
+    action(hqm, "b2b-subtab", '[data-subtab="queue"]')
+    expect(hqm.locator("#content")).to_contain_text("Đang gửi")
+    expect(hqm.locator("#content")).to_contain_text("Cần xử lý")
+    action(hqm, "b2b-replay-modal", '[data-id="evt-pg-dlq"]')
+    expect(hqm.locator("#b2b-replay-form")).to_be_visible()
+    post(hqm, "b2b/outbox/evt-pg-dlq/replay", lambda: submit(hqm, "b2b-replay"), 200)
+    assert row("SELECT replayed_by FROM b2b_outbox_events WHERE event_id='evt-pg-dlq'") == ("hqm_w3",)
+    logout(hqm, hqm_token)
+    print("Wave 3 PG proof: audit export, restock->Draft PO, B2B HQ status + IN_PROGRESS + audited DLQ replay PASS")
+
 with psycopg.connect(host="postgres",dbname="retailflow_erp",user="retailflow_erp_app",
                      password=os.environ.pop("ERP_PASSWORD"),autocommit=True,connect_timeout=5) as db:
     assert row("""SELECT NOT rolsuper AND NOT rolbypassrls AND
@@ -320,7 +463,13 @@ with psycopg.connect(host="postgres",dbname="retailflow_erp",user="retailflow_er
     with sync_playwright() as pw:
         browser = pw.chromium.launch(args=["--disable-dev-shm-usage"])
         try:
-            for width in [1440, 768]:
+            errors = []
+            try:
+                wave3_pg_proof(browser)
+            finally:
+                print("browser diagnostics admin_wave3", errors[:6])
+            assert not errors
+            for width in [1440, 1024, 768]:
                 errors = []
                 try:
                     journey(browser,width)

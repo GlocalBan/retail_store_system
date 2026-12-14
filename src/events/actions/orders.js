@@ -23,6 +23,7 @@ function handleOrdersAction(a) {
       delete filters.orderTo;
       apiState.orderError = '';
       pagination.orders = 1;
+      apiState.serverPages.orders = 1;
       loadOrdersData(true);
       render();
       break;

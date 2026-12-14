@@ -13,12 +13,12 @@ function getNotyf() {
       types: [
         {
           type: 'success',
-          background: '#059669',
+          background: '#047857',
           icon: false,
         },
         {
           type: 'error',
-          background: '#dc2626',
+          background: '#b91c1c',
           duration: 5000,
           icon: false,
         },
@@ -28,18 +28,39 @@ function getNotyf() {
   return _notyfInstance;
 }
 
+function announceLive(message, isAlert = false) {
+  const target = isAlert ? $('#sr-alert') : $('#toasts');
+  if (!target || !message) return;
+  if (isAlert) {
+    target.textContent = '';
+    setTimeout(() => { target.textContent = String(message); }, 10);
+  }
+}
+
 function notify(message, error = false) {
+  const text = String(message || (error ? 'Thao tác thất bại.' : 'Thành công.'));
+  if (error) announceLive(text, true);
   const notyf = getNotyf();
   if (notyf) {
-    if (error) notyf.error(String(message || 'Thao tác thất bại.'));
-    else notyf.success(String(message || 'Thành công.'));
+    if (error) notyf.error(text);
+    else notyf.success(text);
     return;
   }
   const n = document.createElement('div');
   n.className = 'toast' + (error ? ' error' : '');
-  n.textContent = message;
+  n.textContent = text;
   $('#toasts')?.append(n);
   setTimeout(() => n.remove(), 4200);
+}
+
+function loadingBlock(label = 'Đang tải dữ liệu…') {
+  return '<div class="panel-body" role="status" aria-busy="true" aria-live="polite">' +
+    '<div class="skeleton-panel">' +
+    '<div class="skeleton-line short"></div>' +
+    '<div class="skeleton-line tall"></div>' +
+    '<div class="skeleton-line"></div>' +
+    '<div class="sub">' + e(label) + '</div>' +
+    '</div></div>';
 }
 
 let confirmContext = {};
@@ -93,13 +114,35 @@ function filterSelect(key, options) {
 }
 
 function paginate(list, key) {
-  const size = 10,
-    totalPages = Math.max(1, Math.ceil(list.length / size));
-  const current = Math.min(pagination[key] || 1, totalPages);
+  const size = 10;
+  const localTotalPages = Math.max(1, Math.ceil(list.length / size));
+  const current = Math.min(Math.max(1, pagination[key] || 1), localTotalPages);
   pagination[key] = current;
+  const meta = typeof apiState !== 'undefined' ? apiState.serverMeta?.[key] : null;
+  const serverPage = Math.max(1, Number(meta?.page || 1));
+  const serverLimit = Number(meta?.limit || 200);
+  const baseIndex = (serverPage - 1) * serverLimit;
+  const pagesPerServerChunk = Math.max(1, Math.ceil(serverLimit / size));
+  const globalPage = (serverPage - 1) * pagesPerServerChunk + current;
+  const effectiveTotal = meta
+    ? Math.max(Number(meta.total || 0), baseIndex + list.length)
+    : list.length;
+  const globalTotalPages = Math.max(globalPage, Math.ceil(effectiveTotal / size), 1);
+  const hasPrev = current > 1 || serverPage > 1;
+  const hasNext = current < localTotalPages || Boolean(meta?.hasMore);
+  const startRow = list.length ? baseIndex + (current - 1) * size + 1 : 0;
+  const endRow = list.length ? baseIndex + Math.min(current * size, list.length) : 0;
+  const totalSuffix = meta?.hasMore && effectiveTotal <= baseIndex + list.length ? '+' : '';
   return {
     items: list.slice((current - 1) * size, current * size),
-    foot: `<div class="table-foot"><span>${list.length ? `${(current - 1) * size + 1}–${Math.min(current * size, list.length)}` : '0'} / ${number(list.length)} kết quả</span><div class="row gap8">${action('paginate', '←', '', 'small', `data-key="${key}" data-delta="-1" ${current === 1 ? 'disabled' : ''}`)}<span>Trang ${current} / ${totalPages}</span>${action('paginate', '→', '', 'small', `data-key="${key}" data-delta="1" ${current === totalPages ? 'disabled' : ''}`)}</div></div>`,
+    foot: '<div class="table-foot"><span>' +
+      (list.length ? `${startRow}–${endRow}` : '0') +
+      ` / ${number(effectiveTotal)}${totalSuffix} kết quả</span>` +
+      '<div class="row gap8">' +
+      action('paginate', '← Trước', '', 'small', `data-key="${key}" data-delta="-1" aria-label="Trang trước" ${hasPrev ? '' : 'disabled'}`) +
+      `<span>Trang ${globalPage} / ${globalTotalPages}${totalSuffix}</span>` +
+      action('paginate', 'Sau →', '', 'small', `data-key="${key}" data-delta="1" aria-label="Trang sau" ${hasNext ? '' : 'disabled'}`) +
+      '</div></div>',
   };
 }
 

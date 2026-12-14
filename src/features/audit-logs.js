@@ -27,6 +27,25 @@ function auditLogsView() {
     ['', 'Tất cả hành động'],
     ...(data.actions || []).map((act) => [act, act]),
   ];
+  const entityOptions = [
+    ['', 'Tất cả đối tượng'],
+    ['Order', 'Hóa đơn (Order)'],
+    ['Return', 'Trả hàng (Return)'],
+    ['Purchase', 'Đơn mua (Purchase)'],
+    ['GoodsReceipt', 'Nhận hàng (GRN)'],
+    ['SupplierPayable', 'Công nợ (Payable)'],
+    ['B2bEvent', 'Đồng bộ B2B (B2bEvent)'],
+    ['StockAudit', 'Kiểm kê (StockAudit)'],
+    ['StockTransfer', 'Điều chuyển (StockTransfer)'],
+    ['Product', 'Sản phẩm (Product)'],
+    ['User', 'Nhân viên (User)'],
+    ['THAM_SO', 'Tham số (THAM_SO)'],
+    ['CashierShift', 'Ca bán hàng (CashierShift)'],
+  ];
+  const exportBtns = canExportAuditLogs()
+    ? action('audit-export-csv', 'Xuất CSV', 'download', 'small') +
+      action('audit-export-json', 'Xuất JSON', 'download', 'small')
+    : '';
 
   const current = data.page || 1;
   const totalPages = data.totalPages || 1;
@@ -38,7 +57,7 @@ function auditLogsView() {
       'QUẢN TRỊ HỆ THỐNG / NHẬT KÝ KIỂM TOÁN',
       'Nhật ký kiểm toán bất biến (Audit Log)',
       'Ghi nhận tự động mọi thao tác nhạy cảm: đăng nhập, đổi mật khẩu, tạo/sửa/khóa nhân viên và thay đổi THAM_SO (BR-07).',
-      action('audit-refresh', 'Tải lại nhật ký', 'clock', 'primary'),
+      exportBtns + action('audit-refresh', 'Tải lại nhật ký', 'clock', 'primary'),
     ) +
     `<section class="panel">
       <div class="panel-head">
@@ -48,6 +67,7 @@ function auditLogsView() {
       <div class="table-tools">
         ${filterInput('auditSearch', 'Tìm theo người thực hiện, mã đối tượng, nội dung…')}
         ${filterSelect('auditAction', actionOptions)}
+        ${filterSelect('auditEntityType', entityOptions)}
         <label class="date-filter">
           <span>Từ ngày</span>
           <input type="date" id="filter-auditFrom" data-filter="auditFrom" value="${e(filters.auditFrom || '')}" aria-label="Từ ngày" />
@@ -60,13 +80,13 @@ function auditLogsView() {
         ${action('audit-clear-filter', 'Xóa lọc', 'close', 'small')}
       </div>
       ${apiState.auditLogError ? `<div class="panel-body"><div class="note" style="background:#fef2f2;color:#991b1b;border:1px solid #fecaca" role="alert">${e(apiState.auditLogError)}</div></div>` : ''}
-      ${table(['Thời gian', 'Người thực hiện', 'Hành động', 'Đối tượng', 'Chi tiết thao tác'], rows)}
+      ${apiState.loading.auditLogs && !apiState.auditLogsLoaded ? loadingBlock('Đang tải nhật ký kiểm toán…') : table(['Thời gian', 'Người thực hiện', 'Hành động', 'Đối tượng', 'Chi tiết thao tác'], rows)}
       <div class="table-foot">
         <span>${data.total ? `${startIdx}–${endIdx}` : '0'} / ${number(data.total)} bản ghi</span>
         <div class="row gap8">
-          ${action('audit-paginate', '←', '', 'small', `data-delta="-1" ${current <= 1 ? 'disabled' : ''}`)}
+          ${action('audit-paginate', '← Trước', '', 'small', `data-delta="-1" aria-label="Trang trước" ${current <= 1 ? 'disabled' : ''}`)}
           <span>Trang ${current} / ${totalPages}</span>
-          ${action('audit-paginate', '→', '', 'small', `data-delta="1" ${current >= totalPages ? 'disabled' : ''}`)}
+          ${action('audit-paginate', 'Sau →', '', 'small', `data-delta="1" aria-label="Trang sau" ${current >= totalPages ? 'disabled' : ''}`)}
         </div>
       </div>
     </section>`

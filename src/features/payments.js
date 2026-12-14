@@ -18,8 +18,8 @@ function splitPaymentFields() {
           : field('Mã tham chiếu giao dịch', `${method}-ref`, '', 'text', 'required minlength="3" maxlength="100"')}
       </fieldset>
     </section>`).join('')}
-    <div class="between"><span>Số dư cần thanh toán</span><strong id="split-remaining" aria-live="polite"></strong></div>
-    <div class="between"><span>Tiền thối lại</span><strong id="split-change"></strong></div>
+    <div class="between"><span>Số dư cần thanh toán</span><strong id="split-remaining" class="money" aria-live="polite"></strong></div>
+    <div class="between"><span>Tiền thối lại</span><strong id="split-change" class="money"></strong></div>
     <div id="split-shift-warning" class="note red" hidden>Vui lòng mở ca trước khi nhận tiền mặt.</div>
     <label class="checkbox-inline"><input type="checkbox" name="receivedConfirm" required> Tôi xác nhận đã nhận đủ các khoản thanh toán.</label>
   </div>`;
@@ -489,7 +489,7 @@ function checkoutModal(method = 'CASH') {
                   <summary class="sub" style="cursor:pointer">Bàn phím số nhanh</summary>
                   <div class="numpad mt16">
                     ${['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', '⌫']
-                      .map((n) => `<button type="button" data-action="numpad" data-key="${n}">${n}</button>`)
+                      .map((n) => `<button type="button" data-action="numpad" data-key="${n}" aria-label="${n === '⌫' ? 'Xóa một chữ số' : n === 'C' ? 'Xóa toàn bộ tiền khách đưa' : 'Nhập số ' + n}">${n}</button>`)
                       .join('')}
                   </div>
                 </details>

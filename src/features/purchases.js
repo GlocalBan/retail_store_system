@@ -23,11 +23,15 @@ function purchasesView() {
   if (canPurchaseCreate && !apiState.supplierReturnsLoaded && !apiState.loading.supplierReturns) {
     loadSupplierReturnsData();
   }
+  if (canPurchaseCreate && purchasesTab === 'b2b-console' && !apiState.b2bLoaded && !apiState.loading.b2b) {
+    loadB2bConsoleData();
+  }
   const tabs = [
     ['pos', 'PO & Thương lượng'],
     ['grns', 'Nhận hàng (GRN)'],
     ...(canPayable ? [['payables', 'Công nợ NCC (AP)']] : []),
     ['supplier-returns', 'Trả hàng NCC'],
+    ...(canPurchaseCreate ? [['b2b-console', 'Trung tâm B2B']] : []),
   ];
   if (!tabs.some(([k]) => k === purchasesTab)) purchasesTab = 'pos';
 
@@ -75,7 +79,7 @@ function purchasesView() {
         }
         ${
           apiState.loading.purchases && !apiState.purchasesLoaded
-            ? '<div class="panel-body"><div class="note">Đang tải danh sách phiếu nhập từ CSDL…</div></div>'
+            ? loadingBlock('Đang tải danh sách đơn đặt hàng…')
             : table(
                 ['Mã PO', 'Nhà cung cấp', 'Ngày lập', 'Mặt hàng / SL', 'Tổng tiền', 'Trạng thái', 'Thao tác'],
                 p.items.map(
@@ -124,7 +128,7 @@ function purchasesView() {
       </div>
       ${
         apiState.loading.grns && !apiState.grnsLoaded
-          ? '<div class="panel-body"><div class="note">Đang tải danh sách phiếu nhận hàng (GRN)…</div></div>'
+          ? loadingBlock('Đang tải danh sách phiếu nhận hàng (GRN)…')
           : table(
               ['Mã GRN', 'Thuộc PO', 'Nhà cung cấp', 'Người nhận', 'SL nhận / Từ chối QC', 'Giá trị nhận', 'Trạng thái', 'Thao tác'],
               gp.items.map(
@@ -170,7 +174,7 @@ function purchasesView() {
       </div>
       ${
         apiState.loading.payables && !apiState.payablesLoaded
-          ? '<div class="panel-body"><div class="note">Đang tải sổ công nợ NCC…</div></div>'
+          ? loadingBlock('Đang tải sổ công nợ NCC…')
           : table(
               ['Mã công nợ', 'Nhà cung cấp', 'PO / GRN', 'Tổng nợ', 'Đã trả', 'Còn phải trả', 'Hạn thanh toán', 'Trạng thái', 'Thao tác'],
               pp.items.map(
@@ -181,15 +185,16 @@ function purchasesView() {
                   <td class="money">${money(ap.totalAmount)}</td>
                   <td class="money positive">${money(ap.paidAmount)}</td>
                   <td class="money ${ap.balanceAmount > 0 ? 'negative' : ''}"><strong>${money(ap.balanceAmount)}</strong></td>
-                  <td>${dateOnly(ap.dueDate)}${ap.isOverdue ? '<div class="sub"><span class="badge red">Quá hạn</span></div>' : ''}</td>
+                  <td>${dateOnly(ap.dueDate)}${payableAgingBadge(ap)}</td>
                   <td>${status(ap.status)}${ap.matchStatus ? `<div>${b2bStatus(ap.matchStatus)}</div>` : ''}</td>
                   <td>
-                    ${
-                      ap.balanceAmount > 0
+                    <div class="action-group">
+                      ${action('payable-detail', 'Lịch sử', 'eye', 'xs', `data-id="${e(ap.id)}"`)}
+                      ${ap.balanceAmount > 0
                         ? (ap.matchStatus && ap.matchStatus !== 'MATCHED' ? b2bStatus(ap.matchStatus) :
                           action('payable-pay', 'Ghi nhận chi', 'cash', 'xs primary', `data-id="${e(ap.id)}"`))
-                        : '<span class="sub">Đã tất toán</span>'
-                    }
+                        : '<span class="sub">Đã tất toán</span>'}
+                    </div>
                   </td>
                 </tr>`,
               ),
@@ -218,7 +223,7 @@ function purchasesView() {
       </div>
       ${
         apiState.loading.supplierReturns && !apiState.supplierReturnsLoaded
-          ? '<div class="panel-body"><div class="note">Đang tải phiếu trả hàng NCC…</div></div>'
+          ? loadingBlock('Đang tải phiếu trả hàng NCC…')
           : table(
               ['Mã phiếu', 'Nhà cung cấp', 'PO gốc', 'Người lập', 'Tổng giá trị trả', 'Lý do', 'Trạng thái', 'Thao tác'],
               srp.items.map(
@@ -238,6 +243,10 @@ function purchasesView() {
             ) + srp.foot
       }
     </section>`;
+  }
+
+  if (purchasesTab === 'b2b-console') {
+    tabContent = b2bConsoleView();
   }
 
   return (
@@ -373,8 +382,8 @@ async function supplierRespondModal(purchaseId, isStoreCounter = false) {
             (i) => `<tr>
               <td><code>${e(i.sku)}</code></td>
               <td class="name">${e(i.productName)}</td>
-              <td><input type="number" min="1" step="1" value="${i.qty}" data-nego-qty="${e(i.productId)}" style="width:88px"></td>
-              <td><input type="number" min="0" step="1" value="${i.unitCost}" data-nego-cost="${e(i.productId)}" style="width:110px"></td>
+              <td><input type="number" min="1" step="1" value="${i.qty}" data-nego-qty="${e(i.productId)}" aria-label="Số lượng đề xuất ${e(i.productName)}" style="width:88px"></td>
+              <td><input type="number" min="0" step="1" value="${i.unitCost}" data-nego-cost="${e(i.productId)}" aria-label="Đơn giá đề xuất ${e(i.productName)}" style="width:110px"></td>
             </tr>`,
           ),
         )}
@@ -431,11 +440,11 @@ async function createGrnModal(prefillPurchaseId = '') {
             (i) => `<tr data-scan-product-id="${e(i.productId)}" data-scan-sku="${e(i.sku)}">
               <td class="name"><strong>${e(i.productName)}</strong><div class="sub"><code>${e(i.sku)}</code></div></td>
               <td>${number(i.qty)} / <strong>${number(i.receivedQty || 0)}</strong> (còn ${number(i.remainingQty)})</td>
-              <td><input type="number" min="0" max="${i.remainingQty}" step="1" value="${i.remainingQty}" data-grn-qty="${e(i.productId)}" data-base-max="${i.remainingQty}" style="width:82px">
+              <td><input type="number" min="0" max="${i.remainingQty}" step="1" value="${i.remainingQty}" data-grn-qty="${e(i.productId)}" data-base-max="${i.remainingQty}" aria-label="Số lượng nhận ${e(i.productName)}" style="width:82px">
                 ${productQuantitySelect(apiState.products?.find((p) => p.id === i.productId), 'Đơn vị nhận', `unit-${i.productId}`, `data-grn-unit="${e(i.productId)}"`)}</td>
-              <td><input type="number" min="0" step="1" value="${i.unitCost}" data-grn-cost="${e(i.productId)}" style="width:105px"></td>
-              <td><input type="date" value="${e(i.expiryDate || defaultExp)}" data-grn-exp="${e(i.productId)}" ${i.hasExpiry !== false ? 'required' : ''}></td>
-              <td><input type="text" value="${e(i.batchCode || '')}" data-grn-batch="${e(i.productId)}" placeholder="Tự sinh" style="width:105px"></td>
+              <td><input type="number" min="0" step="1" value="${i.unitCost}" data-grn-cost="${e(i.productId)}" aria-label="Đơn giá nhận ${e(i.productName)}" style="width:105px"></td>
+              <td><input type="date" value="${e(i.expiryDate || defaultExp)}" data-grn-exp="${e(i.productId)}" aria-label="Hạn sử dụng ${e(i.productName)}" ${i.hasExpiry !== false ? 'required' : ''}></td>
+              <td><input type="text" value="${e(i.batchCode || '')}" data-grn-batch="${e(i.productId)}" aria-label="Mã lô ${e(i.productName)}" placeholder="Tự sinh" style="width:105px"></td>
             </tr>`,
           ),
         )}
@@ -452,12 +461,236 @@ async function createGrnModal(prefillPurchaseId = '') {
 }
 
 function b2bStatus(value) {
-  const labels = {
-    PENDING: 'Chờ gửi', RETRYING: 'Hẹn gửi lại', DELIVERED: 'Đã giao', DEAD_LETTER: 'Cần xử lý',
-    MATCHED: 'Đã đối chiếu', VARIANCE_HOLD: 'Tạm giữ thanh toán', DISPUTED: 'Đang tranh chấp',
-    OPEN: 'Chờ phản hồi', CREDIT_ACCEPTED: 'Đã nhận credit',
+  const map = {
+    PENDING: ['Chờ gửi', 'yellow'],
+    IN_PROGRESS: ['Đang gửi', 'blue'],
+    RETRYING: ['Hẹn gửi lại', 'yellow'],
+    DELIVERED: ['Đã giao', 'green'],
+    DEAD_LETTER: ['Cần xử lý', 'red'],
+    MATCHED: ['Đã đối chiếu', 'green'],
+    VARIANCE_HOLD: ['Tạm giữ thanh toán', 'red'],
+    DISPUTED: ['Đang tranh chấp', 'red'],
+    OPEN: ['Chờ phản hồi', 'yellow'],
+    CREDIT_ACCEPTED: ['Đã nhận credit', 'green'],
+    CLOSED: ['Bình thường (CLOSED)', 'green'],
+    HALF_OPEN: ['Thử phục hồi (HALF_OPEN)', 'yellow'],
   };
-  return value ? badge(labels[value] || value, ['DELIVERED', 'MATCHED', 'CREDIT_ACCEPTED'].includes(value) ? 'green' : 'yellow') : '—';
+  if (!value) return '—';
+  const [label, color] = map[value] || [value, 'gray'];
+  return badge(label, color);
+}
+
+function b2bEventAge(iso) {
+  if (!iso) return '—';
+  const ms = Date.now() - new Date(iso).getTime();
+  if (!Number.isFinite(ms) || ms < 0) return date(iso);
+  const mins = Math.floor(ms / 60000);
+  if (mins < 1) return 'Vừa xong';
+  if (mins < 60) return `${mins} phút trước`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs} giờ trước`;
+  return `${Math.floor(hrs / 24)} ngày trước`;
+}
+
+function payableAgingBadge(ap) {
+  if (!ap || Number(ap.balanceAmount || 0) <= 0 || !ap.dueDate) return '';
+  const today = todayVnYmd();
+  const diffDays = Math.round((Date.parse(String(ap.dueDate).slice(0, 10) + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000);
+  if (diffDays < 0) return `<div class="sub"><span class="badge red">Quá hạn ${number(Math.abs(diffDays))} ngày</span></div>`;
+  if (diffDays <= 3) return `<div class="sub"><span class="badge yellow">Đến hạn sau ${number(diffDays)} ngày</span></div>`;
+  return `<div class="sub"><span class="badge green">Còn ${number(diffDays)} ngày</span></div>`;
+}
+
+async function payableDetailModal(payableId) {
+  const { item: ap } = await api.getPayable(payableId);
+  if (!ap) throw new Error('Không tìm thấy phiếu công nợ NCC.');
+  const payments = ap.payments || [];
+  showModal(
+    `Chi tiết & Lịch sử công nợ · ${e(ap.id)}`,
+    `<div class="modal-content stack">
+      <div class="detail-grid">
+        <div><small>Nhà cung cấp</small><strong>${e(ap.supplierName)}</strong></div>
+        <div><small>Chứng từ gốc</small><strong><code>${e(ap.purchaseId)}</code>${ap.receiptId ? ` / <code>${e(ap.receiptId)}</code>` : ''}</strong></div>
+        <div><small>Tổng nợ / Đã trả</small><strong class="money">${money(ap.totalAmount)} / ${money(ap.paidAmount)}</strong></div>
+        <div><small>Dư nợ còn lại</small><strong class="money ${ap.balanceAmount > 0 ? 'negative' : 'positive'}">${money(ap.balanceAmount)}</strong></div>
+        <div><small>Hạn thanh toán</small><strong>${dateOnly(ap.dueDate)}</strong>${payableAgingBadge(ap)}</div>
+        <div><small>Đối chiếu B2B / Trạng thái</small><strong>${ap.matchStatus ? b2bStatus(ap.matchStatus) : e(ap.statusLabel || ap.status)}</strong></div>
+      </div>
+      <h3>Lịch sử thanh toán (${number(payments.length)} đợt)</h3>
+      ${payments.length
+        ? table(
+            ['Thời gian', 'Phương thức', 'Mã tham chiếu', 'Số tiền', 'Người ghi nhận', 'Ghi chú'],
+            payments.map((p) => `<tr>
+              <td>${date(p.createdAt)}</td>
+              <td>${e(p.paymentMethod === 'BANK_TRANSFER' ? 'Chuyển khoản' : p.paymentMethod === 'CASH' ? 'Tiền mặt' : p.paymentMethod)}</td>
+              <td><code>${e(p.paymentRef || '—')}</code></td>
+              <td class="money positive"><strong>${money(p.amount)}</strong></td>
+              <td>${e(p.actorName || '—')}</td>
+              <td class="wrap-cell">${e(p.note || '—')}</td>
+            </tr>`),
+          )
+        : empty('Chưa phát sinh thanh toán', 'Chứng từ này chưa có đợt chi tiền nào.', 'cash')}
+    </div>
+    <div class="modal-footer">
+      ${action('close-modal', 'Đóng')}
+      ${ap.balanceAmount > 0 && (!ap.matchStatus || ap.matchStatus === 'MATCHED') ? action('payable-pay', 'Ghi nhận chi', 'cash', 'primary', `data-id="${e(ap.id)}"`) : ''}
+    </div>`,
+    true,
+  );
+}
+
+function b2bReplayModal(eventId, correlationId = '') {
+  if (!store.hasPermission('PURCHASE_APPROVE')) {
+    notify('Bạn không có quyền gửi lại sự kiện B2B (PURCHASE_APPROVE).', true);
+    return;
+  }
+  modalContext = { type: 'b2b-replay', eventId };
+  showModal(
+    `Gửi lại sự kiện DLQ · ${e(correlationId || eventId)}`,
+    `<form id="b2b-replay-form">
+      <div class="modal-content stack">
+        <div class="note yellow">Sự kiện lỗi (<code>DEAD_LETTER</code>) sẽ được đưa về hàng đợi <code>PENDING</code> và ghi nhận người thực hiện + lý do vào Nhật ký kiểm toán.</div>
+        ${field('Lý do gửi lại (*)', 'reason', 'Gửi lại thủ công', 'text', 'required minlength="2" maxlength="300"')}
+        ${formError()}
+      </div>
+      <div class="modal-footer">
+        ${action('close-modal', 'Hủy')}
+        <button type="submit" class="btn primary">${icon('refresh')}Xác nhận gửi lại</button>
+      </div>
+    </form>`,
+  );
+}
+
+function b2bLifecycleSteps(po) {
+  const st = po.status;
+  const confirmed = ['GuiNCC', 'NCCPhanHoi', 'ThuongLuong', 'DaThongNhat', 'DangNhanHang', 'Confirmed'].includes(st);
+  const agreed = ['DaThongNhat', 'DangNhanHang', 'Confirmed'].includes(st);
+  const hasGrn = Number(po.totalReceivedQty || 0) > 0 || ['DangNhanHang', 'Confirmed'].includes(st);
+  const fullyReceived = st === 'Confirmed';
+  const steps = [
+    ['PO', true],
+    ['Xác nhận', agreed ? 'done' : confirmed ? 'active' : ''],
+    ['ASN', agreed ? 'active' : ''],
+    ['GRN', fullyReceived ? 'done' : hasGrn ? 'active' : ''],
+    ['Hóa đơn', fullyReceived ? 'active' : ''],
+    ['Công nợ', fullyReceived ? 'active' : ''],
+  ];
+  return `<div class="b2b-lifecycle">${steps.map(([label, state]) => `<span class="b2b-step ${state === true ? 'done' : state}">${e(label)}</span>`).join('')}</div>`;
+}
+
+function b2bConsoleView() {
+  const outbox = apiState.b2bOutbox || [];
+  const partners = apiState.b2bStatus || [];
+  const pos = apiState.purchases || [];
+  const isHqManager = typeof canManageB2bConnections === 'function' && canManageB2bConnections();
+  const activeCount = isHqManager
+    ? partners.filter((p) => p.enabled && p.circuit !== 'OPEN').length
+    : outbox.filter((x) => x.status === 'DELIVERED').length;
+  const pendingCount = outbox.filter((x) => ['PENDING', 'IN_PROGRESS'].includes(x.status)).length;
+  const retryingCount = outbox.filter((x) => x.status === 'RETRYING').length;
+  const dlqCount = outbox.filter((x) => x.status === 'DEAD_LETTER').length;
+
+  const kpis = `<div class="b2b-console-kpis">
+    <div class="b2b-kpi-card is-ok"><span class="b2b-kpi-label">${isHqManager ? 'Hoạt động (Đối tác)' : 'Hoạt động (Đã giao)'}</span><strong class="b2b-kpi-value">${number(activeCount)}</strong></div>
+    <div class="b2b-kpi-card"><span class="b2b-kpi-label">Chờ gửi / Đang gửi</span><strong class="b2b-kpi-value">${number(pendingCount)}</strong></div>
+    <div class="b2b-kpi-card is-warn"><span class="b2b-kpi-label">Đang thử lại</span><strong class="b2b-kpi-value">${number(retryingCount)}</strong></div>
+    <div class="b2b-kpi-card ${dlqCount > 0 ? 'is-danger' : ''}"><span class="b2b-kpi-label">Cần xử lý (DLQ)</span><strong class="b2b-kpi-value">${number(dlqCount)}</strong></div>
+  </div>`;
+
+  const subTabs = [
+    ['overview', 'Tổng quan & Nhà cung cấp'],
+    ['lifecycle', 'Vòng đời Đơn mua (PO → Công nợ)'],
+    ['queue', `Hàng đợi & DLQ (${number(outbox.length)})`],
+  ];
+
+  let body = '';
+  if (apiState.loading.b2b && !apiState.b2bLoaded) {
+    body = loadingBlock('Đang tải trung tâm vận hành B2B…');
+  } else if (b2bConsoleSubTab === 'overview') {
+    const q = filters.b2bPartnerSearch || '';
+    const circuitFilter = filters.b2bCircuit || '';
+    const filteredPartners = partners.filter((p) =>
+      match(`${p.supplierCode} ${p.endpointUrl || ''} ${p.activeKeyId || ''}`, q) && (!circuitFilter || p.circuit === circuitFilter),
+    );
+    body = `<div class="table-tools">
+      ${filterInput('b2bPartnerSearch', 'Tìm mã đối tác, endpoint, key ID…')}
+      ${filterSelect('b2bCircuit', [['', 'Tất cả mạch'], ['CLOSED', 'CLOSED (Bình thường)'], ['HALF_OPEN', 'HALF_OPEN (Thử phục hồi)'], ['OPEN', 'OPEN (Ngắt mạch)']])}
+    </div>` +
+    (isHqManager
+      ? (filteredPartners.length
+          ? table(
+              ['Đối tác', 'Trạng thái', 'Mạch Circuit Breaker', 'Xoay khóa (Masked)', 'Đồng thời / Timeout', 'Hàng đợi / DLQ / Đã giao'],
+              filteredPartners.map((p) => {
+                const circuitBadge = p.circuit === 'OPEN' ? badge(`OPEN (${number(p.failures || 0)} lỗi)`, 'red') : b2bStatus(p.circuit || 'CLOSED');
+                const keyMeta = p.activeKeyId
+                  ? `<div class="b2b-key-meta"><span>Active: <code>${e(p.activeKeyId)}</code></span>${p.graceKeyId ? `<span class="sub">Grace: <code>${e(p.graceKeyId)}</code> · ${date(p.graceExpiresAt)}</span>` : '<span class="sub">Không có grace key</span>'}</div>`
+                  : '<span class="sub">Cấu hình biến môi trường</span>';
+                return `<tr>
+                  <td class="name"><strong>${e(p.supplierCode)}</strong><div class="sub">${e(p.endpointUrl || p.source || 'env')}</div></td>
+                  <td>${p.enabled ? badge('Đang bật', 'green') : badge('Đang tắt', 'gray')}</td>
+                  <td>${circuitBadge}</td>
+                  <td>${keyMeta}</td>
+                  <td class="money">${number(p.maxConcurrency || 1)} luồng · ${number(p.timeoutMs || 4000)}ms</td>
+                  <td class="money">${number(p.queue || 0)} / <span class="${p.deadLetter ? 'negative' : ''}">${number(p.deadLetter || 0)}</span> / ${number(p.delivered || 0)}</td>
+                </tr>`;
+              }),
+            )
+          : empty('Không có đối tác B2B khớp bộ lọc', 'Cấu hình kết nối B2B tại mục Nhà cung cấp (Trụ sở HQ).', 'branch'))
+      : '<div class="panel-body"><div class="note">Cấu hình khóa HMAC và Circuit Breaker được quản lý ở cấp Trụ sở (HQ). Tại chi nhánh hiện tại bạn vẫn theo dõi được vòng đời đơn mua và hàng đợi đồng bộ ở các tab bên cạnh.</div></div>');
+  } else if (b2bConsoleSubTab === 'lifecycle') {
+    const recentPos = pos.slice(0, 15);
+    body = recentPos.length
+      ? table(
+          ['Mã PO / NCC', 'Tiến độ nhận (GRN)', 'Chuỗi vòng đời (PO → Công nợ)', 'Trạng thái', 'Thao tác'],
+          recentPos.map((po) => `<tr>
+            <td class="name"><code>${e(po.id)}</code><div class="sub">${e(po.supplierName)}</div></td>
+            <td class="money"><strong>${number(po.totalReceivedQty || 0)}</strong> / ${number(po.totalQty)} đv<div class="sub">${money(po.totalAmount)}</div></td>
+            <td>${b2bLifecycleSteps(po)}</td>
+            <td>${status(po.status)}</td>
+            <td>${action('purchase-detail', 'Chi tiết & ASN', 'eye', 'xs', `data-id="${e(po.id)}"`)}</td>
+          </tr>`),
+        )
+      : empty('Chưa có đơn đặt hàng B2B', 'Tạo đơn đặt hàng hoặc tạo PO nháp từ gợi ý nhập hàng.', 'truck');
+  } else {
+    const qFilter = filters.b2bQueueStatus || '';
+    const qSearch = filters.b2bQueueSearch || '';
+    const rows = outbox.filter((item) =>
+      (!qFilter || item.status === qFilter) && match(`${item.correlationId} ${item.eventType} ${item.partnerId || ''} ${item.lastError || ''}`, qSearch),
+    );
+    body = `<div class="table-tools">
+      ${filterInput('b2bQueueSearch', 'Tìm mã liên kết, sự kiện, lỗi…')}
+      ${filterSelect('b2bQueueStatus', [['', 'Tất cả trạng thái'], ['PENDING', 'Chờ gửi (PENDING)'], ['IN_PROGRESS', 'Đang gửi (IN_PROGRESS)'], ['RETRYING', 'Đang thử lại (RETRYING)'], ['DELIVERED', 'Đã giao (DELIVERED)'], ['DEAD_LETTER', 'Cần xử lý (DEAD_LETTER)']])}
+    </div>` +
+    (rows.length
+      ? table(
+          ['Chi nhánh / Đối tác / Mã liên kết', 'Sự kiện', 'Lần gửi & Tuổi', 'Trạng thái & Lý do lỗi', 'Thao tác'],
+          rows.map((item) => `<tr>
+            <td>${e(item.branchId)} · ${e(item.partnerId || '—')}<div class="sub"><code>${e(item.correlationId)}</code></div></td>
+            <td>${e(item.eventType)}</td>
+            <td class="money">${number(item.attempts)} lần<div class="sub">${b2bEventAge(item.createdAt)}</div></td>
+            <td class="wrap-cell">${b2bStatus(item.status)}${item.lastError ? `<div class="sub negative">${e(item.lastError)}</div>` : ''}${item.replayReason ? `<div class="sub">Replay: ${e(item.replayReason)}</div>` : ''}</td>
+            <td>${item.status === 'DEAD_LETTER' && store.hasPermission('PURCHASE_APPROVE')
+              ? action('b2b-replay-modal', 'Gửi lại (DLQ)', 'refresh', 'xs primary', `data-id="${e(item.eventId)}" data-correlation="${e(item.correlationId)}"`)
+              : '<span class="sub">—</span>'}</td>
+          </tr>`),
+        )
+      : empty('Hàng đợi B2B sạch', 'Không có sự kiện nào khớp điều kiện lọc hiện tại.', 'check'));
+  }
+
+  return `${kpis}<section class="panel">
+    <div class="panel-head">
+      <div>
+        <h2>Trung tâm vận hành Nhà cung cấp (B2B Supplier Console)</h2>
+        <p class="sub">Giám sát trạng thái kết nối, mạch Circuit Breaker, vòng đời PO → ASN → GRN → Hóa đơn → Công nợ và xử lý hàng đợi DLQ.</p>
+      </div>
+      ${action('b2b-refresh', 'Làm mới dữ liệu', 'refresh', 'small')}
+    </div>
+    <div class="b2b-subtabs" role="tablist" aria-label="Phân khu trung tâm B2B">
+      ${subTabs.map(([k, label]) => `<button type="button" role="tab" aria-selected="${b2bConsoleSubTab === k}" class="${b2bConsoleSubTab === k ? 'active' : ''}" data-action="b2b-subtab" data-subtab="${k}">${label}</button>`).join('')}
+    </div>
+    ${apiState.b2bError ? `<div class="panel-body"><div class="note red" role="alert">${e(apiState.b2bError)}</div></div>` : ''}
+    ${body}
+  </section>`;
 }
 
 async function b2bOutboxModal() {
@@ -467,7 +700,7 @@ async function b2bOutboxModal() {
       <td>${e(item.branchId)} · <code>${e(item.correlationId)}</code></td><td>${e(item.eventType)}</td>
       <td>${number(item.attempts)}</td><td>${b2bStatus(item.status)}<div class="sub">${e(item.lastError || '')}</div></td>
       <td>${item.status === 'DEAD_LETTER' && store.hasPermission('PURCHASE_APPROVE')
-        ? action('b2b-replay', 'Gửi lại', 'refresh', 'small', `data-id="${e(item.eventId)}"`) : ''}</td></tr>`))
+        ? action('b2b-replay-modal', 'Gửi lại', 'refresh', 'small', `data-id="${e(item.eventId)}" data-correlation="${e(item.correlationId)}"`) : ''}</td></tr>`))
     : '<p>Chi nhánh chưa có sự kiện B2B.</p>'}</div>
     <div class="modal-footer">${action('b2b-outbox', 'Làm mới', 'refresh')}${action('close-modal', 'Đóng')}</div>`, true);
 }
@@ -514,9 +747,10 @@ async function payablePayModal(payableId) {
         <div class="detail-grid">
           <div><small>Nhà cung cấp</small><strong>${e(ap.supplierName)}</strong></div>
           <div><small>Chứng từ gốc</small><strong><code>${e(ap.purchaseId)}</code>${ap.receiptId ? ` / ${e(ap.receiptId)}` : ''}</strong></div>
-          <div><small>Tổng nợ / Đã trả</small><strong>${money(ap.totalAmount)} / ${money(ap.paidAmount)}</strong></div>
+          <div><small>Tổng nợ / Đã trả</small><strong class="money">${money(ap.totalAmount)} / ${money(ap.paidAmount)}</strong></div>
           <div><small>Dư nợ còn lại</small><strong class="money negative">${money(ap.balanceAmount)}</strong></div>
         </div>
+        ${(ap.payments || []).length ? `<div class="note">Đã thanh toán <strong>${number(ap.payments.length)}</strong> đợt trước đó (gần nhất: ${money(ap.payments[0].amount)} lúc ${date(ap.payments[0].createdAt)}).</div>` : ''}
         ${field('Số tiền thanh toán đợt này (₫) (*)', 'amount', ap.balanceAmount, 'number', `required min="1" max="${ap.balanceAmount}" step="1"`)}
         ${selectField(
           'Phương thức chi (*)',

@@ -280,8 +280,16 @@ function posView() {
           <div class="pos-search">
             ${icon('search')}
             ${filterInput('pos', 'Quét mã vạch / nhập SKU hoặc tên sản phẩm rồi nhấn Enter…')}
+            <kbd class="kbd-hint" aria-hidden="true">Enter</kbd>
           </div>
           ${action('scan', 'Quét mã / Camera', 'scan', 'small primary')}
+        </div>
+        <div class="pos-shortcut-bar" aria-label="Phím tắt bán hàng nhanh">
+          <span><kbd class="kbd-hint">F2</kbd> Ô quét mã</span>
+          <span><kbd class="kbd-hint">Enter</kbd> Thêm nhanh</span>
+          <span><kbd class="kbd-hint">F4</kbd> Lưu đơn tạm</span>
+          <span><kbd class="kbd-hint">F8</kbd> Thanh toán</span>
+          <span><kbd class="kbd-hint">Ctrl+K</kbd> Tìm nhanh</span>
         </div>
         <div class="pos-toolbar-secondary">
           <div class="pos-flag-tabs" role="group" aria-label="Lọc nhanh mặt hàng nổi bật">
@@ -309,7 +317,7 @@ function posView() {
         </div>
         ${
           apiState.loading.pos && !apiState.productsLoaded
-            ? '<div class="panel-body"><div class="note">Đang tải danh mục hàng hóa thực tế từ SQLite…</div></div>'
+            ? loadingBlock('Đang tải danh mục hàng hóa…')
             : `<div class="product-grid">${
                 products
                   .map((p) => {
@@ -349,14 +357,14 @@ function posView() {
                           ? `<div class="pos-card-footer"><button type="button" class="btn small disabled wide" disabled title="Sản phẩm đã hết tồn kho khả dụng (BR-03)">${icon('close')} Hết tồn kho</button></div>`
                           : `<div class="pos-card-stepper-wrap">
                               <div class="pos-card-stepper">
-                                <button type="button" class="stepper-btn" data-action="pos-card-qty-step" data-step="-1" data-id="${e(p.id)}" title="Giảm số lượng">−</button>
+                                <button type="button" class="stepper-btn" data-action="pos-card-qty-step" data-step="-1" data-id="${e(p.id)}" title="Giảm số lượng" aria-label="Giảm số lượng ${e(p.name)}">−</button>
                                 <input type="number" min="1" max="${salableStock}" value="1" class="stepper-input" data-input="pos-card-qty" data-id="${e(p.id)}" aria-label="Số lượng mua ${e(p.name)}">
-                                <button type="button" class="stepper-btn" data-action="pos-card-qty-step" data-step="1" data-id="${e(p.id)}" ${salableStock <= 1 ? 'disabled title="Đã đạt tồn khả dụng tối đa"' : 'title="Tăng số lượng"'}>+</button>
+                                <button type="button" class="stepper-btn" data-action="pos-card-qty-step" data-step="1" data-id="${e(p.id)}" aria-label="Tăng số lượng ${e(p.name)}" ${salableStock <= 1 ? 'disabled title="Đã đạt tồn khả dụng tối đa"' : 'title="Tăng số lượng"'}>+</button>
                               </div>
                               <div class="pos-quick-chips">
-                                <button type="button" class="chip-qty" data-action="pos-card-quick-qty" data-qty="1" data-id="${e(p.id)}">1</button>
-                                <button type="button" class="chip-qty" data-action="pos-card-quick-qty" data-qty="5" data-id="${e(p.id)}" ${salableStock < 5 ? `disabled title="Chỉ còn tồn ${salableStock}"` : ''}>5</button>
-                                <button type="button" class="chip-qty" data-action="pos-card-quick-qty" data-qty="10" data-id="${e(p.id)}" ${salableStock < 10 ? `disabled title="Chỉ còn tồn ${salableStock}"` : ''}>10</button>
+                                <button type="button" class="chip-qty" data-action="pos-card-quick-qty" data-qty="1" data-id="${e(p.id)}" aria-label="Chọn nhanh 1 ${e(p.name)}">1</button>
+                                <button type="button" class="chip-qty" data-action="pos-card-quick-qty" data-qty="5" data-id="${e(p.id)}" aria-label="Chọn nhanh 5 ${e(p.name)}" ${salableStock < 5 ? `disabled title="Chỉ còn tồn ${salableStock}"` : ''}>5</button>
+                                <button type="button" class="chip-qty" data-action="pos-card-quick-qty" data-qty="10" data-id="${e(p.id)}" aria-label="Chọn nhanh 10 ${e(p.name)}" ${salableStock < 10 ? `disabled title="Chỉ còn tồn ${salableStock}"` : ''}>10</button>
                               </div>
                             </div>
                             <div class="pos-card-footer">
@@ -407,7 +415,7 @@ function posView() {
                               '−',
                               '',
                               'small',
-                              `data-id="${e(i.productId)}" data-delta="-1" ${atMin ? 'disabled title="Số lượng tối thiểu là 1 (dùng nút X để bỏ khỏi giỏ)"' : 'title="Giảm 1"'}`,
+                              `data-id="${e(i.productId)}" data-delta="-1" aria-label="Giảm số lượng ${e(i.name)}" ${atMin ? 'disabled title="Số lượng tối thiểu là 1 (dùng nút X để bỏ khỏi giỏ)"' : 'title="Giảm 1"'}`,
                             )}
                             <input id="cart-qty-${e(i.productId)}" type="number" class="cart-direct-input" min="1" max="${maxStock}" value="${i.qty}" data-input="cart-direct-qty" data-id="${e(i.productId)}" aria-label="Số lượng ${e(i.name)}">
                             ${action(
@@ -415,7 +423,7 @@ function posView() {
                               '+',
                               '',
                               'small',
-                              `data-id="${e(i.productId)}" data-delta="1" ${atMax ? `disabled title="Đã đạt tồn khả dụng tối đa (${maxStock}) — cấm xuất âm kho"` : 'title="Tăng 1"'}`,
+                              `data-id="${e(i.productId)}" data-delta="1" aria-label="Tăng số lượng ${e(i.name)}" ${atMax ? `disabled title="Đã đạt tồn khả dụng tối đa (${maxStock}) — cấm xuất âm kho"` : 'title="Tăng 1"'}`,
                             )}
                             <label class="row gap4" style="font-size:11.5px;color:#475569;margin-left:auto" title="Giảm giá dòng hàng (₫)${store.user?.role === 'CASHIER' ? ` · Thu ngân tối đa ${t.maxCashierPct}%` : ''}">
                               <span>Giảm:</span>
@@ -607,7 +615,7 @@ function posView() {
                 : `disabled title="${t.hasLineDiscountViolation ? 'Vượt hạn mức giảm giá Thu ngân' : 'Vui lòng chọn ít nhất 1 sản phẩm'}"`,
             )}
           </div>
-          <div class="cart-notice">${icon('shield')} Thanh toán 100% nguyên tử trên SQLite · Cấm xuất âm kho · Xuất lô FEFO (BR-03)</div>
+          <div class="cart-notice">${icon('shield')} Thanh toán nguyên tử · Cấm xuất âm kho · Xuất lô FEFO (BR-03)</div>
         </div>
         <div class="held-banner">
           <span>${posHeldOrders.length} đơn tạm đang giữ</span>

@@ -139,8 +139,45 @@ const apiState = {
   supplierReturns: [],
   supplierReturnsSummary: { total: 0, pendingCount: 0, approvedCount: 0, totalAmount: 0 },
   supplierReturnsLoaded: false,
+  b2bStatus: [],
+  b2bOutbox: [],
+  b2bLoaded: false,
+  b2bError: '',
+  serverPages: {},
+  serverMeta: {},
   loading: {},
 };
+
+function canManageB2bConnections() {
+  return Boolean(
+    store.user?.isHq &&
+      (store.user?.role === 'ADMIN' || (store.user?.role === 'MANAGER' && store.hasPermission('SUPPLIER_MANAGE'))),
+  );
+}
+
+function canExportAuditLogs() {
+  return Boolean(['ADMIN', 'MANAGER'].includes(store.user?.role) && store.hasPermission('AUDIT_LOG_VIEW'));
+}
+
+function canCreateFromRestock() {
+  return Boolean(
+    store.user?.role === 'ADMIN' || (store.user?.role === 'MANAGER' && store.hasPermission('PURCHASE_CREATE')),
+  );
+}
+
+function recordServerMeta(key, items, summary) {
+  const page = Number(apiState.serverPages[key] || 1);
+  const limit = 200;
+  const count = Array.isArray(items) ? items.length : 0;
+  const total = Number(summary?.total || 0);
+  apiState.serverMeta[key] = {
+    page,
+    limit,
+    count,
+    hasMore: count === limit || (total > 0 && page * limit < total),
+    total,
+  };
+}
 
 function getAuthToken() {
   try {
@@ -302,6 +339,12 @@ function resetApiCaches() {
   apiState.supplierReturns = [];
   apiState.supplierReturnsSummary = { total: 0, pendingCount: 0, approvedCount: 0, totalAmount: 0 };
   apiState.supplierReturnsLoaded = false;
+  apiState.b2bStatus = [];
+  apiState.b2bOutbox = [];
+  apiState.b2bLoaded = false;
+  apiState.b2bError = '';
+  apiState.serverPages = {};
+  apiState.serverMeta = {};
   apiState.loading = {};
 }
 
@@ -389,8 +432,10 @@ async function apiRequest(method, url, body = null, options = {}) {
   if (res.status === 503) {
     const busy = await res.clone().json().catch(() => null);
     if (busy?.error?.code === 'DB_BUSY_RETRYABLE') {
-      throw Object.assign(new Error('Dữ liệu đang bận. Vui lòng thử lại giao dịch.'), {
-        status: res.status, code: busy.error.code,
+      throw Object.assign(new Error('Hệ thống đang bận. Giỏ hàng đã được giữ lại. Vui lòng thử lại.'), {
+        status: res.status,
+        code: busy.error.code,
+        retryable: true,
       });
     }
   }
@@ -407,10 +452,22 @@ async function apiRequest(method, url, body = null, options = {}) {
   }
 
   if (!res.ok) {
-    const message = payload?.error?.message || `Yêu cầu thất bại (HTTP ${res.status}).`;
+    const serverMessage = payload?.error?.message || `Yêu cầu thất bại (HTTP ${res.status}).`;
+    const code = payload?.error?.code || 'HTTP_ERROR';
+    let message = serverMessage;
+    if (res.status === 409 && (code === 'IDEMPOTENCY_KEY_MISMATCH' || code === 'IDEMPOTENCY_KEY_CONFLICT')) {
+      message = 'Thông tin giao dịch chưa đồng nhất. Vui lòng kiểm tra trước khi thanh toán lại.';
+    } else if (
+      url.includes('/api/pos/checkout') &&
+      (['INSUFFICIENT_STOCK', 'OUT_OF_STOCK', 'FEFO_CONFLICT', 'BATCH_EXPIRED'].includes(code) ||
+        /không đủ tồn|tồn kho|xuất âm kho|hết hạn|FEFO/i.test(serverMessage))
+    ) {
+      message = 'Số lượng tồn kho đã thay đổi. Vui lòng kiểm tra lại giỏ hàng.';
+    }
     const err = new Error(message);
     err.status = res.status;
-    err.code = payload?.error?.code || 'HTTP_ERROR';
+    err.code = code;
+    err.serverDetail = serverMessage;
     if (res.status === 401 && !options.skipAuthRedirect && getAuthToken() === token) {
       clearLocalSession();
       if (typeof loginScreen === 'function') {
@@ -447,6 +504,39 @@ const api = {
   exportBackup: () => apiRequest('GET', '/api/system/backup'),
   restoreBackup: (snapshot) => apiRequest('POST', '/api/system/restore', snapshot),
   queryAuditLogs: (params = {}) => apiRequest('GET', `/api/audit-logs${buildQuery(params)}`),
+  exportAuditLogs: async (format = 'csv', params = {}) => {
+    const cleanFormat = format === 'json' ? 'json' : 'csv';
+    const headers = { Accept: cleanFormat === 'json' ? 'application/json' : 'text/csv' };
+    const token = getAuthToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+      const scope = readBranchSelection();
+      if (scope.branchId) headers['X-Branch-Id'] = scope.branchId;
+      if (scope.registerId) headers['X-Register-Id'] = scope.registerId;
+    }
+    const res = await fetch(`/api/audit-logs/export${buildQuery({ ...params, format: cleanFormat, limit: 100 })}`, {
+      method: 'GET',
+      headers,
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      const errPayload = await res.json().catch(() => ({}));
+      throw new Error(errPayload?.error?.message || `Xuất nhật ký thất bại (HTTP ${res.status}).`);
+    }
+    const blob = await res.blob();
+    const total = Number(res.headers.get('X-Total-Count') || 0);
+    if (typeof document !== 'undefined' && typeof URL !== 'undefined') {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `audit.${cleanFormat}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    return { format: cleanFormat, total, size: blob.size };
+  },
 
   // M2 Catalog & Stock Ledger
   listProductImages: () => apiRequest('GET', '/api/product-images'),
@@ -482,6 +572,7 @@ const api = {
 
   // M3 Purchases, Restock Suggestions & Stock Audits
   listRestockSuggestions: () => apiRequest('GET', '/api/restock-suggestions'),
+  createPurchaseFromRestock: (data) => apiRequest('POST', '/api/purchases/from-restock', data),
   listPurchases: (params = {}) => apiRequest('GET', `/api/purchases${buildQuery(params)}`),
   getPurchase: (id) => apiRequest('GET', `/api/purchases/${encodeURIComponent(id)}`),
   createPurchase: (data) => apiRequest('POST', '/api/purchases', data),
@@ -594,9 +685,14 @@ const api = {
 
   listGrns: (params = {}) => apiRequest('GET', `/api/grns${buildQuery(params)}`),
   listB2bOutbox: () => apiRequest('GET', '/api/b2b/outbox'),
+  getB2bStatus: () => apiRequest('GET', '/api/b2b/status'),
+  listB2bConnections: () => apiRequest('GET', '/api/b2b/connections'),
   getSupplierB2bTerms: (id) => apiRequest('GET', `/api/b2b/suppliers/${encodeURIComponent(id)}/terms`),
   updateSupplierB2bTerms: (id, data) => apiRequest('PUT', `/api/b2b/suppliers/${encodeURIComponent(id)}/terms`, data),
-  replayB2bEvent: (id) => apiRequest('POST', `/api/b2b/outbox/${encodeURIComponent(id)}/replay`, {}),
+  replayB2bEvent: (id, reason = 'Gửi lại thủ công') =>
+    apiRequest('POST', `/api/b2b/outbox/${encodeURIComponent(id)}/replay`, {
+      reason: String(reason || 'Gửi lại thủ công').trim() || 'Gửi lại thủ công',
+    }),
   getGrn: (id) => apiRequest('GET', `/api/grns/${encodeURIComponent(id)}`),
   createGrn: (data) => apiRequest('POST', '/api/grns', data),
   confirmGrn: (id, idempotencyKey = genIdempotencyKey('grn')) =>
@@ -673,10 +769,11 @@ async function loadAuditLogsData(force = false) {
     const res = await api.queryAuditLogs({
       search: filters.auditSearch || '',
       action: filters.auditAction || '',
+      entityType: filters.auditEntityType || '',
       fromDate,
       toDate,
       page: pagination['audit-logs'] || 1,
-      limit: 12,
+      limit: 15,
     });
     apiState.auditLogs = res;
     apiState.auditLogsLoaded = true;
@@ -837,11 +934,14 @@ async function loadPurchasesData(force = false) {
         status: filters.purchaseStatus || '',
         fromDate,
         toDate,
+        page: apiState.serverPages.purchases || 1,
+        limit: 200,
       }),
       api.listRestockSuggestions(),
     ]);
     apiState.purchases = poRes.items || [];
     apiState.purchasesSummary = poRes.summary || apiState.purchasesSummary;
+    recordServerMeta('purchases', apiState.purchases, apiState.purchasesSummary);
     apiState.purchasesLoaded = true;
     apiState.restockSuggestions = restockRes.items || [];
     apiState.restockLoaded = true;
@@ -873,9 +973,12 @@ async function loadStockAuditsData(force = false) {
       status: filters.auditListStatus || '',
       fromDate,
       toDate,
+      page: apiState.serverPages.audits || 1,
+      limit: 200,
     });
     apiState.stockAudits = res.items || [];
     apiState.stockAuditsSummary = res.summary || apiState.stockAuditsSummary;
+    recordServerMeta('audits', apiState.stockAudits, apiState.stockAuditsSummary);
     apiState.stockAuditsLoaded = true;
   } catch (err) {
     apiState.stockAuditError = err.message;
@@ -978,9 +1081,12 @@ async function loadCustomersData(force = false) {
     const res = await api.listCustomers({
       search: filters.customers || '',
       status: filters.customerStatus || '',
+      page: apiState.serverPages.customers || 1,
+      limit: 200,
     });
     apiState.customers = res.items || [];
     apiState.customersSummary = res.summary || apiState.customersSummary;
+    recordServerMeta('customers', apiState.customers, apiState.customersSummary);
     apiState.customersLoaded = true;
   } catch (err) {
     notify(err.message, true);
@@ -1010,9 +1116,12 @@ async function loadOrdersData(force = false) {
       paymentMethod: filters.orderPayment || '',
       fromDate,
       toDate,
+      page: apiState.serverPages.orders || 1,
+      limit: 200,
     });
     apiState.orders = res.items || [];
     apiState.ordersSummary = res.summary || apiState.ordersSummary;
+    recordServerMeta('orders', apiState.orders, apiState.ordersSummary);
     apiState.ordersLoaded = true;
   } catch (err) {
     apiState.orderError = err.message;
@@ -1042,9 +1151,12 @@ async function loadReturnsData(force = false) {
       status: filters.returnStatus || '',
       fromDate,
       toDate,
+      page: apiState.serverPages.returns || 1,
+      limit: 200,
     });
     apiState.returns = res.items || [];
     apiState.returnsSummary = res.summary || apiState.returnsSummary;
+    recordServerMeta('returns', apiState.returns, apiState.returnsSummary);
     apiState.returnsLoaded = true;
   } catch (err) {
     apiState.returnError = err.message;
@@ -1133,12 +1245,15 @@ async function loadNearExpiryData(force = false) {
       }),
       api.listWriteOffs({
         status: filters.writeoffStatus || '',
+        page: apiState.serverPages.writeoffs || 1,
+        limit: 200,
       }),
     ]);
     apiState.nearExpiry = nearRes || apiState.nearExpiry;
     apiState.nearExpiryLoaded = true;
     apiState.writeoffs = woRes.items || [];
     apiState.writeoffsSummary = woRes.summary || apiState.writeoffsSummary;
+    recordServerMeta('writeoffs', apiState.writeoffs, apiState.writeoffsSummary);
     apiState.writeoffsLoaded = true;
   } catch (err) {
     notify(err.message, true);
@@ -1195,9 +1310,12 @@ async function loadGrnsData(force = false) {
     const res = await api.listGrns({
       search: filters.grnSearch || '',
       status: filters.grnStatus || '',
+      page: apiState.serverPages.grns || 1,
+      limit: 200,
     });
     apiState.grns = res.items || [];
     apiState.grnsSummary = res.summary || apiState.grnsSummary;
+    recordServerMeta('grns', apiState.grns, apiState.grnsSummary);
     apiState.grnsLoaded = true;
   } catch (err) {
     notify(err.message, true);
@@ -1215,9 +1333,12 @@ async function loadPayablesData(force = false) {
     const res = await api.listPayables({
       search: filters.payableSearch || '',
       status: filters.payableStatus || '',
+      page: apiState.serverPages.payables || 1,
+      limit: 200,
     });
     apiState.payables = res.items || [];
     apiState.payablesSummary = res.summary || apiState.payablesSummary;
+    recordServerMeta('payables', apiState.payables, apiState.payablesSummary);
     apiState.payablesLoaded = true;
   } catch (err) {
     notify(err.message, true);
@@ -1235,14 +1356,38 @@ async function loadSupplierReturnsData(force = false) {
     const res = await api.listSupplierReturns({
       search: filters.supRetSearch || '',
       status: filters.supRetStatus || '',
+      page: apiState.serverPages['supplier-returns'] || 1,
+      limit: 200,
     });
     apiState.supplierReturns = res.items || [];
     apiState.supplierReturnsSummary = res.summary || apiState.supplierReturnsSummary;
+    recordServerMeta('supplier-returns', apiState.supplierReturns, apiState.supplierReturnsSummary);
     apiState.supplierReturnsLoaded = true;
   } catch (err) {
     notify(err.message, true);
   } finally {
     apiState.loading.supplierReturns = false;
+    if (page === 'purchases' && $('#content')) render();
+  }
+}
+
+async function loadB2bConsoleData(force = false) {
+  if (!store.hasPermission('PURCHASE_CREATE')) return;
+  if (apiState.loading.b2b && !force) return;
+  apiState.b2bError = '';
+  apiState.loading.b2b = true;
+  try {
+    const jobs = [api.listB2bOutbox()];
+    if (canManageB2bConnections()) jobs.push(api.getB2bStatus());
+    const [outboxRes, statusRes] = await Promise.all(jobs);
+    apiState.b2bOutbox = outboxRes?.items || [];
+    apiState.b2bStatus = statusRes?.items || [];
+    apiState.b2bLoaded = true;
+  } catch (err) {
+    apiState.b2bError = err.message;
+    notify(err.message, true);
+  } finally {
+    apiState.loading.b2b = false;
     if (page === 'purchases' && $('#content')) render();
   }
 }

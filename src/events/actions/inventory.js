@@ -39,8 +39,18 @@ function handleInventoryAction(a) {
       if (purchasesTab === 'grns') loadGrnsData(true);
       else if (purchasesTab === 'payables') loadPayablesData(true);
       else if (purchasesTab === 'supplier-returns') loadSupplierReturnsData(true);
+      else if (purchasesTab === 'b2b-console') loadB2bConsoleData(true);
       else loadPurchasesData(true);
       render();
+      break;
+
+    case 'b2b-subtab':
+      b2bConsoleSubTab = a.subtab || 'overview';
+      render();
+      break;
+
+    case 'b2b-refresh':
+      loadB2bConsoleData(true);
       break;
 
     case 'stock-movements-page': {
@@ -78,6 +88,7 @@ function handleInventoryAction(a) {
       delete filters.purchaseTo;
       apiState.purchaseError = '';
       pagination.purchases = 1;
+      apiState.serverPages.purchases = 1;
       loadPurchasesData(true);
       break;
 
@@ -307,6 +318,10 @@ function handleInventoryAction(a) {
       Promise.resolve(purchaseModal(a.id)).catch((err) => notify(err.message, true));
       break;
 
+    case 'restock-draft-po-modal':
+      Promise.resolve(restockDraftPoModal(a.id || '')).catch((err) => notify(err.message, true));
+      break;
+
     case 'purchase-edit':
       Promise.resolve(purchaseModal('', a.id)).catch((err) => notify(err.message, true));
       break;
@@ -323,8 +338,9 @@ function handleInventoryAction(a) {
       b2bOutboxModal().catch((error) => notify(error.message, true));
       break;
 
+    case 'b2b-replay-modal':
     case 'b2b-replay':
-      api.replayB2bEvent(a.id).then(() => b2bOutboxModal()).catch((error) => notify(error.message, true));
+      b2bReplayModal(a.id, a.correlation || '');
       break;
 
     case 'purchase-send': {
@@ -382,6 +398,10 @@ function handleInventoryAction(a) {
       );
       break;
     }
+
+    case 'payable-detail':
+      Promise.resolve(payableDetailModal(a.id)).catch((err) => notify(err.message, true));
+      break;
 
     case 'payable-pay':
       Promise.resolve(payablePayModal(a.id)).catch((err) => notify(err.message, true));

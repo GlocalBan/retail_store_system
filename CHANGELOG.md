@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Wave 3 · Giao diện POS, Trung tâm B2B và chuẩn WCAG 2.2 AA
+
+- Đồng bộ hệ thống design token cho ERP và Cổng nhà cung cấp đạt tương phản WCAG 2.2 AA, chuẩn hóa `:focus-visible`, `tabular-nums`, vùng thông báo `aria-live`, empty/loading skeleton và sửa tràn khung ở `1440px` / `1024px` / `768px`.
+- Tăng tốc thu ngân POS với gợi ý phím tắt (`F2`, `Enter`, `F4`, `F8`, `Ctrl+K`), giữ focus quét mã, nhãn truy cập trên bộ đếm số lượng, khóa chống gửi lặp `Pending` và thông báo tiếng Việt rõ ràng khi gặp `503` / `409` / xung đột tồn kho mà vẫn giữ nguyên giỏ.
+- Hợp nhất **Trung tâm B2B** gồm KPI hàng đợi, trạng thái mạch Circuit Breaker và xoay khóa ẩn bí mật, vòng đời đơn mua 6 bước, trạng thái `IN_PROGRESS`, gửi lại DLQ có ghi nhận lý do, cùng các luồng phân trang `>200` dòng, tạo PO nháp từ gợi ý nhập hàng, lịch sử thanh toán công nợ và xuất nhật ký CSV/JSON.
+
 ### Wave 2B · Nhật ký, nhập hàng và bảo trì
 
 - Tra cứu và xuất nhật ký theo chi nhánh trên cả hai hệ quản trị. Có thể lập phiếu nhập nháp từ gợi ý thiếu hàng hoặc lô cận hạn.

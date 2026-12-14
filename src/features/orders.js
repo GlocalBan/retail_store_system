@@ -110,7 +110,7 @@ function ordersView() {
         apiState.orderError
           ? `<div class="panel-body"><div class="note red" role="alert">${e(apiState.orderError)}</div></div>`
           : apiState.loading.orders && !apiState.ordersLoaded
-            ? '<div class="panel-body"><div class="note">Đang tải danh sách hóa đơn từ SQLite…</div></div>'
+            ? loadingBlock('Đang tải danh sách hóa đơn…')
             : orderTable(p.items) + p.foot
       }
     </section>`
