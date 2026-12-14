@@ -513,7 +513,7 @@ function b2bStatus(value) {
     HALF_OPEN: ['Thử phục hồi (HALF_OPEN)', 'yellow'],
   };
   if (!value) return '—';
-  const [label, color] = map[value] || [value, 'gray'];
+  const [label, color] = map[value] || [e(value), 'gray'];
   return badge(label, color);
 }
 

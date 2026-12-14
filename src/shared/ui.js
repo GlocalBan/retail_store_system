@@ -42,8 +42,9 @@ function notify(message, error = false) {
   if (error) announceLive(text, true);
   const notyf = getNotyf();
   if (notyf) {
-    if (error) notyf.error(text);
-    else notyf.success(text);
+    const safe = e(text);
+    if (error) notyf.error(safe);
+    else notyf.success(safe);
     return;
   }
   const n = document.createElement('div');
@@ -110,7 +111,7 @@ function filterInput(key, placeholder) {
 }
 
 function filterSelect(key, options) {
-  return `<select id="filter-${key}" data-filter="${key}" aria-label="Lọc ${key}">${options.map(([v, t]) => `<option value="${e(v)}" ${(filters[key] || '') === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`;
+  return `<select id="filter-${key}" data-filter="${key}" aria-label="Lọc ${key}">${options.map(([v, t]) => `<option value="${e(v)}" ${(filters[key] || '') === v ? 'selected' : ''}>${e(t)}</option>`).join('')}</select>`;
 }
 
 function paginate(list, key) {

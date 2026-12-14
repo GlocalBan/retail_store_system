@@ -267,6 +267,7 @@ jobs:
       - name: Publish independent supplier-gateway image
         env:
           ERP_TAGS: ${{ steps.meta.outputs.tags }}
+          ERP_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
           package="ghcr.io/${GITHUB_REPOSITORY,,}"
@@ -280,6 +281,7 @@ jobs:
           docker buildx build --file docker/backend/Dockerfile --target supplier-gateway \
             --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$TESTED_SHA" \
+            --label "org.opencontainers.image.version=${ERP_VERSION:?Missing ERP version}" \
             "${tags[@]}" --metadata-file "$metadata" --push .
           digest="$(jq -er '."containerimage.digest"' "$metadata")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]

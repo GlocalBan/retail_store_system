@@ -34,7 +34,7 @@ function handleReturnsAction(a) {
         return true;
       }
       confirmation(
-        `Xác nhận duyệt hoàn tiền phiếu ${rid}?`,
+        `Xác nhận duyệt hoàn tiền phiếu ${e(rid)}?`,
         'Hệ thống sẽ thực thi trong <strong>1 Transaction nguyên tử</strong>: cập nhật số lượng đã trả trên hóa đơn, cộng hoàn tồn kho (nếu hàng nguyên vẹn), ghi Thẻ kho <code>TRA_HANG</code> và ghi nhận tiền hoàn. Thao tác không thể hoàn tác.',
         async () => {
           const res = await api.approveReturn(rid);
@@ -60,7 +60,7 @@ function handleReturnsAction(a) {
         return true;
       }
       confirmation(
-        `Từ chối phiếu trả hàng ${rid}?`,
+        `Từ chối phiếu trả hàng ${e(rid)}?`,
         'Phiếu sẽ chuyển sang trạng thái <strong>Đã từ chối</strong> và không làm thay đổi tồn kho hay doanh thu.',
         async () => {
           await api.rejectReturn(rid, 'Không đáp ứng điều kiện kiểm tra hàng trả');

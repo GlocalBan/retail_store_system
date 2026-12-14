@@ -367,7 +367,7 @@ function handleSalesAction(a) {
         KetThuc: 'Kết thúc chương trình (không thể áp dụng mới)',
       };
       confirmation(
-        `Chuyển trạng thái khuyến mãi ${targetCode}?`,
+        `Chuyển trạng thái khuyến mãi ${e(targetCode)}?`,
         `Chương trình khuyến mãi <strong>${e(targetCode)}</strong> sẽ chuyển sang trạng thái <strong>${e(labelMap[nextStatus] || nextStatus)}</strong>. Các hóa đơn cũ đã áp dụng mã này vẫn được giữ nguyên lịch sử.`,
         async () => {
           await api.setPromotionStatus(targetId, nextStatus);
@@ -403,7 +403,7 @@ function handleSalesAction(a) {
       const targetCode = a.code || targetId;
       const nextStatus = a.nextStatus;
       confirmation(
-        `Chuyển trạng thái Voucher ${targetCode}?`,
+        `Chuyển trạng thái Voucher ${e(targetCode)}?`,
         `Mã Voucher <strong>${e(targetCode)}</strong> sẽ chuyển sang trạng thái <strong>${e(statusLabels[nextStatus]?.[0] || nextStatus)}</strong>.`,
         async () => {
           await api.setVoucherStatus(targetId, nextStatus);
