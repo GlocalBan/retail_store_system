@@ -15,6 +15,7 @@ for (const [base, prefix] of [
   ['169.254.0.0', 16],
   ['172.16.0.0', 12],
   ['192.168.0.0', 16],
+  ['198.18.0.0', 15],
   ['224.0.0.0', 3],
 ])
   blocked.addSubnet(base, prefix);
@@ -22,6 +23,9 @@ const blocked6 = new BlockList();
 for (const [base, prefix] of [
   ['::', 96],
   ['::ffff:0:0', 96],
+  ['64:ff9b::', 96],
+  ['64:ff9b:1::', 48],
+  ['2001:db8::', 32],
   ['fc00::', 7],
   ['fe80::', 10],
   ['ff00::', 8],
