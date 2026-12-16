@@ -455,11 +455,84 @@ test(
         await request(pg, '/api/shifts/' + current.id + '/close', { actualCash: 43200 }),
         200,
       ).item;
+      const cardSale = (paymentRef) => ({ ...sale('ALT'), paymentMethod: 'CARD', paymentRef });
+      const sameRef = await contend(
+        (tx) => acquireIdempotencyLock(tx, 'payment', 's3-parallel'),
+        () => ['s3-parallel', ' S3-PARALLEL '].map((ref) => request(pg, order, cardSale(ref), 'B')),
+      );
+      assert.deepEqual(sameRef.map((r) => r.status).sort(), [201, 409]);
+      assert.equal(sameRef.find((r) => r.status === 409).data.error.code, 'DUPLICATE_PAYMENT_REF');
+      const beforeReview = await totals();
+      assert.equal(beforeReview.orders, after6.orders + 1);
+      assert.equal(beforeReview.remaining, after6.remaining - 1);
       const adjusted = {
         ...off,
         offlineReceiptId: 'CN01-POS-01-000002',
         idempotencyKey: 's3-adjustment',
       };
+      const mixed = {
+        ...adjusted,
+        offlineReceiptId: 'CN01-POS-01-000003',
+        idempotencyKey: 's3-mixed',
+        payments: [
+          { method: 'CARD', amount: 42200, paymentRef: 's3-card' },
+          { method: 'CASH', amount: 1000 },
+        ],
+      };
+      const conflict = async (body, headers) =>
+        expect(await request(pg, order, body, 'A', headers), 409).error.code;
+      assert.equal(await conflict(adjusted), 'OFFLINE_SHIFT_CONFLICT');
+      assert.equal(await conflict(mixed), 'OFFLINE_SHIFT_CONFLICT');
+      for (const paymentMethod of ['CARD', 'VIETQR']) {
+        assert.equal(
+          await conflict({ ...adjusted, paymentMethod, paymentRef: 's3-ref' }),
+          'OPEN_SHIFT_REQUIRED',
+        );
+      }
+      assert.equal(await conflict(adjusted, { 'x-register-id': 'POS-02' }), 'OPEN_SHIFT_REQUIRED');
+      assert.equal(
+        expect(await request(pg, order, adjusted, 'B', { 'x-register-id': 'POS-01' }), 409).error
+          .code,
+        'OPEN_SHIFT_REQUIRED',
+      );
+      assert.equal(
+        await conflict({ ...adjusted, offlineSoldAt: '2099-01-01T00:00:00.000Z' }),
+        'OPEN_SHIFT_REQUIRED',
+      );
+      assert.equal(await conflict({ ...adjusted, idempotencyKey: '' }), 'OPEN_SHIFT_REQUIRED');
+      assert.equal(
+        await conflict({ ...adjusted, offlineSoldAt: '2020-01-01T00:00:00.000Z' }),
+        'OPEN_SHIFT_REQUIRED',
+      );
+      assert.equal(
+        await conflict({ ...adjusted, offlineQuote: { ...off.offlineQuote, shiftId: 'unknown' } }),
+        'OPEN_SHIFT_REQUIRED',
+      );
+      assert.equal(
+        await conflict({ ...mixed, offlineQuote: { ...off.offlineQuote, totalAmount: 43201 } }),
+        'OFFLINE_PRICE_CONFLICT',
+      );
+      const short = { ...mixed, payments: [mixed.payments[0], { method: 'CASH', amount: 999 }] };
+      assert.equal(
+        expect(await request(pg, order, short), 400).error.code,
+        'PAYMENT_TOTAL_MISMATCH',
+      );
+      assert.equal(
+        await conflict({
+          ...mixed,
+          payments: [{ ...mixed.payments[0], paymentRef: 'S3-PARALLEL' }, mixed.payments[1]],
+        }),
+        'DUPLICATE_PAYMENT_REF',
+      );
+      assert.deepEqual(await totals(), beforeReview);
+      assert.equal(
+        (
+          await one('SELECT count(*) AS n FROM shift_offline_adjustments WHERE shift_id=$1', [
+            current.id,
+          ])
+        ).n,
+        '0',
+      );
       const envelope = {
         checkout: adjusted,
         approval: { supervisorUsername: 's3-m', pin, reason: 'đối chiếu' },
@@ -488,6 +561,21 @@ test(
         [current.id],
       );
       assert.deepEqual(adjustment, { n: '1', amount: '43200' });
+      const splitEnvelope = { ...envelope, checkout: mixed };
+      expect(await request(pg, reconcile, splitEnvelope), 201);
+      assert.equal(expect(await request(pg, order, mixed), 200).idempotentReplay, true);
+      const afterReview = await totals();
+      assert.equal(afterReview.orders, beforeReview.orders + 2);
+      assert.equal(afterReview.payments, beforeReview.payments + 3);
+      assert.equal(afterReview.paid, beforeReview.paid + 86400);
+      assert.equal(afterReview.remaining, beforeReview.remaining - 2);
+      assert.deepEqual(
+        await one(
+          'SELECT count(*) AS n,sum(amount) AS amount FROM shift_offline_adjustments WHERE shift_id=$1',
+          [current.id],
+        ),
+        { n: '2', amount: '44200' },
+      );
       const snapshot = await one(
         'SELECT expected_cash,actual_cash,variance FROM cashier_shifts WHERE id=$1',
         [current.id],
@@ -498,7 +586,7 @@ test(
         variance: String(ended.variance),
       });
       console.log(
-        'Manager-approved closed shift: one adjustment, original closing snapshot unchanged',
+        'Manager-approved closed shift: one adjustment per receipt, only cash, original closing snapshot unchanged',
       );
     } finally {
       for (const server of servers)

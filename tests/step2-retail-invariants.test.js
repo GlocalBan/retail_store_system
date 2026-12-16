@@ -200,6 +200,44 @@ test('RF-09 locked checkout retries and replays once with the original key', asy
   assert.deepEqual(tenderRows(db, sale.id), [['CARD', sale.totalAmount]]);
 });
 
+test('RF-09 busy replay pauses in order without replacing a pending receipt or a shift conflict', async () => {
+  const busy = Object.assign(new Error('busy'), { status: 503, code: 'DB_BUSY_RETRYABLE', retryable: true });
+  for (const previous of [undefined, { status: 'CONFLICT', code: 'OFFLINE_SHIFT_CONFLICT' }]) {
+    const rows = [{ key: 'a' }, { key: 'b', result: previous }, { key: 'c' }];
+    const attempts = [];
+    const saved = new Map();
+    const save = (result) => saved.set(result.key, result);
+    const submit = async ({ key }) => {
+      attempts.push(key);
+      if (attempts.length === 2) throw busy;
+      return { id: key };
+    };
+    await assert.rejects(replayOrders(rows, submit, save), (error) => error === busy);
+    assert.deepEqual(attempts, ['a', 'b']);
+    assert.deepEqual([...saved.keys()], ['a']);
+    assert.equal(rows[1].result, previous);
+    if (!previous) {
+      const next = rows.map((row) => ({ ...row, result: saved.get(row.key) }));
+      assert.deepEqual(await replayOrders(next, submit, save), { synced: 2, conflict: null });
+      assert.deepEqual(attempts, ['a', 'b', 'b', 'c']);
+    }
+  }
+});
+
+test('RF-09 a partial busy signal must not hide a replay conflict', async () => {
+  for (const error of [
+    { status: 409, code: 'OFFLINE_PRICE_CONFLICT', retryable: true },
+    { status: 409, code: 'DB_BUSY_RETRYABLE', retryable: true },
+    { status: 503, code: 'OTHER', retryable: true },
+    { status: 503, code: 'DB_BUSY_RETRYABLE', retryable: false },
+  ]) {
+    const saved = [];
+    const result = await replayOrders([{ key: 'b' }], () => Promise.reject(error), (row) => saved.push(row));
+    assert.deepEqual(result, { synced: 0, conflict: 'b' });
+    assert.deepEqual(saved.map((row) => [row.status, row.code]), [['CONFLICT', error.code]]);
+  }
+});
+
 test('STEP2-02 offline queue resumes after a lost response after commit across Vietnam midnight', async (t) => {
   const { db, request, login } = await fixture(t);
   const [cashier, manager] = await Promise.all(['thungan', 'quanly'].map((username) => login(username)));

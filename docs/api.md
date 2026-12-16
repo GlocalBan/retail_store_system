@@ -20,7 +20,7 @@ Public endpoints include `GET /api/health` and `GET /api/store-config`. Protecte
 | Counts and disposals | `POST /api/stock-audits`, `POST /api/stock-audits/{id}/approve`, `POST /api/writeoffs/{id}/approve` | Approval posts the inventory change. Count/recount and disposal creation have their own routes. |
 | Reporting | `GET /api/reports/sales`, `GET /api/reports/inventory` | Sales accepts `fromDate`, `toDate`, `categoryCode` and `groupBy`. Inventory valuation depends on permissions. |
 
-Expected error statuses include 400 for invalid quantities or insufficient POS stock, 401 for an invalid session, 403 for a denied action, 404 for missing records and 409 for conflicting state. A cash sale without a current shift returns 409 with code `OPEN_SHIFT_REQUIRED`. Use the returned `error.code` and `error.message` for UI handling. [Business errors](../src/server/bll/errors.js) · [Checkout and returns](../src/server/bll/salesService.js)
+Expected error statuses include 400 for invalid quantities or insufficient POS stock, 401 for an invalid session, 403 for a denied action, 404 for missing records and 409 for conflicting state. A new cash sale without a current shift returns 409 with code `OPEN_SHIFT_REQUIRED`. Use the returned `error.code` and `error.message` for UI handling. [Business errors](../src/server/bll/errors.js) · [Checkout and returns](../src/server/bll/salesService.js)
 
 Khi chốt đơn hoặc đồng bộ POS offline, có thể gửi khóa qua header `Idempotency-Key` hoặc trường `idempotencyKey` của nội dung thanh toán. Với `/api/pos/offline-reconcile`, trường này nằm trong `checkout`. Máy chủ bỏ khoảng trắng đầu cuối và bỏ qua giá trị rỗng. Hai giá trị khác nhau trả `409 IDEMPOTENCY_KEY_MISMATCH` trước khi ghi dữ liệu hoặc kiểm tra PIN đối chiếu. Máy chủ dùng tối đa 128 ký tự của khóa hợp lệ. Dùng lại cùng khóa cho giao dịch cũ để nhận lại đúng hóa đơn. Cùng khóa với nội dung xung đột trả `409 IDEMPOTENCY_KEY_CONFLICT`.
 
@@ -90,7 +90,9 @@ Các đường dẫn được hỗ trợ gồm `/api/products`, `/api/products/:
 
 Với JWT đã cấp, thu ngân có thể mở ca, đọc ca hiện tại, liệt kê hoặc chốt ca và ghi thu chi két qua `/api/shifts`. Hai route `/api/promotions/validate` và `/api/vouchers/validate` dùng cùng bộ tính với SQLite. `POST /api/pos/checkout` và `POST /api/orders` trả 201 khi tạo hóa đơn. Cùng thu ngân, chi nhánh, quầy, khóa và nội dung nhận lại phản hồi đã lưu với HTTP 200. Khóa trong header khác khóa trong body sau khi bỏ khoảng trắng trả 409 trước khi xác minh PIN. Khi hết lượt thử vì tranh chấp khóa, API trả 503 `DB_BUSY_RETRYABLE` và `Retry-After: 1`.
 
-`POST /api/pos/offline-reconcile` nhận `checkout` và `approval`. Quản lý khác thu ngân xác nhận phiếu tiền mặt của ca gốc bằng PIN. Ca giữ nguyên số tiền thực đếm và chênh lệch đã chốt. Danh sách ca trả khoản bổ sung trong `offlineAdjustments`. [Bộ định tuyến](../src/server/routes/pgPosApi.js)
+Khi chưa mở ca mới, phiếu ngoại tuyến hợp lệ có thu tiền mặt thuộc ca đã chốt của đúng chi nhánh, quầy và thu ngân nhận `409 OFFLINE_SHIFT_CONFLICT` khi đồng bộ. Thời điểm bán phải nằm trong ca gốc. Phản hồi này chưa ghi đơn. Thu ngân có thể yêu cầu quản lý đối chiếu ngay.
+
+`POST /api/pos/offline-reconcile` nhận `checkout` và `approval`. Quản lý khác thu ngân xác nhận phiếu bằng PIN. Với thanh toán kết hợp, chỉ phần tiền mặt được ghi bổ sung vào `offlineAdjustments`. Ca giữ nguyên số tiền thực đếm và chênh lệch đã chốt. [Bộ định tuyến](../src/server/routes/pgPosApi.js)
 
 ## Ghi nghiệp vụ kho và trả hàng trên PostgreSQL trong Wave 3B
 

@@ -263,6 +263,118 @@ def verify_grn(gid, po, approver):
         print("GRN ledger", gid, po, ledger)
 
 
+def offline_retry_proof(browser, *, lose_response=False):
+    # Separate context: this proof expects native Chromium 503 responses.
+    suffix = 1366 if lose_response else 1280
+    password, _ = fixture(suffix)
+    cashier = f"cash{suffix}"
+    page = browser.new_page(base_url=BASE)
+    page.set_default_timeout(15000)
+    session = page.request.post("/api/auth/login", data={"username": cashier, "password": password})
+    assert session.status == 200
+    token = session.json()["token"]
+    headers = {"Authorization": "Bearer " + token, "X-Register-Id": "POS-01"}
+    opened = page.request.post("/api/shifts/open", data={"openingCash": 0}, headers=headers)
+    assert opened.status == 201
+    shift = opened.json()["item"]["id"]
+    initial, other = stock()
+    page.goto("/#/pos")
+    page.evaluate("token => setAuthToken(token)", token)
+    page.reload()
+    wait_until(page, "apiState.currentShift && apiState.productsLoaded && !apiState.loading.pos")
+    keys = [f"proof-{suffix}-{k}" for k in "ABC"]
+    page.evaluate("""async keys => {
+        for (const [i, key] of keys.entries()) {
+            const qty = i + 1;
+            await offlinePosStore.enqueue({userId: store.user.id, scope: activeBranchContext, key,
+                body: {items: [{productId: 'SP001', qty}], cashReceived: 150000,
+                    offlineQuote: {shiftId: apiState.currentShift.id, totalAmount: 38880 * qty,
+                        lines: [{productId: 'SP001', unitPrice: 36000, conversionFactor: 1,
+                                 taxRate: 8, taxCategory: 'TAXABLE'}]}}});
+        }
+    }""", keys)
+    read = "() => offlinePosStore.list(store.user.id, activeBranchContext)"
+    original = page.evaluate(read)
+    assert [r["key"] for r in original] == keys
+    attempts = []
+    url = BASE + "/api/pos/checkout"
+    page.on("request", lambda req: attempts.append((req.headers["idempotency-key"], req.post_data_json))
+            if req.url == url else None)
+
+    def verify(count, unacknowledged=None):
+        rows = page.evaluate(read)
+        states = [(r["result"] or {}).get("status") for r in rows]
+        assert states == ["SYNCED"] * count + [None] * (3-count), states
+        assert [dict(r, result=None) for r in rows] == original
+        ids = [r["result"]["orderId"] for r in rows[:count]]
+        if unacknowledged:
+            ids.append(unacknowledged)
+        assert stock() == (initial - sum(range(1, len(ids)+1)), other)
+        assert row("SELECT count(*) FROM orders WHERE cashier_id=%s", cashier) == (len(ids),)
+        for i, (r, order_id) in enumerate(zip(rows, ids), 1):
+            amount = 38880 * i
+            assert row("""SELECT o.idempotency_key,o.offline_receipt_id,o.shift_id,o.branch_id,o.register_id,
+                        o.total_amount,p.method,p.amount,p.received_amount-p.change_amount,
+                        (SELECT sum(delta) FROM stock_movements WHERE doc_id=o.id AND doc_type='BAN_HANG'
+                         AND product_id='SP001' AND branch_id='CN01')
+                        FROM orders o JOIN order_payments p ON p.order_id=o.id WHERE o.id=%s AND o.cashier_id=%s""",
+                       order_id, cashier) == (r["key"], r["body"]["offlineReceiptId"], shift,
+                       "CN01", "POS-01", amount, "CASH", amount, amount, -i)
+
+    if lose_response:
+        # Let the real checkout commit, then hide just its response from the client.
+        page.evaluate("""key => {
+            const original = window.fetch;
+            window.fetch = async (url, opts) => {
+                const res = await original(url, opts);
+                if (url === '/api/pos/checkout' && opts.headers['Idempotency-Key'] === key) {
+                    window.fetch = original;
+                    if (res.status === 201) {
+                        await res.arrayBuffer();
+                        throw new TypeError('fixture: response lost');
+                    }
+                }
+                return res;
+            };
+        }""", keys[1])
+        with page.expect_response(lambda r: r.url == url and r.request.headers["idempotency-key"] == keys[1]) as lost:
+            assert page.evaluate("() => syncOfflineOrders().catch(e => e.offline)") is True
+        assert lost.value.status == 201
+        committed, = row("SELECT id FROM orders WHERE idempotency_key=%s", keys[1])
+        verify(1, committed)
+        with page.expect_response(lambda r: r.url == url and r.status == 200) as replay:
+            page.reload()
+        result = replay.value.json()
+        assert result["idempotentReplay"] and result["item"]["id"] == committed
+        wait_until(page, "!offlineSyncPromise")
+        sequence = (0, 1, 1, 2)
+    else:
+        with db.transaction():
+            row("SELECT pg_advisory_xact_lock(hashtextextended('idem:checkout:' || %s,0))", keys[1])
+            with page.expect_response(lambda r: r.url == url and r.status == 503) as busy:
+                failure = page.evaluate("""() => syncOfflineOrders().catch(e => [e.status,e.code,e.retryable])""")
+            assert busy.value.headers["retry-after"] == "1"
+            verify(1)
+            assert failure == [503, "DB_BUSY_RETRYABLE", True]
+            # Keep the lock until the automatic replay triggered by reload also settles.
+            with page.expect_response(lambda r: r.url == url and r.status == 503) as retried:
+                page.reload()
+            assert retried.value.json()["error"]["code"] == "DB_BUSY_RETRYABLE"
+            wait_until(page, "!offlineSyncPromise")
+            verify(1)
+        assert page.evaluate("() => syncOfflineOrders()") == {"synced": 2, "conflict": None}
+        sequence = (0, 1, 1, 1, 2)
+    verify(3)
+    assert page.evaluate("() => syncOfflineOrders()") == {"synced": 0, "conflict": None}
+    verify(3)
+    assert attempts == [(keys[i], original[i]["body"]) for i in sequence]
+    closed = page.request.post(f"/api/shifts/{shift}/close", data={"actualCash": 233280}, headers=headers)
+    assert closed.status == 200
+    assert row("SELECT cash_sales,order_count,variance FROM cashier_shifts WHERE id=%s", shift) == (233280,3,0)
+    page.context.close()
+    print("Offline POS", "lost 201" if lose_response else "503 x2", "reload, 3 receipts, 6 units, cash 233280, variance 0")
+
+
 def journey(browser,width):
     password,po = fixture(width)
     suffix = str(width)
@@ -477,5 +589,7 @@ with psycopg.connect(host="postgres",dbname="retailflow_erp",user="retailflow_er
                     print("browser diagnostics",width,errors[:6])
                 assert not errors
                 print("H-P5",width,"console=0 page_errors=0 overflow=0")
+            offline_retry_proof(browser)
+            offline_retry_proof(browser, lose_response=True)
         finally:
             browser.close()
