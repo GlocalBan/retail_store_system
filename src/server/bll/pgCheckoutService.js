@@ -111,6 +111,7 @@ async function checkout(
   }
   if (replay) return { item: replay, idempotentReplay: true };
   let shift = null;
+  let closedShiftReview = false;
   if (!preview) {
     if (body.offlineReceiptId) {
       const prior = await globalRead((t) =>
@@ -126,10 +127,20 @@ async function checkout(
             [branchId, registerId, actor.id],
           )
         )?.id;
-    shift = id && rowValues(await lockShiftForUpdate(tx, branchId, id));
+    const originalId = key && body.offlineReceiptId && body.offlineQuote?.shiftId;
+    const shiftId = id || (typeof originalId === 'string' && originalId);
+    shift = shiftId && rowValues(await lockShiftForUpdate(tx, branchId, shiftId));
+    // Without approval, validate the receipt but stop before posting to a closed shift.
+    closedShiftReview =
+      !approved &&
+      shift?.status === 'DaDong' &&
+      shift.id === originalId &&
+      typeof body.offlineSoldAt === 'string' &&
+      shift.opened_at <= body.offlineSoldAt &&
+      body.offlineSoldAt <= shift.closed_at;
     assertRule(
       shift &&
-        shift.status === (approved ? 'DaDong' : 'DangMo') &&
+        (closedShiftReview || shift.status === (approved ? 'DaDong' : 'DangMo')) &&
         shift.register_id === registerId &&
         shift.cashier_id === actor.id,
       'Ca không phù hợp với giao dịch.',
@@ -177,7 +188,8 @@ async function checkout(
     return dto;
   }
   const lookup = repos.orders.findByPaymentRef;
-  repos.orders.findByPaymentRef = (ref) => globalRead(() => lookup(ref));
+  // The parent transaction is suspended inside the global read's savepoint.
+  repos.orders.findByPaymentRef = (ref) => globalRead((reader) => lookup(ref, reader));
   try {
     const item = await run.checkout(
       actor,
@@ -185,6 +197,7 @@ async function checkout(
       {
         idempotencyKey: key,
         offlineReconciliation: approved,
+        closedShiftReview,
       },
     );
     if (key)
