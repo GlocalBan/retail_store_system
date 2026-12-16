@@ -145,6 +145,8 @@ test('W1-C06 validate all DNS answers and literal targets before dispatch, inclu
     '10.2.1.1',
     '172.31.0.1',
     '192.168.1.1',
+    '198.18.0.0',
+    '198.19.255.255',
     '0.0.0.0',
     '::1',
     '::',
@@ -154,6 +156,12 @@ test('W1-C06 validate all DNS answers and literal targets before dispatch, inclu
     'fd00::4',
     '::ffff:127.0.0.1',
     '::ffff:5db8:d822',
+    '64:ff9b::',
+    '64:ff9b::ffff:ffff',
+    '64:ff9b:1::',
+    '64:ff9b:1:ffff:ffff:ffff:ffff:ffff',
+    '2001:db8::',
+    '2001:db8:ffff:ffff:ffff:ffff:ffff:ffff',
   ]) {
     const host = address.includes(':') ? '[' + address + ']' : address;
     assert.equal(await dispatch('https://' + host, [publicIp]), 'DELIVERY_UNAVAILABLE', address);
@@ -171,7 +179,9 @@ test('W1-C06 validate all DNS answers and literal targets before dispatch, inclu
     await dispatch('http://supplier-gateway:4174', [], ['http://supplier-gateway:4174']),
     undefined,
   );
-  assert.equal(sent, 2);
+  const trusted = 'https://[2001:db8::1]';
+  assert.equal(await dispatch(trusted, [], [trusted]), undefined);
+  assert.equal(sent, 3);
   const { resolveTarget } = require('../src/server/b2b/outbound');
   let lookups = 0;
   const answer = await resolveTarget(
@@ -184,6 +194,21 @@ test('W1-C06 validate all DNS answers and literal targets before dispatch, inclu
   );
   assert.equal(answer, publicIp);
   assert.equal(lookups, 1);
+  const publicV6 = '2606:4700:4700::1111';
+  const config = transportConfig('retailflow-erp', settings);
+  const calls = [];
+  const worker = new B2bTransport(null, config, null, {
+    lookup: async (_, options) => {
+      assert.deepEqual(options, { all: true, verbatim: true });
+      return [{ address: publicV6 }, { address: publicIp }];
+    },
+    send: async (url, options, address) => {
+      calls.push([url, options.redirect, address]);
+      return Response.redirect('https://other.example', 302);
+    },
+  });
+  assert.equal(await worker.dispatch({ raw_body: '{}', event_id: 'ack' }), 'HTTP_302');
+  assert.deepEqual(calls, [[config.target, 'error', publicV6]]);
 });
 
 test('W1-D01,D03 bad quantity and mismatched key leave sale ledgers untouched', async (t) => {
