@@ -2331,6 +2331,11 @@ class SalesService {
       }
 
       // F-05C: Dùng ca đang mở, hoặc ca gốc đã chốt khi quản lý xác nhận đối chiếu phiếu offline.
+      if (options.closedShiftReview) {
+        assertRule(payments.some((leg) => leg.method === 'CASH' && leg.amount > 0),
+          'Ca không phù hợp với giao dịch.', 409, 'OPEN_SHIFT_REQUIRED');
+        throw new NghiepVuException('Phiếu thu tiền mặt thuộc ca gốc đã chốt.', 409, 'OFFLINE_SHIFT_CONFLICT');
+      }
       const openShift = this.repos.shifts?.findOpenByCashier(actor.id);
       let saleShift = openShift;
       let offlineCashAmount = 0;

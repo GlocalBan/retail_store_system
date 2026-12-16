@@ -154,8 +154,8 @@ async function loadCheckoutState(tx, scope, body, shift, preview = false) {
       create: ledger.createOrder,
       attachOfflineReceipt: ledger.attach,
       recordItemBatches: ledger.allocate,
-      findByPaymentRef: (ref) =>
-        tx.queryOne(
+      findByPaymentRef: (ref, reader) =>
+        reader.queryOne(
           `SELECT o.id,o.branch_id FROM orders o LEFT JOIN order_payments p ON o.id=p.order_id
         WHERE o.status<>'DaHuy' AND (lower(trim(p.payment_ref))=lower($1) OR lower(trim(o.payment_ref))=lower($1)) LIMIT 1`,
           [ref],
