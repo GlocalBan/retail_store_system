@@ -243,6 +243,17 @@ test(
       const unknown = { ...snap, schemaVersion: 'future' };
       unknown.digest = digest(unknown);
       assert.equal((await pg(restore, admin, unknown, 400)).error.code, 'INVALID_BACKUP_VERSION');
+      const drift = structuredClone(snap);
+      const row = drift.data.stockMovements.at(-1);
+      for (const change of [
+        { delta: row.delta + 1 },
+        { stock_before: -1, delta: 1, stock_after: 0 },
+        { stock_before: '9007199254740993', delta: 0, stock_after: '9007199254740992' },
+      ]) {
+        Object.assign(row, change);
+        drift.digest = digest(drift);
+        assert.equal((await pg(restore, admin, drift, 400)).error.code, 'INVALID_BACKUP_INVARIANT');
+      }
       assert.equal(lockCount, 0);
       assert.deepEqual(await state(db), before);
       const wrong = structuredClone(snap);

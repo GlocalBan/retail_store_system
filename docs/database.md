@@ -78,3 +78,18 @@ Trên cụm mới, `docker/postgres/init-roles-and-dbs.sql` tạo `pg_trgm` tron
 - ERP có 65 bảng, 47 bảng ép RLS, 14 identity và 6 bộ đếm chứng từ. Gateway có 8 bảng, hiện có 0 identity. Danh sách được truy vấn từ catalog khi chạy.
 - Sau commit, công cụ đọc lại từng đích, đối chiếu số dòng và SHA-256 theo khóa chính sau chuẩn hóa. Tổng kiểm soát gồm tồn bán được theo lô và chi nhánh, hóa đơn, ca tiền, công nợ, inbox và outbox. `--verify-only` chạy lại bước đọc khi hai phía vẫn dừng ghi.
 - Bản sao API ERP không bao gồm Gateway. Giữ cặp sao lưu đồng thời và bản kê SHA-256 riêng. [Quy trình đối chiếu và phục hồi](pg-cutover-runbook.md).
+
+### Kiểm tra thẻ kho trước khi phục hồi
+
+Dùng Node.js 24 và bản sao JSON ERP đã xuất, tối đa 10 MiB như giới hạn của API phục hồi. Chạy trên máy tin cậy, giữ bản gốc riêng và chỉ cấp quyền đọc tệp.
+
+```sh
+node scripts/check-backup-stock.cjs /path/to/backup.json
+```
+
+Lệnh đọc tệp vào bộ nhớ, không kết nối cơ sở dữ liệu, chỉ in thống kê. Mã thoát 0 nghĩa là các phép đối chiếu kho đã chạy không có cảnh báo. Mã 1 nghĩa là không đọc hoặc không kiểm tra được bản sao, bao gồm lỗi số học. Mã 2 yêu cầu xem xét thủ công. Không dùng kết quả này để tự động phục hồi. Công cụ không xác minh toàn bộ lược đồ, nguồn gốc bản sao, tệp ngoài hay dữ liệu Gateway.
+
+- Cả hai đường phục hồi kiểm từng dòng thẻ kho trước khi ghi. Tồn trước và tồn sau phải không âm, tổng tồn trước và biến động phải bằng tồn sau. Số JSON phải là số nguyên an toàn. PostgreSQL cũng hỗ trợ chuỗi số nguyên có dấu 64 bit ngoài phạm vi an toàn theo định dạng xuất. Dữ liệu sai kiểu trả HTTP 400 `INVALID_BACKUP_ROW`, sai số dư trả HTTP 400 `INVALID_BACKUP_INVARIANT`. Không tự sửa chứng từ. Giữ bản gốc và đối chiếu với sổ nguồn.
+- Báo cáo dùng ngày xuất tại Việt Nam. `pendingExpiryPairs` đếm cặp chi nhánh và sản phẩm có lô đến hạn chưa chuyển trạng thái. `balanceMismatchPairs` đếm cặp mà số dư khác cả tổng lô bán được lẫn tổng đó cộng lô đến hạn chưa quét. Kiểm tra số dư CN01 trên sản phẩm và các chi nhánh khác trong sổ chi nhánh.
+- `discontinuousPairs` đếm cặp có chuỗi số dư ngắt, `closingMismatchPairs` đếm cặp lệch số cuối. Khi thiếu thời điểm đáng tin cậy hoặc có hai dòng cùng mili giây, bỏ hai phép so này cho cặp đó và tăng `ambiguousPairs`. Tỷ lệ `ambiguousShare` tính trên tất cả các cặp. `missingHistoryPairs` đếm cặp còn số dư hoặc lô liên quan mà thiếu lịch sử. Các nhóm cảnh báo có thể trùng nhau.
+- Cảnh báo về chuỗi là tín hiệu để đối chiếu chứng từ. Ngày ghi có thể khác thứ tự hạch toán. SQLite v1 thiếu lịch sử có thể được báo `historyAvailable=false` nếu còn các bảng và thời điểm cần thiết. Bản xuất thiếu dữ liệu để tính tồn không thể đối chiếu bằng lệnh này. Các điều kiện phục hồi khác vẫn được áp dụng. Luôn diễn tập phục hồi vào đích tách biệt trước khi chuyển đổi.

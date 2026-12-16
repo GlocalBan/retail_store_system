@@ -602,3 +602,27 @@ test('Issue #8: a closed shift keeps its closing figures when a supervisor posts
   assert.deepEqual(await listAdjustments(), [adjustment]);
   assert.deepEqual(readShift(originalShift.id), closedSnapshot);
 });
+
+test('restore rejects a wrong movement before replacing SQLite data, then accepts the clean export', async (t) => {
+  const source = await setup(t);
+  const target = await setup(t);
+  const token = await target.login('admin');
+  const backup = await source.request('GET', '/api/system/backup', { token: await source.login('admin') });
+  const sample = backup.data.stockMovements.at(-1);
+  assert.ok(sample);
+  const count = () => target.db.prepare('SELECT total_changes() AS n').get().n;
+  const before = count();
+  for (const [change, expected] of [
+    [{ delta: sample.delta + 1 }, 'INVALID_BACKUP_INVARIANT'],
+    [{ stock_before: -1, delta: 1, stock_after: 0 }, 'INVALID_BACKUP_INVARIANT'],
+    [{ stock_before: 2 ** 53 }, 'INVALID_BACKUP_ROW'],
+  ]) {
+    const body = structuredClone(backup);
+    Object.assign(body.data.stockMovements.at(-1), change);
+    const rejected = await target.request('POST', '/api/system/restore', { token, body, status: 400 });
+    assert.equal(rejected.error.code, expected);
+    assert.equal(count(), before);
+  }
+  await target.request('POST', '/api/system/restore', { token, body: backup });
+  assert.deepEqual(target.db.prepare('PRAGMA foreign_key_check').all(), []);
+});

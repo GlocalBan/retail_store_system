@@ -125,3 +125,30 @@ test('snapshot strips nested credentials and paths without changing signed B2B p
   assert.throws(() => validateRow(config), { code: 'INVALID_BACKUP_ROW' });
   assert.throws(() => validateRow({ ...config, extra: 1 }), { code: 'INVALID_BACKUP_COLUMN' });
 });
+
+test('stock report validates PG digest and retains exact large quantities and closing balances', () => {
+  const { inspectStock } = require('../scripts/check-backup-stock.cjs');
+  const snapshot = manifest();
+  const n = '9007199254740993';
+  snapshot.data.products.push({ id: 'P', stock_qty: n });
+  snapshot.data.productBatches.push({
+    product_id: 'P', branch_id: 'CN01', status: 'ConHan', expiry_date: null, qty_remaining: n,
+  });
+  snapshot.data.stockMovements.push({
+    product_id: 'P', branch_id: 'CN01', stock_before: 0, delta: n, stock_after: n, created_at: snapshot.exportedAt,
+  });
+  for (const key of Object.keys(snapshot.data)) snapshot.counts[key] = snapshot.data[key].length;
+  snapshot.digest = digest(snapshot);
+  assert.equal(inspectStock(snapshot).review, false);
+  snapshot.data.products[0].stock_qty = '9007199254740992';
+  assert.throws(() => inspectStock(snapshot), { code: 'INVALID_BACKUP_DIGEST' });
+  snapshot.digest = digest(snapshot);
+  const report = inspectStock(snapshot);
+  assert.equal(report.closingMismatchPairs, 1);
+  assert.equal(report.balanceMismatchPairs, 1);
+  snapshot.data.products[0].stock_qty = n;
+  snapshot.exportedAt = '2026-12-15T17:01:00.000Z';
+  snapshot.data.productBatches[0].expiry_date = '2026-12-16';
+  snapshot.digest = digest(snapshot);
+  assert.equal(inspectStock(snapshot).pendingExpiryPairs, 1);
+});
