@@ -4,6 +4,7 @@ const { BRANCH_TABLES, REGISTER_TABLES, withBranchScope } = require('../dal/bran
 const { withBulkRestore, tableColumns: getTableColumns } = require('../dal/dbAdapter.js');
 const { B2B_BACKUP_TABLES, hasInvalidB2bOwnership } = require('../b2b/erpSchema.js');
 const { NghiepVuException, NotFoundException, assertRule } = require('./errors.js');
+const { validateMovements } = require('./backupStock');
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -366,6 +367,7 @@ class SystemService {
       const storage = require('../dal/pgBackup');
       format.requireAdmin(actor);
       format.validate(snapshot);
+      validateMovements(snapshot.data.stockMovements, true);
       return this.db.transaction(async tx => {
         await storage.restore(tx, snapshot, this.repos.authorize);
         return {
@@ -449,6 +451,7 @@ class SystemService {
       }
     }
 
+    validateMovements(data.stockMovements ?? [], false);
     const restoredCounts = {};
     let totalRows = 0;
 

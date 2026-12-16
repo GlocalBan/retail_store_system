@@ -24,7 +24,7 @@ For each branch and product, sellable base units must equal the sum of eligible 
 
 Record the change in lots, cached balance and `stock_movements` in one posting transaction. CN01 keeps the cached balance on `products`. Other branches use `branch_inventory`. Each stock-card entry must satisfy `stock_before + delta = stock_after`. `order_item_batches` identifies the sold allocations for a return. Quarantine an expired return and preserve its expiry. Legacy lines without allocations have separate handling in [SalesService](../src/server/bll/salesService.js).
 
-Expiry sweeps update one branch at a time and keep lot status, stock and stock-card entries in the same transaction. Backup export sweeps all branches using its export date. Return approval sweeps the product before posting the return, so the stock card records the expired balance separately from the returned quantity.
+Expiry sweeps update one branch at a time and keep lot status, stock and stock-card entries in the same transaction. SQLite backup export sweeps all branches using its export date. PostgreSQL export uses a read-only snapshot. See the [offline stock check](database.md#kiểm-tra-thẻ-kho-trước-khi-phục-hồi) for pending expiry and movement checks. Return approval sweeps the product before posting the return, so the stock card records the expired balance separately from the returned quantity.
 
 ### 3. Receipts, payables and transfers
 
