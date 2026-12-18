@@ -120,7 +120,10 @@ const releases = ['v1.0.0','v1.1.0','v1.2.0','v1.3.0','v1.4.0','v2.0.0'].map((ta
 const manifest = 'application/vnd.oci.image.manifest.v1+json';
 const index = 'application/vnd.oci.image.index.v1+json';
 const digest = id => 'sha256:' + String(id).repeat(64);
-const env = { GITHUB_ACTOR: 'fixture', GITHUB_TOKEN: 'fixture' };
+const env = {
+  GITHUB_ACTOR: 'fixture', GITHUB_TOKEN: 'repo-fixture',
+  GHCR_RETENTION_USERNAME: 'fixture-user', GHCR_RETENTION_TOKEN: 'package-fixture',
+};
 
 test('W2B both packages independently retain N-2, major milestones and OCI children', async () => {
   assert.deepEqual(packages, ['retail_store_system', 'retail_store_system-gateway']);
