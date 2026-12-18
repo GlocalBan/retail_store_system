@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { packages, recordedImages, pinnedDigests } = require('./record-release.cjs');
 
 function windowSize(value = 3) {
   const n = Number(value);
@@ -126,10 +127,21 @@ function planRetention(releases, versions, keep = 3) {
   return { releases: decisions, images };
 }
 
-const packages = ['retail_store_system', 'retail_store_system-gateway'];
-
-function planPackage(releases, versions, keep = 3) {
-  const images = planRetention(releases, versions, keep).images;
+function planPackage(releases, versions, keep = 3, name = packages[0]) {
+  assert.ok(packages.includes(name));
+  const retainedDigests = new Set();
+  for (const [i, decision] of planReleases(releases, keep).entries()) {
+    if (decision.prune) continue;
+    const body = releases[i].body ?? '';
+    const record = recordedImages(body);
+    if (record && releases[i].sha)
+      assert.equal(record.sha, releases[i].sha, 'Release record commit differs');
+    for (const digest of pinnedDigests(body, name)) retainedDigests.add(digest);
+  }
+  const images = planRetention(releases, versions, keep).images.map((item, i) =>
+    item.prune && retainedDigests.has(versions[i].name)
+      ? { ...item, prune: false, reason: 'KEPT_RELEASE_DIGEST' }
+      : item);
   const stableTags = [...new Set(versions.flatMap(tagsOf).filter(parseStable)
     .map(tag => tag.replace(/^v/, '')).filter(tag => !/^[1-9]\d*\.0\.0$/.test(tag)))].sort(descending);
   const floor = new Set(stableTags.slice(0, keep));
@@ -175,20 +187,28 @@ async function cli(args, env, request = fetch) {
     );
   }
   const releasePath = '/repos/' + repo + '/releases';
-  const imagePath = name => '/users/GlocalBan/packages/container/' + name + '/versions';
+  // GitHub documents /users/{username}/packages reads for public packages only.
+  // Never address /user with an unverified PAT from another namespace.
+  const ownerToken = env.GHCR_RETENTION_USERNAME?.toLowerCase() === 'glocalban';
+  const packageRoot = (ownerToken ? '/user' : '/users/GlocalBan') + '/packages/container/';
+  const imagePath = name => packageRoot + name + '/versions';
+  const unpublished = new Set();
   async function api(path, method = 'GET') {
-    assert.ok(env.GITHUB_TOKEN, 'GITHUB_TOKEN required');
+    const isPackage = path === '/user' || path.startsWith(packageRoot);
+    const token = isPackage ? env.GHCR_RETENTION_TOKEN : env.GITHUB_TOKEN;
+    assert.ok(token, 'Required API token missing for ' + path);
     const result = await request('https://api.github.com' + path, {
       method,
       redirect: 'error',
       headers: {
-        Authorization: 'Bearer ' + env.GITHUB_TOKEN,
+        Authorization: 'Bearer ' + token,
         Accept: 'application/vnd.github+json',
       },
       signal: AbortSignal.timeout(15000),
     });
     if (result.status === 404 && !apply && args.includes('--allow-unpublished-gateway') &&
         path === imagePath(packages[1]) + '?per_page=100&page=1') {
+      unpublished.add(packages[1]);
       audit('UNPUBLISHED_404', 'image', { package: packages[1] });
       return [];
     }
@@ -222,27 +242,39 @@ async function cli(args, env, request = fetch) {
       if (!r.draft) assert.ok(r.published_at);
     }
     const plans = planReleases(releases, keep);
-    if (apply && !releases.some((r) => stable(r) && r.tag_name === tag)) {
+    const checkPublication = apply || Boolean(tag && env.TESTED_SHA &&
+      (env.ERP_DIGEST || env.GATEWAY_DIGEST));
+    if (checkPublication && !releases.some((r) => stable(r) && r.tag_name === tag)) {
       console.log('KEPT: no published stable release for this tag');
       return { releases, images: {}, skip: true };
     }
-    if (!plans.some((r) => r.prune)) {
+    // Preview must enumerate both packages even below the retention threshold.
+    // This verifies read access without requiring any release to be prunable.
+    if (apply && !plans.some((r) => r.prune))
       console.log('KEPT: all images (no excess stable releases)');
-      return { releases, images: {} };
-    }
     for (const [i, r] of releases.entries()) {
       if (plans[i].prune || r.draft) continue;
       const commit = await api('/repos/' + repo + '/commits/' + encodeURIComponent(r.tag_name));
       assert.match(commit.sha, /^[a-f0-9]{40}$/);
       r.sha = commit.sha;
     }
+    if (ownerToken) {
+      const owner = await api('/user');
+      assert.equal(owner.login?.toLowerCase(), 'glocalban', 'GHCR token owner mismatch');
+    }
     const images = {};
     for (const name of packages) {
       const versions = await all(imagePath(name));
-      if (apply) {
+      if (checkPublication) {
         const release = releases.find(r => r.tag_name === tag);
-        assert.ok(release.sha === env.TESTED_SHA && versions.some(v =>
-          tagsOf(v).includes(tag.slice(1)) && tagsOf(v).includes('sha-' + release.sha.slice(0, 7))),
+        const record = recordedImages(release.body ?? '');
+        const expected = name === packages[0] ? env.ERP_DIGEST : env.GATEWAY_DIGEST;
+        const field = name === packages[0] ? 'erp' : 'gateway';
+        assert.match(expected, /^sha256:[a-f0-9]{64}$/);
+        assert.ok(record?.sha === env.TESTED_SHA && record[field] === expected &&
+          release.sha === env.TESTED_SHA && versions.some(v =>
+            v.name === expected && tagsOf(v).includes(tag.slice(1)) &&
+            tagsOf(v).includes('sha-' + release.sha.slice(0, 7))),
           'Published release not confirmed for ' + name);
       }
       if (versions.length) await markChildren(versions, env, name, request);
@@ -251,6 +283,7 @@ async function cli(args, env, request = fetch) {
         if (Date.parse(v.created_at) > Date.now() - 86400000) v.recentUpload = true;
       }
       images[name] = versions;
+      if (!unpublished.has(name)) audit('INVENTORIED', 'image', { package: name, versions: versions.length });
     }
     return { releases, images };
   }
@@ -260,7 +293,7 @@ async function cli(args, env, request = fetch) {
   const decisions = planReleases(releases, keep);
   // Finish both registry walks and validate all plans before any deletion.
   const plans = Object.entries(images).map(([name, versions]) => [
-    'image', imagePath(name), planPackage(releases, versions, keep).map(item => ({ ...item, package: name })), versions,
+    'image', imagePath(name), planPackage(releases, versions, keep, name).map(item => ({ ...item, package: name })), versions,
   ]);
   plans.push(['release', releasePath, decisions]);
   let pruned = 0, candidates = 0;
@@ -281,11 +314,16 @@ async function cli(args, env, request = fetch) {
           .filter((r) => !r.removed)
           .map((r) => [r.id, r.tag, r.reason])
           .sort((a, b) => a[0] - b[0]);
+      const currentReleases = await all(releasePath);
       assert.deepEqual(
-        snapshot(planReleases(await all(releasePath), keep)),
+        snapshot(planReleases(currentReleases, keep)),
         snapshot(decisions),
         'Release inventory changed',
       );
+      const notes = rows => rows.map(r => [r.id, r.body ?? '']).sort((a, b) => a[0] - b[0]);
+      const removed = new Set(decisions.filter(r => r.removed).map(r => r.id));
+      assert.deepEqual(notes(currentReleases), notes(releases.filter(r => !removed.has(r.id))),
+        'Release image records changed');
       const current = await api(path + '/' + item.id);
       assert.equal(current.id, item.id);
       if (kind === 'image') {
@@ -315,7 +353,8 @@ async function cli(args, env, request = fetch) {
 async function markChildren(versions, env, name, request = fetch) {
   assert.ok(packages.includes(name));
   const image = 'glocalban/' + name;
-  const auth = Buffer.from(env.GITHUB_ACTOR + ':' + env.GITHUB_TOKEN).toString('base64');
+  assert.ok(env.GHCR_RETENTION_USERNAME && env.GHCR_RETENTION_TOKEN, 'GHCR retention credentials required');
+  const auth = Buffer.from(env.GHCR_RETENTION_USERNAME + ':' + env.GHCR_RETENTION_TOKEN).toString('base64');
   async function get(url, authorization, accept = 'application/json') {
     const r = await request('https://ghcr.io/' + url, {
       headers: { Authorization: authorization, Accept: accept },

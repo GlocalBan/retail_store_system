@@ -218,15 +218,35 @@ if ((Get-RetailSeal) -ne $seal) { throw 'Sai bản kê sau phục hồi' }
 
 ## Giữ bản phát hành và quay lui image
 
-CD chỉ xét dọn sau khi `publish` thành công cho tag ổn định đã xác minh trên `main`. Lượt đầu do bot chuyển tiếp từ tag mới được phép áp dụng. Với lượt phát hành theo tag chạy thủ công hoặc chạy lại, bước lưu giữ chỉ mô phỏng. Các bước phát hành trước đó vẫn chạy. Để xem riêng kế hoạch mà không phát hành, chạy `node scripts/release-retention.cjs --dry-run` với `GITHUB_TOKEN` chỉ đọc.
+CD chạy theo thứ tự `verify-release` → `publish` (ERP và Gateway) → `record-release` → `retain-releases` cho tag ổn định `vMAJOR.MINOR.PATCH` đã xác minh trên `main`. `record-release` tạo GitHub Release nếu chưa có; nếu đã công bố, giữ nguyên ghi chú và bổ sung khối digest được quản lý. Cả hai tham chiếu `ghcr.io/glocalban/retail_store_system@sha256:…` và `ghcr.io/glocalban/retail_store_system-gateway@sha256:…` phải gắn với cùng commit đã kiểm thử. Chạy lại với cùng digest không thay đổi Release; digest hoặc commit khác, Release nháp/thử nghiệm hay tag thay đổi đều dừng trước retention. Các bản build main thông thường và tag không ổn định không tạo Release tự động, không chạy retention.
+
+**Cấu hình GHCR (environment `ghcr-release`).** Giữ riêng quyền phát hành và quyền lưu giữ:
+
+| Đích | Cấu hình | Quyền tối thiểu |
+| --- | --- | --- |
+| GitHub Release | `GITHUB_TOKEN` tích hợp, `contents: write` chỉ ở hai job ghi Release và retention | Ghi Release của repo; không dùng token package để ghi Release |
+| Xuất bản ERP và Gateway | Variable `GHCR_PUBLISH_USERNAME`, secret `GHCR_PUBLISH_TOKEN` hiện có | `write:packages`, tài khoản có quyền ghi cả hai gói |
+| REST packages và đọc OCI manifest | Variable `GHCR_RETENTION_USERNAME`, secret `GHCR_RETENTION_TOKEN` dành riêng cho retention | PAT classic với `read:packages` + `delete:packages`; tài khoản sở hữu PAT có quyền admin trên cả hai gói |
+
+Trong **Settings → Environments → ghcr-release**, chỉ cho phép branch `main` theo [RF-04](specs/security-upgrade-remediation-spec.md). Trên cả hai gói của GlocalBan, `retail_store_system` và `retail_store_system-gateway`, kiểm tra liên kết với repo nguồn và tắt kế thừa quyền. Trong **Manage Actions access**, bỏ Write/Admin của repo, chỉ giữ Read nếu cần pull. Quyền admin để dọn phiên bản thuộc về tài khoản sở hữu PAT retention. Không cấp quyền này cho repo. Lưu riêng hai PAT trong environment và không in giá trị hoặc header xác thực.
+
+Kiểm tra visibility của từng gói. Nếu một trong hai gói là private, dùng PAT của chủ gói `GlocalBan` và đặt `GHCR_RETENTION_USERNAME` tương ứng. Script xác nhận tài khoản bằng `GET /user` trước khi dùng `/user/packages/container/<gói>/versions`. Với tài khoản khác, đường dẫn `/users/GlocalBan/packages/container/<gói>/versions` chỉ dành cho việc đọc các gói public. Không đổi visibility để khắc phục 403/404. Tham khảo [API Packages](https://docs.github.com/en/rest/packages/packages) và [quyền GitHub Packages](https://docs.github.com/en/packages/learn-github-packages/about-permissions-for-github-packages).
+
+**Kiểm tra chỉ đọc trước khi cho phép retention.** Lượt đầu do bot chuyển tiếp từ tag mới vẫn là lượt duy nhất được phép áp dụng; lượt phát hành tag thủ công hoặc chạy lại chỉ mô phỏng retention, nhưng các bước phát hành trước đó vẫn chạy. Để kiểm tra độc lập mà không phát hành hay xóa, nạp `GITHUB_TOKEN` chỉ đọc Release của repo, `GHCR_RETENTION_USERNAME` và `GHCR_RETENTION_TOKEN` (PAT classic chỉ `read:packages` cho diễn tập) từ kho bí mật vào phiên riêng tại gốc repo rồi chạy:
+
+```sh
+node scripts/release-retention.cjs --dry-run
+```
+
+Dry-run phải có hai dòng `INVENTORIED` với đúng tên và số phiên bản của từng gói (phân trang đầy đủ), kết quả `pruned: 0` và không gặp 401/403, kể cả khi chưa vượt ngưỡng. Lỗi quyền hoặc manifest buộc dừng. Không nhầm đọc thành công với xác nhận quyền xóa: kiểm tra phạm vi PAT và vai trò admin qua cấu hình, không thử xóa để kiểm chứng. Không dùng `--allow-unpublished-gateway` để nghiệm thu khi cả hai gói đã tồn tại. Nếu đọc thiếu, kiểm tra tài khoản, scope và visibility rồi chạy lại dry-run. Nếu lỗi xảy ra trong lúc dọn, kiểm tra log từng thao tác vì các yêu cầu xóa riêng lẻ có thể đã hoàn tất.
 
 - Trước lần nâng cấp đầu, xác minh nguồn migration với bản phát hành tin cậy. Lần khởi động đầu điền checksum còn thiếu. Khi có lỗi checksum, dừng chuyển đổi và đối chiếu đúng tệp của bản phát hành, kể cả ký tự xuống dòng. Giữ nguyên lịch sử migration.
-- Triển khai `ghcr.io/glocalban/retail_store_system` và `ghcr.io/glocalban/retail_store_system-gateway` theo cùng SHA. Đối chiếu riêng từng digest trong CD, kiểm tra quyền ghi cả hai gói của tài khoản phát hành và kiểm tra `/readyz` của cả hai trước khi mở ghi.
+- Triển khai `ghcr.io/glocalban/retail_store_system` và `ghcr.io/glocalban/retail_store_system-gateway` theo cùng SHA. Đối chiếu riêng từng digest trong GitHub Release và CD, kiểm tra quyền ghi cả hai gói của tài khoản phát hành và kiểm tra `/readyz` của cả hai trước khi mở ghi.
 - Định kỳ dùng `POST /api/system/housekeeping` với `{}` để ghi nhận số lượng. Nếu cần dọn, gửi `dryRun=false` theo từng lô. Đối chiếu số đã xóa, giữ nguyên nhật ký và bản ghi B2B.
 - N−2 áp dụng riêng cho hai gói. Khi Gateway chưa phát hành, chỉ chế độ mô phỏng có thể dùng thêm `--allow-unpublished-gateway` để ghi nhận `UNPUBLISHED_404`. Lỗi quyền, lỗi registry hoặc loại manifest lạ phải được xử lý trước khi dọn.
 - N−2 giữ tối thiểu ba phiên bản ổn định mới nhất theo SemVer ngoài các mốc. Mọi mốc đầu phiên bản lớn như `v1.0.0` và `v2.0.0` được giữ thêm vĩnh viễn. Bản nháp và bản thử nghiệm nằm ngoài cửa sổ. Nếu có tối đa ba bản ổn định ngoài mốc, không xóa gì. Không bao giờ xóa Git tag.
-- GHCR giữ `latest`, các bí danh phiên bản và SHA của bản giữ lại, hai image SHA mới nhất của main, manifest con và các bản tải lên trong 24 giờ qua. Chỉ xét image cũ dư và GitHub Release dư. Đọc log `KEPT`, `WOULD_PRUNE`, `PRUNED` để phân biệt dự kiến và kết quả.
-- Nếu chưa có GitHub Release ổn định cho tag vừa xuất, giữ nguyên dữ liệu. Khi vượt cửa sổ, token phải đọc được manifest và có quyền quản trị package để xóa phiên bản. Nếu gặp 403, kiểm tra quyền và nhật ký trước khi xử lý tiếp. Các lệnh xóa qua API không phải một giao dịch chung.
+- GHCR giữ `latest`, các bí danh phiên bản, SHA và digest của bản giữ lại (kể cả tham chiếu `@sha256` trong ghi chú cũ như `v2.1.0`), hai image SHA mới nhất của main, manifest con và các bản tải lên trong 24 giờ qua. Chỉ xét image cũ dư và GitHub Release dư. Đọc log `KEPT`, `WOULD_PRUNE`, `PRUNED` để phân biệt dự kiến và kết quả.
+- Nếu chưa có GitHub Release ổn định cho tag vừa xuất, hoặc record SHA/digest không khớp cả hai gói, giữ nguyên dữ liệu. Khi vượt cửa sổ, token phải đọc được manifest và có quyền quản trị package để xóa phiên bản. Nếu gặp 403, kiểm tra quyền và nhật ký trước khi xử lý tiếp. Các lệnh xóa qua API không phải một giao dịch chung.
 
 **Quay lui ứng dụng.** Đối chiếu digest đã phát hành, cấu hình và tính tương thích schema trước khi đổi image. Với Compose ba tầng của repo, giữ nguyên frontend, dịch vụ dữ liệu, mạng và volume. Thay `2.0.0` bằng phiên bản cần khôi phục trong mẫu `ghcr.io/glocalban/retail_store_system:<version>`. Lệnh PowerShell sau chạy image standalone ở chế độ chỉ API cho backend.
 

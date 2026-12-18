@@ -212,6 +212,9 @@ jobs:
     timeout-minutes: 15
     env:
       TESTED_SHA: ${{ needs.verify-release.outputs.tested_sha }}
+    outputs:
+      erp_digest: ${{ steps.image.outputs.digest }}
+      gateway_digest: ${{ steps.gateway.outputs.digest }}
     steps:
       - name: Checkout tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -265,6 +268,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Publish independent supplier-gateway image
+        id: gateway
         env:
           ERP_TAGS: ${{ steps.meta.outputs.tags }}
           ERP_VERSION: ${{ steps.meta.outputs.version }}
@@ -285,6 +289,7 @@ jobs:
             "${tags[@]}" --metadata-file "$metadata" --push .
           digest="$(jq -er '."containerimage.digest"' "$metadata")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           printf 'Gateway: `%s-gateway@%s` (commit `%s`)\n' "$package" "$digest" "$TESTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Record verified release
@@ -309,16 +314,57 @@ jobs:
             echo "No DEPLOY_WEBHOOK_URL secret configured; GHCR image is ready."
           fi
 
-  retain-releases:
-    needs: [publish]
+  record-release:
+    needs: [verify-release, publish]
     if: >-
       needs.publish.result == 'success' && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' && startsWith(inputs.release_tag, 'v') &&
+      inputs.release_sha != '' && needs.verify-release.outputs.version_tag == inputs.release_tag
+    environment: ghcr-release
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      recorded: ${{ steps.release.outputs.recorded }}
+      tested_sha: ${{ needs.verify-release.outputs.tested_sha }}
+    steps:
+      - name: Checkout trusted main release policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Set up Node.js 24
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Record both immutable image digests in GitHub Release
+        id: release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          TESTED_SHA: ${{ needs.verify-release.outputs.tested_sha }}
+          ERP_DIGEST: ${{ needs.publish.outputs.erp_digest }}
+          GATEWAY_DIGEST: ${{ needs.publish.outputs.gateway_digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'KEPT: not a stable version'
+            exit 0
+          fi
+          node scripts/record-release.cjs --apply
+          printf 'recorded=true\n' >> "$GITHUB_OUTPUT"
+
+  retain-releases:
+    needs: [publish, record-release]
+    if: >-
+      needs.publish.result == 'success' && needs.record-release.result == 'success' &&
+      needs.record-release.outputs.recorded == 'true' && github.event_name == 'workflow_dispatch' &&
       github.ref == 'refs/heads/main' && startsWith(inputs.release_tag, 'v') &&
       inputs.release_sha != ''
     environment: ghcr-release
     permissions:
       contents: write
-      packages: write
     concurrency: release-retention
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -338,6 +384,11 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           RELEASE_SHA: ${{ inputs.release_sha }}
+          VERIFIED_SHA: ${{ needs.record-release.outputs.tested_sha }}
+          ERP_DIGEST: ${{ needs.publish.outputs.erp_digest }}
+          GATEWAY_DIGEST: ${{ needs.publish.outputs.gateway_digest }}
+          GHCR_RETENTION_TOKEN: ${{ secrets.GHCR_RETENTION_TOKEN }}
+          GHCR_RETENTION_USERNAME: ${{ vars.GHCR_RETENTION_USERNAME }}
           KEEP_STABLE_RELEASES: '3'
           PROTECT_MAJOR_ZERO_RELEASES: 'true'
         run: |
@@ -347,6 +398,7 @@ jobs:
           fi
           TESTED_SHA="$(git rev-parse --verify "$RELEASE_SHA^{commit}")"
           test "$TESTED_SHA" = "$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")"
+          test "$TESTED_SHA" = "$VERIFIED_SHA"
           export TESTED_SHA
           if [[ "$GITHUB_ACTOR" == 'github-actions[bot]' && "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
             node scripts/release-retention.cjs --apply
