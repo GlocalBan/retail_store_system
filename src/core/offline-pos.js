@@ -177,7 +177,7 @@
     };
   }
 
-  async function replayOrders(rows, submit, saveResult) {
+  async function replayOrders(rows, submit, saveResult, onBusy) {
     let synced = 0;
     for (const row of rows) {
       if (row.result?.status === 'SYNCED') continue;
@@ -187,6 +187,7 @@
       } catch (error) {
         // A busy checkout must not overwrite a previous reconciliation decision.
         const busy = error.status === 503 && error.code === 'DB_BUSY_RETRYABLE' && error.retryable === true;
+        if (busy && !row.result && !error.offline) onBusy?.();
         if (error.offline || error.status === 401 || busy) throw error;
         await saveResult({ key: row.key, status: 'CONFLICT', code: error.code || 'REPLAY_REJECTED',
           message: error.message, updatedAt: new Date().toISOString() });

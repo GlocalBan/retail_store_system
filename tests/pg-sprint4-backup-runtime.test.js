@@ -66,6 +66,9 @@ async function seed(db) {
         VALUES('GRN90001','BK-OLD','OPS','BK-M',now(),'DaDuyet');
       INSERT INTO supplier_payables(id,supplier_id,purchase_id,receipt_id,total_amount,balance_amount,due_date,created_at,updated_at)
         VALUES('CNCC90001','OPS','BK-OLD','GRN90001',100,100,'2099-11-30',now(),now());
+      -- The catalog probe seeds seven CN02 units for P1 without a lot. Complete the restore fixture.
+      INSERT INTO product_batches(id,batch_code,product_id,branch_id,initial_qty,qty_remaining,created_at)
+        VALUES('BK-CN02-P1','BK-CN02-P1','P1','CN02',7,7,now());
       UPDATE products SET cost_price=1234.5678 WHERE id='P2';
       DELETE FROM pos_exception_logs`);
     await tx.execute(
@@ -253,6 +256,17 @@ test(
         Object.assign(row, change);
         drift.digest = digest(drift);
         assert.equal((await pg(restore, admin, drift, 400)).error.code, 'INVALID_BACKUP_INVARIANT');
+      }
+      for (const alter of [
+        (d) => { d.products.find((p) => p.id === 'P2').stock_qty++; },
+        (d) => { d.branchInventory.find((r) => r.branch_id === 'CN02' && r.product_id === 'P1').stock_qty++; },
+        (d) => { d.customers.find((r) => r.id === 'S3').loyalty_points++; },
+        (d) => { d.shiftOfflineAdjustments[0].amount++; },
+      ]) {
+        const invalidLedger = structuredClone(snap);
+        alter(invalidLedger.data);
+        invalidLedger.digest = digest(invalidLedger);
+        assert.equal((await pg(restore, admin, invalidLedger, 400)).error.code, 'INVALID_BACKUP_INVARIANT');
       }
       assert.equal(lockCount, 0);
       assert.deepEqual(await state(db), before);

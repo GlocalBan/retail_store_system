@@ -4,6 +4,7 @@ const offlinePosStore = globalThis.indexedDB ? RetailOfflinePos.createStore(inde
 let posConnectionLost = false;
 let offlineOrders = [];
 let offlineSyncPromise = null;
+let offlineRetryTimer;
 
 function posIsOffline() {
   return posConnectionLost || navigator.onLine === false;
@@ -218,24 +219,36 @@ function offlineReconcileModal(key) {
   </form>`);
 }
 
-function syncOfflineOrders(reconciliation = null) {
+function syncOfflineOrders(reconciliation = null, retry = 0) {
   if (offlineSyncPromise) {
     return reconciliation ? offlineSyncPromise.catch(() => {}).then(() => syncOfflineOrders(reconciliation)) : offlineSyncPromise;
   }
+  clearTimeout(offlineRetryTimer);
   if (!offlinePosStore || !store.hasPermission('POS_SELL') || !activeBranchContext || !posSessionIdentity()) return Promise.resolve();
   const userId = store.user.id;
   const scope = activeBranchContext;
+  const current = () => store.user?.id === userId && activeBranchContext === scope && posSessionIdentity() === userId;
+  function retryBusy() {
+    if (retry >= 3 || !current()) return;
+    offlineRetryTimer = setTimeout(() => {
+      if (navigator.onLine && current()) syncOfflineOrders(null, retry + 1).catch(() => {});
+    }, 1000 * 2 ** retry);
+  }
   async function run() {
     if (!navigator.onLine) throw Object.assign(new Error('Thiết bị chưa có kết nối mạng.'), { offline: true });
     await apiRequest('GET', '/api/health');
+    if (!current()) return;
     const resumed = posConnectionLost;
     posConnectionLost = false;
     await loadOfflineOrders();
-    if (store.user?.id !== userId || activeBranchContext !== scope) return;
+    if (!current()) return;
+    const firstPending = offlineOrders.find((row) => row.result?.status !== 'SYNCED');
+    // Another tab may have recorded a conflict while the timer was waiting.
+    if (retry && firstPending?.result) return { synced: 0, conflict: firstPending.key };
     if (reconciliation) {
       const row = offlineOrders.find((item) => item.key === reconciliation.key);
       if (row?.result?.status === 'SYNCED') return { synced: 0 };
-      if (!row || row !== offlineOrders.find((item) => item.result?.status !== 'SYNCED') || row.result?.code !== 'OFFLINE_SHIFT_CONFLICT') {
+      if (!row || row !== firstPending || row.result?.code !== 'OFFLINE_SHIFT_CONFLICT') {
         throw new Error('Hàng chờ đã thay đổi. Vui lòng mở lại phiếu cần đối chiếu.');
       }
       const body = { ...row.body, offlineSoldAt: row.body.offlineSoldAt ?? row.createdAt };
@@ -244,10 +257,10 @@ function syncOfflineOrders(reconciliation = null) {
       return { synced: 1 };
     }
     const result = await RetailOfflinePos.replayOrders(offlineOrders, async (row) => {
-      if (store.user?.id !== userId || activeBranchContext !== scope) throw Object.assign(new Error('Phiên POS đã thay đổi.'), { status: 401 });
+      if (!current()) throw Object.assign(new Error('Phiên POS đã thay đổi.'), { status: 401 });
       const body = { ...row.body, offlineSoldAt: row.body.offlineSoldAt ?? row.createdAt };
       return (await api.checkoutPos(body, row.key, scope)).item;
-    }, (row) => offlinePosStore.saveResult(row));
+    }, (row) => offlinePosStore.saveResult(row), retryBusy);
     const exceptions = await offlinePosStore.listExceptions(userId, scope);
     for (const row of exceptions) {
       if (store.user?.id !== userId || activeBranchContext !== scope) return;

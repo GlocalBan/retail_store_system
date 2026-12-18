@@ -152,3 +152,64 @@ test('stock report validates PG digest and retains exact large quantities and cl
   snapshot.digest = digest(snapshot);
   assert.equal(inspectStock(snapshot).pendingExpiryPairs, 1);
 });
+
+function ledgerSnapshot() {
+  const snap = { ...manifest(), schemaVersion: 'v2.1.0', formatVersion: 2, exportedAt: '2026-12-15T17:01:00.000Z' };
+  const data = snap.data;
+  const big = '9007199254740993';
+  data.products.push({ id: 'P', stock_qty: big });
+  data.branchInventory.push({ branch_id: 'CN02', product_id: 'P', stock_qty: 7 });
+  data.productBatches.push(
+    { branch_id: 'CN01', product_id: 'P', status: 'ConHan', expiry_date: null, qty_remaining: big },
+    { branch_id: 'CN02', product_id: 'P', status: 'CanDate', expiry_date: '2026-12-16', qty_remaining: 2 },
+    { branch_id: 'CN02', product_id: 'P', status: 'ConHan', expiry_date: '2026-12-17', qty_remaining: 5 },
+    { branch_id: 'CN02', product_id: 'P', status: 'HetHan', expiry_date: '2026-12-15', qty_remaining: 11 },
+  );
+  data.customers.push({ id: 'C', loyalty_points: '9007199254740992' }, { id: 'D', loyalty_points: 0 });
+  data.customerPointTransactions.push({ customer_id: 'C', delta_points: big }, { customer_id: 'C', delta_points: -1 });
+  const sale = { branch_id: 'CN02', register_id: 'R', cashier_id: 'A' };
+  data.cashierShifts.push({ ...sale, id: 'S', status: 'DaDong', opened_at: '2026-12-15T08:00:00.000Z',
+    closed_at: '2026-12-15T15:00:00.000Z' });
+  data.orders.push({ ...sale, id: 'O', shift_id: 'S', offline_receipt_id: 'CN02-R-000001',
+    offline_sold_at: '2026-12-15T10:30:00.000Z', total_amount: 43000 });
+  data.orderPayments.push({ order_id: 'O', method: 'CARD', amount: 42000 }, { order_id: 'O', method: 'CASH', amount: 1000 });
+  data.shiftOfflineAdjustments.push({ order_id: 'O', shift_id: 'S', amount: 1000, approved_by: 'M' });
+  return snap;
+}
+
+function preflight(snapshot) {
+  let calls = 0;
+  const service = new SystemService({ engine: 'postgres', transaction() { calls++; return Promise.resolve(); } }, {});
+  for (const [key, rows] of Object.entries(snapshot.data)) snapshot.counts[key] = rows.length;
+  snapshot.digest = digest(snapshot);
+  service.restoreBackupSnapshot({ role_code: 'ADMIN' }, snapshot);
+  return calls;
+}
+
+test('PG preflight accepts exact int8, pending expiry and fully swept stock without touching the snapshot', () => {
+  for (const stock of [5, 7]) {
+    const snapshot = ledgerSnapshot();
+    snapshot.data.branchInventory[0].stock_qty = stock;
+    const before = structuredClone(snapshot.data);
+    assert.equal(preflight(snapshot), 1);
+    assert.deepEqual(snapshot.data, before);
+  }
+});
+
+for (const [label, alter] of [
+  ['int8 stock drift', (d) => { d.products[0].stock_qty = '9007199254740992'; }],
+  ['partial expiry gap', (d) => { d.branchInventory[0].stock_qty = 6; }],
+  ['missing branch balance', (d) => { d.branchInventory = []; }],
+  ['orphan positive balance', (d) => { d.productBatches = d.productBatches.filter((lot) => lot.branch_id !== 'CN02'); }],
+  ['point ledger drift', (d) => { d.customers[0].loyalty_points = '9007199254740993'; }],
+  ['missing point history', (d) => { d.customerPointTransactions = []; }],
+  ['incorrect cash leg', (d) => { d.shiftOfflineAdjustments[0].amount = 43000; }],
+  ['wrong register', (d) => { d.orders[0].register_id = 'OTHER'; }],
+  ['sale outside shift', (d) => { d.orders[0].offline_sold_at = '2026-12-15T16:00:00.000Z'; }],
+]) {
+  test('PG preflight refuses ' + label + ' before transaction', () => {
+    const snap = ledgerSnapshot();
+    alter(snap.data);
+    assert.throws(() => preflight(snap), { code: 'INVALID_BACKUP_INVARIANT', statusCode: 400 });
+  });
+}

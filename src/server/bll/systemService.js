@@ -4,12 +4,51 @@ const { BRANCH_TABLES, REGISTER_TABLES, withBranchScope } = require('../dal/bran
 const { withBulkRestore, tableColumns: getTableColumns } = require('../dal/dbAdapter.js');
 const { B2B_BACKUP_TABLES, hasInvalidB2bOwnership } = require('../b2b/erpSchema.js');
 const { NghiepVuException, NotFoundException, assertRule } = require('./errors.js');
-const { validateMovements } = require('./backupStock');
+const { quantity, validateMovements, stockPairs, balanceMatches } = require('./backupStock');
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 function vietnamDay(timestamp) {
   return new Date(timestamp + 7 * 3600000).toISOString().slice(0, 10);
+}
+
+function validatePgBalances({ data, exportedAt }) {
+  const { pairs } = stockPairs(data, vietnamDay(Date.parse(exportedAt)), true);
+  for (const item of pairs.values()) {
+    assertRule(balanceMatches(item), 'Tồn kho theo chi nhánh không khớp với các lô hàng.',
+      400, 'INVALID_BACKUP_INVARIANT');
+  }
+  const points = new Map();
+  for (const row of data.customerPointTransactions) {
+    points.set(row.customer_id, (points.get(row.customer_id) ?? 0n) + quantity(row.delta_points, true));
+  }
+  for (const customer of data.customers) {
+    assertRule(quantity(customer.loyalty_points, true) === (points.get(customer.id) ?? 0n),
+      'Số dư điểm khách hàng không khớp với sổ cái.', 400, 'INVALID_BACKUP_INVARIANT');
+  }
+}
+
+function validateOfflineAdjustments(data, postgres) {
+  if (!data.shiftOfflineAdjustments?.length) return;
+  const orders = new Map((data.orders ?? []).map((o) => [o.id, o]));
+  const shifts = new Map((data.cashierShifts ?? []).map((s) => [s.id, s]));
+  const cash = new Map();
+  for (const leg of data.orderPayments ?? []) {
+    if (leg.method === 'CASH') cash.set(leg.order_id, leg.amount);
+  }
+  for (const entry of data.shiftOfflineAdjustments) {
+    const order = orders.get(entry.order_id);
+    const shift = shifts.get(entry.shift_id);
+    const sold = Date.parse(order?.offline_sold_at);
+    assertRule(order?.offline_receipt_id && shift?.status === 'DaDong' &&
+      order.shift_id === shift.id && order.cashier_id === shift.cashier_id &&
+      order.branch_id === shift.branch_id && order.register_id === shift.register_id &&
+      entry.approved_by && entry.approved_by !== order.cashier_id &&
+      Date.parse(shift.opened_at) <= sold && sold <= Date.parse(shift.closed_at) &&
+      quantity(entry.amount, postgres) > 0n && entry.amount === cash.get(order.id),
+      'Khoản bổ sung của ca không khớp với phiếu thu tiền mặt ngoại tuyến.',
+      400, 'INVALID_BACKUP_INVARIANT');
+  }
 }
 
 function isValidCalendarYmd(str) {
@@ -368,6 +407,8 @@ class SystemService {
       format.requireAdmin(actor);
       format.validate(snapshot);
       validateMovements(snapshot.data.stockMovements, true);
+      validatePgBalances(snapshot);
+      validateOfflineAdjustments(snapshot.data, true);
       return this.db.transaction(async tx => {
         await storage.restore(tx, snapshot, this.repos.authorize);
         return {
@@ -452,6 +493,7 @@ class SystemService {
     }
 
     validateMovements(data.stockMovements ?? [], false);
+    validateOfflineAdjustments(data, false);
     const restoredCounts = {};
     let totalRows = 0;
 

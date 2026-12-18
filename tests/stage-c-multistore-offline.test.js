@@ -598,7 +598,20 @@ test('Issue #8: a closed shift keeps its closing figures when a supervisor posts
   assert.deepEqual(audit.map((row) => row.detail), [checkout.offlineReceiptId]);
   const backup = await request('GET', '/api/system/backup', { token: admin });
   assert.equal(backup.data.shiftOfflineAdjustments.length, 1);
+  const changes = () => db.prepare('SELECT total_changes() AS n').get().n;
+  const beforeRestore = changes();
+  for (const change of [{ amount: totalAmount }, { shift_id: activeShift.id }, { approved_by: closedSnapshot.cashier_id }]) {
+    const inconsistent = structuredClone(backup);
+    Object.assign(inconsistent.data.shiftOfflineAdjustments[0], change);
+    const rejected = await request('POST', '/api/system/restore', { token: admin, status: 400, body: inconsistent });
+    assert.equal(rejected.error.code, 'INVALID_BACKUP_INVARIANT');
+    assert.equal(changes(), beforeRestore);
+  }
   await request('POST', '/api/system/restore', { token: admin, body: backup });
+  const afterRestore = await request('POST', '/api/pos/checkout', { token: cashier, key, body: checkout });
+  assert.equal(afterRestore.idempotentReplay, true);
+  assert.equal(afterRestore.item.id, item.id);
+  assert.equal(db.prepare('SELECT stock_qty FROM products WHERE id=?').get(product.id).stock_qty, product.stockQty - 1);
   assert.deepEqual(await listAdjustments(), [adjustment]);
   assert.deepEqual(readShift(originalShift.id), closedSnapshot);
 });
@@ -625,4 +638,100 @@ test('restore rejects a wrong movement before replacing SQLite data, then accept
   }
   await target.request('POST', '/api/system/restore', { token, body: backup });
   assert.deepEqual(target.db.prepare('PRAGMA foreign_key_check').all(), []);
+});
+
+function busyQueue() {
+  const rows = ['A', 'B', 'C'].map((key) => ({ key, createdAt: '2026-12-16T01:00:00.000Z', body: { offlineReceiptId: key } }));
+  const attempts = [];
+  const timers = new Map();
+  const busy = Object.assign(new Error('busy'), { status: 503, code: 'DB_BUSY_RETRYABLE', retryable: true });
+  const storage = {
+    list: async () => structuredClone(rows),
+    saveResult: async (result) => { rows.find((row) => row.key === result.key).result = result; },
+    listExceptions: async () => [],
+  };
+  const context = vm.createContext({
+    window: { addEventListener() {} }, navigator: { onLine: true }, indexedDB: {}, atob, setInterval() {},
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+    clearTimeout(id) { timers.delete(id); },
+    RetailOfflinePos: { createStore: () => storage, replayOrders },
+    store: { user: { id: 'cashier' }, hasPermission: () => true },
+    activeBranchContext: { branchId: 'CN01', registerId: 'POS-01' },
+    getAuthToken: () => 'fixture.' + btoa(JSON.stringify({ sub: 'cashier', exp: 4102444800 })) + '.fixture',
+    apiRequest: async () => ({}), loadPosData: async () => {}, modalContext: null,
+    api: {
+      async checkoutPos(body, key) {
+        attempts.push([key, body.offlineReceiptId]);
+        if (key === 'B' && context.busy) throw busy;
+        return { item: { id: 'order-' + key } };
+      },
+      async reconcileOfflineCheckout() { throw busy; },
+    },
+    busy: true,
+  });
+  vm.runInContext(readFileSync(require.resolve('../src/features/offline-checkout.js'), 'utf8'), context);
+  async function tick(ms) {
+    assert.equal(timers.size, 1, 'exactly one retry should be scheduled');
+    const [[callback, delay]] = timers;
+    assert.equal(delay, ms);
+    timers.delete(callback);
+    callback();
+    await vm.runInContext('offlineSyncPromise', context)?.catch((e) => assert.equal(e, busy));
+  }
+  return { context, rows, attempts, timers, tick, busy };
+}
+
+test('RF-09 a busy queue resumes without reload and keeps receipt identity and order', async () => {
+  const { context, rows, attempts, timers, tick, busy } = busyQueue();
+  const original = structuredClone(rows);
+  await assert.rejects(context.syncOfflineOrders(), (e) => e === busy);
+  assert.equal(rows[0].result.status, 'SYNCED');
+  assert.deepEqual(rows.slice(1), original.slice(1));
+  assert.equal(context.posIsOffline(), false);
+  await tick(1000);
+  context.busy = false;
+  await tick(2000);
+  assert.deepEqual(attempts, ['A', 'B', 'B', 'B', 'C'].map((key) => [key, key]));
+  assert.deepEqual(rows.map((r) => r.result.orderId), ['order-A', 'order-B', 'order-C']);
+  assert.equal(timers.size, 0);
+});
+
+test('RF-09 retries stop after three delays and a manual sync cancels a pending timer', async () => {
+  const { context, attempts, timers, tick } = busyQueue();
+  await assert.rejects(context.syncOfflineOrders(), { code: 'DB_BUSY_RETRYABLE' });
+  for (const delay of [1000, 2000, 4000]) await tick(delay);
+  assert.equal(timers.size, 0);
+  assert.equal(attempts.length, 5);
+  await assert.rejects(context.syncOfflineOrders(), { code: 'DB_BUSY_RETRYABLE' });
+  assert.equal(timers.size, 1);
+  context.busy = false;
+  await context.syncOfflineOrders();
+  assert.equal(timers.size, 0);
+});
+
+test('RF-09 a pending timer cannot resume in a changed session, register or conflict', async () => {
+  for (const change of [
+    (ctx) => { ctx.store.user = { id: 'other' }; },
+    (ctx) => { ctx.activeBranchContext = { branchId: 'CN01', registerId: 'POS-02' }; },
+    (ctx) => { ctx.getAuthToken = () => ''; },
+    (ctx) => { ctx.navigator.onLine = false; },
+    (_, rows) => { rows[1].result = { status: 'CONFLICT', code: 'OFFLINE_SHIFT_CONFLICT' }; },
+  ]) {
+    const { context, rows, attempts, tick, timers } = busyQueue();
+    await assert.rejects(context.syncOfflineOrders(), { code: 'DB_BUSY_RETRYABLE' });
+    change(context, rows);
+    await tick(1000);
+    assert.equal(attempts.length, 2);
+    assert.equal(timers.size, 0);
+  }
+});
+
+test('RF-09 manager approval and existing conflicts never schedule automatic checkout', async () => {
+  const { context, rows, timers, busy } = busyQueue();
+  rows[0].result = { status: 'SYNCED' };
+  rows[1].result = { status: 'CONFLICT', code: 'OFFLINE_SHIFT_CONFLICT' };
+  await assert.rejects(context.syncOfflineOrders({ key: 'B', approval: {} }), (e) => e === busy);
+  await assert.rejects(context.syncOfflineOrders(), (e) => e === busy);
+  assert.equal(timers.size, 0);
+  assert.equal(rows[1].result.code, 'OFFLINE_SHIFT_CONFLICT');
 });

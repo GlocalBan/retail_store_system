@@ -362,7 +362,8 @@ def offline_retry_proof(browser, *, lose_response=False):
             assert retried.value.json()["error"]["code"] == "DB_BUSY_RETRYABLE"
             wait_until(page, "!offlineSyncPromise")
             verify(1)
-        assert page.evaluate("() => syncOfflineOrders()") == {"synced": 2, "conflict": None}
+        # The lock is gone. No manual sync or further reload should be necessary.
+        wait_until(page, "offlineOrders.length === 3 && offlineOrders.every(r => r.result?.status === 'SYNCED') && !offlineSyncPromise")
         sequence = (0, 1, 1, 1, 2)
     verify(3)
     assert page.evaluate("() => syncOfflineOrders()") == {"synced": 0, "conflict": None}
