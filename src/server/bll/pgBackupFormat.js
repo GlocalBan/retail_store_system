@@ -1,15 +1,19 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { assertRule, ForbiddenException } = require('./errors');
+const { assertRule, ForbiddenException, NghiepVuException } = require('./errors');
 const {
-  toSafeInt,
   toDecimalString,
   toBool01,
   formatIsoTimestamp,
   normalizeOptionalDate,
 } = require('../dal/pgCodecs');
-const { BACKUP_TABLES } = require('./systemService');
+const { BACKUP_TABLES, validatePostgresBackupBranches } = require('./systemService');
+
+const INT64_MIN = -(1n << 63n);
+const INT64_MAX = (1n << 63n) - 1n;
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
 const version = 'retailflow-postgres-v1';
 const current = { formatVersion: 2, schemaVersion: 'v2.1.0' };
@@ -20,7 +24,8 @@ const catalogs = {
 };
 
 function upgrade(snapshot) {
-  validate(snapshot);
+  validateStructure(snapshot);
+  validateBackupBalances(snapshot.data);
   const auditLogs = snapshot.data.auditLogs.map(row => ({ branch_id: null, ...row }));
   if (snapshot.schemaVersion === current.schemaVersion) return { ...snapshot.data, auditLogs };
   const b2bOutboxEvents = snapshot.data.b2bOutboxEvents.map(row => {
@@ -50,8 +55,264 @@ function requireAdmin(actor) {
   if (actor?.role_code !== 'ADMIN') throw new ForbiddenException();
 }
 
-function valid(condition, code = 'INVALID_BACKUP_SCHEMA') {
-  assertRule(condition, 'Bản sao PostgreSQL không hợp lệ.', 400, code);
+function valid(condition, code = 'INVALID_BACKUP_SCHEMA', message = 'Bản sao PostgreSQL không hợp lệ.') {
+  assertRule(condition, message, 400, code);
+}
+
+function parseExactInt64(value) {
+  let big;
+  if (typeof value === 'bigint') {
+    big = value;
+  } else if (typeof value === 'number') {
+    if (!Number.isFinite(value) || !Number.isInteger(value))
+      throw new TypeError('Expected an integer');
+    if (!Number.isSafeInteger(value))
+      throw new RangeError('Integer is outside the JSON safe range');
+    big = BigInt(value);
+  } else if (typeof value === 'string') {
+    if (!/^[+-]?\d+$/.test(value))
+      throw new TypeError('Expected an integer');
+    big = BigInt(value);
+  } else {
+    throw new TypeError('Expected an integer');
+  }
+  if (big < INT64_MIN || big > INT64_MAX)
+    throw new RangeError('Integer is outside the signed 64-bit range');
+  return big;
+}
+
+function inspectStockMovementRow(row, index) {
+  const label = row && row.id ? `#${index + 1} (${String(row.id)})` : `#${index + 1}`;
+  if (!object(row)) {
+    return {
+      ok: false,
+      code: 'INVALID_BACKUP_ROW',
+      reason: 'INVALID_ROW',
+      message: `Dòng thẻ kho ${label} không hợp lệ.`,
+    };
+  }
+  if (
+    Object.hasOwn(row, 'branch_id') &&
+    (row.branch_id === null ||
+      (row.branch_id !== undefined && (typeof row.branch_id !== 'string' || !row.branch_id.trim())))
+  ) {
+    return {
+      ok: false,
+      code: 'INVALID_BACKUP_INVARIANT',
+      reason: 'INVALID_BRANCH_ID',
+      message: `Bản sao lưu vi phạm bất biến thẻ kho tại dòng ${label}: mã chi nhánh (branch_id) không hợp lệ.`,
+    };
+  }
+  let before;
+  let delta;
+  let after;
+  try {
+    before = parseExactInt64(row.stock_before);
+    delta = parseExactInt64(row.delta);
+    after = parseExactInt64(row.stock_after);
+  } catch {
+    return {
+      ok: false,
+      code: 'INVALID_BACKUP_INVARIANT',
+      reason: 'NON_INTEGER_VALUE',
+      message: `Bản sao lưu vi phạm bất biến thẻ kho tại dòng ${label}: giá trị tồn đầu, biến động hoặc tồn cuối không phải số nguyên 64-bit hợp lệ.`,
+    };
+  }
+  if (before < 0n) {
+    return {
+      ok: false,
+      code: 'INVALID_BACKUP_INVARIANT',
+      reason: 'NEGATIVE_BALANCE',
+      message: `Bản sao lưu vi phạm bất biến thẻ kho tại dòng ${label}: tồn đầu (${before}) không được âm.`,
+      values: { before, delta, after },
+    };
+  }
+  if (after < 0n) {
+    return {
+      ok: false,
+      code: 'INVALID_BACKUP_INVARIANT',
+      reason: 'NEGATIVE_BALANCE',
+      message: `Bản sao lưu vi phạm bất biến thẻ kho tại dòng ${label}: tồn cuối (${after}) không được âm.`,
+      values: { before, delta, after },
+    };
+  }
+  const expectedAfter = before + delta;
+  if (expectedAfter !== after) {
+    return {
+      ok: false,
+      code: 'INVALID_BACKUP_INVARIANT',
+      reason: 'FORMULA_MISMATCH',
+      message: `Bản sao lưu vi phạm công thức thẻ kho tại dòng ${label}: tồn đầu (${before}) + biến động (${delta}) = ${expectedAfter}, không khớp tồn cuối (${after}).`,
+      values: { before, delta, after, expectedAfter },
+    };
+  }
+  return { ok: true, values: { before, delta, after } };
+}
+
+function checkNonNegativeInt64(value, label, fieldLabel) {
+  if (value === undefined || value === null) return;
+  let parsed;
+  try {
+    parsed = parseExactInt64(value);
+  } catch {
+    throw new NghiepVuException(
+      `Bản sao lưu chứa giá trị số nguyên không hợp lệ tại ${label} (${fieldLabel}).`,
+      400,
+      'INVALID_BACKUP_INVARIANT',
+    );
+  }
+  if (parsed < 0n) {
+    throw new NghiepVuException(
+      `Bản sao lưu vi phạm bất biến dữ liệu: ${label} có ${fieldLabel} âm (${parsed}).`,
+      400,
+      'INVALID_BACKUP_INVARIANT',
+    );
+  }
+}
+
+function checkNonNegativeDecimal(value, label, fieldLabel) {
+  if (value === undefined || value === null) return;
+  if (typeof value === 'bigint') {
+    if (value < 0n) {
+      throw new NghiepVuException(
+        `Bản sao lưu vi phạm bất biến dữ liệu: ${label} có ${fieldLabel} âm (${value}).`,
+        400,
+        'INVALID_BACKUP_INVARIANT',
+      );
+    }
+    return;
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER) {
+      throw new NghiepVuException(
+        `Bản sao lưu chứa giá trị số không hợp lệ tại ${label} (${fieldLabel}).`,
+        400,
+        'INVALID_BACKUP_INVARIANT',
+      );
+    }
+    if (value < 0) {
+      throw new NghiepVuException(
+        `Bản sao lưu vi phạm bất biến dữ liệu: ${label} có ${fieldLabel} âm (${value}).`,
+        400,
+        'INVALID_BACKUP_INVARIANT',
+      );
+    }
+    return;
+  }
+  if (typeof value === 'string' && /^[+-]?\d+(?:\.\d+)?$/.test(value)) {
+    if (value.startsWith('-') && !/^-0+(?:\.0+)?$/.test(value)) {
+      throw new NghiepVuException(
+        `Bản sao lưu vi phạm bất biến dữ liệu: ${label} có ${fieldLabel} âm (${value}).`,
+        400,
+        'INVALID_BACKUP_INVARIANT',
+      );
+    }
+    return;
+  }
+  throw new NghiepVuException(
+    `Bản sao lưu chứa giá trị số không hợp lệ tại ${label} (${fieldLabel}).`,
+    400,
+    'INVALID_BACKUP_INVARIANT',
+  );
+}
+
+function validateStockMovements(rows) {
+  if (!Array.isArray(rows)) return;
+  for (let i = 0; i < rows.length; i++) {
+    const check = inspectStockMovementRow(rows[i], i);
+    if (!check.ok) {
+      throw new NghiepVuException(check.message, 400, check.code);
+    }
+  }
+}
+
+function validateBackupBalances(data) {
+  if (!object(data)) return;
+  if (Array.isArray(data.stockMovements)) {
+    validateStockMovements(data.stockMovements);
+  }
+  if (Array.isArray(data.products)) {
+    for (let i = 0; i < data.products.length; i++) {
+      const row = data.products[i];
+      if (!object(row)) continue;
+      const label = `sản phẩm "${row.sku || row.id || `#${i + 1}`}"`;
+      checkNonNegativeInt64(row.stock_qty, label, 'tồn kho');
+      checkNonNegativeInt64(row.damaged_stock_qty, label, 'tồn hỏng');
+      checkNonNegativeInt64(row.sale_price, label, 'giá bán');
+      checkNonNegativeInt64(row.min_stock, label, 'tồn tối thiểu');
+      checkNonNegativeDecimal(row.cost_price, label, 'giá vốn');
+    }
+  }
+  if (Array.isArray(data.branchInventory)) {
+    const seenBranchInvKeys = new Set();
+    for (let i = 0; i < data.branchInventory.length; i++) {
+      const row = data.branchInventory[i];
+      if (!object(row)) continue;
+      const label = `tồn chi nhánh "${row.branch_id || '?'}/${row.product_id || `#${i + 1}`}"`;
+      if (
+        typeof row.branch_id === 'string' &&
+        row.branch_id.trim() &&
+        typeof row.product_id === 'string' &&
+        row.product_id.trim()
+      ) {
+        const key = JSON.stringify([row.branch_id, row.product_id]);
+        if (seenBranchInvKeys.has(key)) {
+          throw new NghiepVuException(
+            `Bản sao lưu vi phạm khóa chính bảng branch_inventory: trùng lặp ${label}.`,
+            400,
+            'INVALID_BACKUP_INVARIANT',
+          );
+        }
+        seenBranchInvKeys.add(key);
+      }
+      checkNonNegativeInt64(row.stock_qty, label, 'tồn kho');
+      checkNonNegativeInt64(row.damaged_stock_qty, label, 'tồn hỏng');
+      checkNonNegativeDecimal(row.cost_price, label, 'giá vốn');
+    }
+  }
+  if (Array.isArray(data.productBatches)) {
+    for (let i = 0; i < data.productBatches.length; i++) {
+      const row = data.productBatches[i];
+      if (!object(row)) continue;
+      const label = `lô "${row.batch_code || row.id || `#${i + 1}`}"`;
+      if (
+        Object.hasOwn(row, 'branch_id') &&
+        (row.branch_id === null ||
+          (row.branch_id !== undefined && (typeof row.branch_id !== 'string' || !row.branch_id.trim())))
+      ) {
+        throw new NghiepVuException(
+          `Bản sao lưu vi phạm bất biến dữ liệu: ${label} có mã chi nhánh (branch_id) không hợp lệ.`,
+          400,
+          'INVALID_BACKUP_INVARIANT',
+        );
+      }
+      if (Object.hasOwn(row, 'initial_qty') && row.initial_qty === null) {
+        throw new NghiepVuException(
+          `Bản sao lưu vi phạm bất biến dữ liệu: ${label} có số lượng nhập đầu (initial_qty) là NULL.`,
+          400,
+          'INVALID_BACKUP_INVARIANT',
+        );
+      }
+      if (Object.hasOwn(row, 'qty_remaining') && row.qty_remaining === null) {
+        throw new NghiepVuException(
+          `Bản sao lưu vi phạm bất biến dữ liệu: ${label} có số lượng còn lại (qty_remaining) là NULL.`,
+          400,
+          'INVALID_BACKUP_INVARIANT',
+        );
+      }
+      checkNonNegativeInt64(row.initial_qty, label, 'số lượng nhập đầu');
+      checkNonNegativeInt64(row.qty_remaining, label, 'số lượng còn lại');
+      checkNonNegativeDecimal(row.unit_cost, label, 'đơn giá lô');
+    }
+  }
+  if (Array.isArray(data.customers)) {
+    for (let i = 0; i < data.customers.length; i++) {
+      const row = data.customers[i];
+      if (!object(row)) continue;
+      const label = `khách hàng "${row.name || row.id || `#${i + 1}`}"`;
+      checkNonNegativeInt64(row.loyalty_points, label, 'số dư điểm');
+    }
+  }
 }
 
 function canonical(value) {
@@ -132,10 +393,10 @@ function normalize(type, v) {
     case 'bool':
       return toBool01(v);
     case 'int8': {
-      // Preserve BIGINT values outside JavaScript's exact integer range.
-      if (typeof v === 'string' && /^-?\d+$/.test(v) && !Number.isSafeInteger(Number(v)))
-        return BigInt(v).toString();
-      return toSafeInt(v);
+      // Preserve full signed 64-bit BIGINT precision without rounding through JS Number.
+      const big = parseExactInt64(v);
+      if (big < MIN_SAFE_BIGINT || big > MAX_SAFE_BIGINT) return big.toString();
+      return Number(big);
     }
     case 'numeric':
       return toDecimalString(v);
@@ -165,7 +426,7 @@ function cleanRow(row, columns) {
   return result;
 }
 
-function validate(snapshot) {
+function validateStructure(snapshot) {
   valid(object(snapshot));
   const legacy = snapshot.schemaVersion === version && !Object.hasOwn(snapshot, 'formatVersion');
   valid(legacy || (snapshot.schemaVersion === 'v2.0.0' && snapshot.formatVersion === 1) ||
@@ -198,6 +459,12 @@ function validate(snapshot) {
       'INVALID_BACKUP_TABLE',
     );
   }
+}
+
+function validate(snapshot) {
+  validateStructure(snapshot);
+  validateBackupBalances(snapshot.data);
+  validatePostgresBackupBranches(snapshot);
 }
 
 function validateRows(schema, data) {
@@ -237,7 +504,16 @@ module.exports = {
   requireAdmin,
   valid,
   validate,
+  validateStructure,
   validateRows,
+  validateStockMovements,
+  validateBackupBalances,
+  inspectStockMovementRow,
+  parseExactInt64,
+  INT64_MIN,
+  INT64_MAX,
+  MIN_SAFE_BIGINT,
+  MAX_SAFE_BIGINT,
   cleanRow,
   safeText,
   normalize,

@@ -1,6 +1,6 @@
 'use strict';
 
-const { current, catalogs, upgrade, tables, valid, validateRows, cleanRow } = require('../bll/pgBackupFormat');
+const { current, catalogs, upgrade, tables, valid, validate, validateRows, cleanRow } = require('../bll/pgBackupFormat');
 const { assertRule, NghiepVuException } = require('../bll/errors');
 
 const documents = [
@@ -109,6 +109,8 @@ function projectValue({ name, type }) {
   if (type === 'date') return 'to_char(' + col + ",'YYYY-MM-DD') AS " + col;
   if (type === 'timestamptz')
     return 'to_char(' + col + ' AT TIME ZONE \'UTC\',\'YYYY-MM-DD"T"HH24:MI:SS.US"Z"\') AS ' + col;
+  // Project BIGINT as exact decimal text so 64-bit precision never depends on driver decoders.
+  if (type === 'int8') return col + '::text AS ' + col;
   return col;
 }
 
@@ -236,11 +238,24 @@ async function verifyLedgers(tx, adminId) {
       OR e.branch_id IS DISTINCT FROM e.raw_body::jsonb#>>'{payload,branchId}'
       OR e.partner_id IS DISTINCT FROM e.raw_body::jsonb->>'partnerId'
       OR e.correlation_id IS DISTINCT FROM e.raw_body::jsonb->>'correlationId'
+    UNION ALL SELECT 1 FROM stock_movements
+      WHERE stock_before < 0 OR stock_after < 0
+         OR stock_before::numeric + delta::numeric <> stock_after::numeric
+    UNION ALL SELECT 1 FROM products
+      WHERE stock_qty < 0 OR damaged_stock_qty < 0 OR sale_price < 0 OR cost_price < 0
+    UNION ALL SELECT 1 FROM branch_inventory
+      WHERE stock_qty < 0 OR damaged_stock_qty < 0 OR cost_price < 0
+    UNION ALL SELECT 1 FROM product_batches
+      WHERE initial_qty < 0 OR qty_remaining < 0 OR unit_cost < 0
+    UNION ALL SELECT 1 FROM customers
+      WHERE loyalty_points < 0
     LIMIT 1`);
   valid(!drift, 'INVALID_BACKUP_INVARIANT');
 }
 
 async function restore(tx, snapshot, authorize) {
+  validate(snapshot);
+  const data = upgrade(snapshot);
   await globalScope(tx);
   // Stop new claims in every process. Never hold this lock while doing HTTP.
   await tx.execute(
@@ -250,7 +265,6 @@ async function restore(tx, snapshot, authorize) {
   );
   const actor = await authorize(tx);
   const schema = await catalog(tx);
-  const data = upgrade(snapshot);
   validateRows(schema, data);
   const busy = await tx.queryOne(
     "SELECT 1 FROM b2b_outbox_events WHERE status='IN_PROGRESS' AND lease_expires_at>now() LIMIT 1",

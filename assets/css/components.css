@@ -200,8 +200,8 @@
   padding: 7px 11px;
 }
 .btn.ghost:hover:not(:disabled):not(.disabled) {
-  background: #f0fdfa;
-  color: #3730a3;
+  background: var(--primary-soft);
+  color: var(--primary-hover);
 }
 
 .btn.small {
@@ -1362,12 +1362,21 @@ td.wrap-cell {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+}
+.b2b-conn-head > div:first-child {
+  min-width: 0;
+  flex: 1 1 140px;
+}
+.b2b-conn-head > .row {
+  flex-wrap: wrap;
 }
 .b2b-conn-title {
   font-size: 14px;
   font-weight: 700;
   color: var(--ink);
+  word-break: keep-all;
 }
 .b2b-conn-meta {
   display: grid;
@@ -1391,6 +1400,9 @@ td.wrap-cell {
 /* Horizontal 6-Step B2B Lifecycle Stepper */
 .b2b-stepper,
 .b2b-stepper.b2b-lifecycle {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: grid;
   grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 6px;

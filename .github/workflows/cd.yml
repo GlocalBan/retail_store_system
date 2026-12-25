@@ -212,6 +212,10 @@ jobs:
     timeout-minutes: 15
     env:
       TESTED_SHA: ${{ needs.verify-release.outputs.tested_sha }}
+    outputs:
+      tested_sha: ${{ steps.record.outputs.tested_sha }}
+      erp_digest: ${{ steps.record.outputs.erp_digest }}
+      gateway_digest: ${{ steps.gateway.outputs.digest }}
     steps:
       - name: Checkout tested commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -265,6 +269,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Publish independent supplier-gateway image
+        id: gateway
         env:
           ERP_TAGS: ${{ steps.meta.outputs.tags }}
           ERP_VERSION: ${{ steps.meta.outputs.version }}
@@ -285,9 +290,11 @@ jobs:
             "${tags[@]}" --metadata-file "$metadata" --push .
           digest="$(jq -er '."containerimage.digest"' "$metadata")"
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           printf 'Gateway: `%s-gateway@%s` (commit `%s`)\n' "$package" "$digest" "$TESTED_SHA" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Record verified release
+        id: record
         env:
           IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
         run: |
@@ -295,6 +302,8 @@ jobs:
             echo 'The published image did not return a valid digest.' >&2
             exit 1
           fi
+          printf 'tested_sha=%s\n' "$TESTED_SHA" >> "$GITHUB_OUTPUT"
+          printf 'erp_digest=%s\n' "$IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
           printf 'Tested commit: `%s`\nPublished GHCR digest: `%s`\n' "$TESTED_SHA" "$IMAGE_DIGEST" | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Trigger optional deploy webhook
@@ -333,9 +342,80 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
+      - name: Create or sync GitHub Release
+        id: sync-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          PUBLISHED_SHA: ${{ needs.publish.outputs.tested_sha }}
+          ERP_DIGEST: ${{ needs.publish.outputs.erp_digest }}
+          GATEWAY_DIGEST: ${{ needs.publish.outputs.gateway_digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo 'SKIPPED: not a SemVer release tag'
+            exit 0
+          fi
+          TESTED_SHA="$(git rev-parse --verify "$RELEASE_SHA^{commit}")"
+          test "$TESTED_SHA" = "$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")"
+          test "$TESTED_SHA" = "$PUBLISHED_SHA"
+          export TESTED_SHA
+          notes_file="$(mktemp)"
+          existing_file="$(mktemp)"
+          trap 'rm -f "$notes_file" "$existing_file"' EXIT
+
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json body,isDraft >"$existing_file" 2>/dev/null; then
+            IS_DRAFT="$(jq -r '.isDraft' "$existing_file")"
+            changed="$(node -e '
+              const fs = require("node:fs");
+              const { mergeReleaseBody } = require("./scripts/release-retention.cjs");
+              const existing = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              const res = mergeReleaseBody(existing.body || "", {
+                repository: process.env.GITHUB_REPOSITORY,
+                tag: process.env.RELEASE_TAG,
+                commitSha: process.env.TESTED_SHA,
+                erpDigest: process.env.ERP_DIGEST,
+                gatewayDigest: process.env.GATEWAY_DIGEST,
+              });
+              fs.writeFileSync(process.argv[2], res.body, "utf8");
+              process.stdout.write(String(res.changed));
+            ' "$existing_file" "$notes_file")"
+            if [[ "$IS_DRAFT" == 'true' || "$changed" == 'true' ]]; then
+              gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false --notes-file "$notes_file"
+              echo "Synced GitHub Release $RELEASE_TAG with verified ERP and Gateway digests."
+            else
+              echo "GitHub Release $RELEASE_TAG already synced with verified digests."
+            fi
+          else
+            node -e '
+              const fs = require("node:fs");
+              const { mergeReleaseBody } = require("./scripts/release-retention.cjs");
+              const res = mergeReleaseBody("", {
+                repository: process.env.GITHUB_REPOSITORY,
+                tag: process.env.RELEASE_TAG,
+                commitSha: process.env.TESTED_SHA,
+                erpDigest: process.env.ERP_DIGEST,
+                gatewayDigest: process.env.GATEWAY_DIGEST,
+              });
+              fs.writeFileSync(process.argv[1], res.body, "utf8");
+            ' "$notes_file"
+            prerelease_flag=()
+            if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              prerelease_flag=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+              --verify-tag \
+              --title "RetailFlow $RELEASE_TAG" \
+              --notes-file "$notes_file" \
+              "${prerelease_flag[@]}"
+            echo "Created GitHub Release $RELEASE_TAG with verified ERP and Gateway digests."
+          fi
       - name: Retain stable releases and immutable milestones
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          GHCR_RETENTION_TOKEN: ${{ secrets.GHCR_RETENTION_TOKEN }}
+          GHCR_RETENTION_USERNAME: ${{ vars.GHCR_RETENTION_USERNAME || vars.GHCR_PUBLISH_USERNAME || github.repository_owner }}
           RELEASE_TAG: ${{ inputs.release_tag }}
           RELEASE_SHA: ${{ inputs.release_sha }}
           KEEP_STABLE_RELEASES: '3'

@@ -1190,6 +1190,60 @@ async function main() {
       return item.id;
     })()`);
     const purchasePath = '/api/purchases/' + b2bPo;
+    const inspectStepperAxTree = async (ariaLabel) => {
+      await command('Accessibility.enable');
+      const { nodes } = await command('Accessibility.getFullAXTree');
+      const byId = new Map(nodes.map((n) => [n.nodeId, n]));
+      const collectStaticText = (node, parts = []) => {
+        if (!node) return parts;
+        if (node.role?.value === 'StaticText') {
+          if (!node.ignored && node.name?.value) parts.push(node.name.value);
+          return parts;
+        }
+        const children = (node.childIds || []).map((id) => byId.get(id)).filter(Boolean);
+        if (children.length) {
+          for (const child of children) collectStaticText(child, parts);
+          return parts;
+        }
+        if (!node.ignored && node.name?.value) parts.push(node.name.value);
+        return parts;
+      };
+      const lists = nodes.filter(
+        (n) => !n.ignored && n.role?.value === 'list' && n.name?.value === ariaLabel,
+      );
+      const out = [];
+      for (const listNode of lists) {
+        const listItems = (listNode.childIds || [])
+          .map((id) => byId.get(id))
+          .filter((n) => n && !n.ignored && n.role?.value === 'listitem');
+        const mapped = [];
+        for (const item of listItems) {
+          let current = (item.properties || []).find(
+            (p) => p.name === 'current' || p.name === 'ariaCurrent',
+          )?.value?.value ?? null;
+          if (!current && item.backendDOMNodeId) {
+            const described = await command('DOM.describeNode', { backendNodeId: item.backendDOMNodeId });
+            const attrs = described?.node?.attributes || [];
+            for (let i = 0; i < attrs.length; i += 2) {
+              if (attrs[i] === 'aria-current') current = attrs[i + 1];
+            }
+          }
+          mapped.push({
+            text: collectStaticText(item).join(' ').replace(/\s+/g, ' ').trim(),
+            current,
+          });
+        }
+        out.push(mapped);
+      }
+      return out;
+    };
+    const gatewayConsoleErrors = [];
+    ws.addEventListener('message', (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
+        gatewayConsoleErrors.push(msg.params.args?.map((a) => a.value ?? a.description).join(' ') || 'console.error');
+      }
+    });
     await command('Page.navigate', { url: gatewayUrl });
     await check(`!!document.querySelector('#login [name="password"]')`, 'Supplier Gateway displays its own login');
     await fill('#login [name="password"]', gatewayPassword);
@@ -1202,6 +1256,14 @@ async function main() {
     }
     await evaluate(`[...document.querySelectorAll('#view button')].find(button => button.textContent === ${JSON.stringify(b2bPo)}).click()`);
     await check(`[...document.querySelectorAll('summary')].some(node=>node.textContent==='Xác nhận giao đủ')`, 'Supplier sees the dispatched PO and response actions');
+    const gwAwaitingAx = await inspectStepperAxTree('Tiến độ xử lý đơn hàng');
+    assert.deepEqual(gwAwaitingAx, [[
+      { text: 'Nhận PO — Đã hoàn thành', current: null },
+      { text: 'Xác nhận — Đang thực hiện', current: 'step' },
+      { text: 'Giao hàng ASN — Chưa thực hiện', current: null },
+      { text: 'Hóa đơn & Đối chiếu — Chưa thực hiện', current: null },
+    ]], 'RF22-AUD-03: Supplier Gateway AWAITING_SUPPLIER AX tree exposes step statuses and aria-current="step"');
+    console.log('PASS RF22-AUD-03 Supplier Gateway AWAITING_SUPPLIER AX tree:', JSON.stringify(gwAwaitingAx[0]));
     await evaluate(`{
       const panel = [...document.querySelectorAll('summary')].find(node=>node.textContent==='Xác nhận giao đủ').parentElement;
       panel.open = true;
@@ -1223,6 +1285,37 @@ async function main() {
     await fill('[name="exp-0"]', dateOffset(90));
     await evaluate(`document.querySelector('[name="asn"]').form.requestSubmit()`);
     await check(`document.querySelector('#view').textContent.includes('ASN ASNBROWSER')`, 'Supplier submits an ASN with its lot fields');
+    const gwAsnAx = await inspectStepperAxTree('Tiến độ xử lý đơn hàng');
+    assert.deepEqual(gwAsnAx, [[
+      { text: 'Nhận PO — Đã hoàn thành', current: null },
+      { text: 'Xác nhận — Đã hoàn thành', current: null },
+      { text: 'Giao hàng ASN — Đã hoàn thành', current: null },
+      { text: 'Hóa đơn & Đối chiếu — Đang thực hiện', current: 'step' },
+    ]], 'RF22-AUD-03: Supplier Gateway post-ASN AX tree exposes step statuses and aria-current="step"');
+    console.log('PASS RF22-AUD-03 Supplier Gateway post-ASN AX tree:', JSON.stringify(gwAsnAx[0]));
+    const gwDomCheck = await evaluate(`(() => {
+      const list = document.querySelector('ol.portal-stepper');
+      const items = list ? [...list.querySelectorAll(':scope > li.portal-step')] : [];
+      const dotsHidden = items.length === 4 && items.every((li) => li.querySelector('.step-dot')?.getAttribute('aria-hidden') === 'true');
+      const svgsHidden = [...(list?.querySelectorAll('svg') || [])].every((svg) => svg.getAttribute('aria-hidden') === 'true');
+      const srHidden = items.length === 4 && items.every((li) => {
+        const sr = li.querySelector('.sr-only');
+        if (!sr) return false;
+        const r = sr.getBoundingClientRect();
+        return r.width <= 1 && r.height <= 1;
+      });
+      const externalCdn = [...document.querySelectorAll('link[href], script[src]')].some((el) => /^https?:\\/\\//i.test(el.getAttribute('href') || el.getAttribute('src') || ''));
+      return { hasOl: !!list, itemCount: items.length, dotsHidden, svgsHidden, srHidden, externalCdn };
+    })()`);
+    assert.deepEqual(gwDomCheck, { hasOl: true, itemCount: 4, dotsHidden: true, svgsHidden: true, srHidden: true, externalCdn: false },
+      'RF22-AUD-03: Supplier Gateway stepper semantic DOM, decorative aria-hidden, .sr-only clipping, and 0 external CDN');
+    for (const width of [1440, 1024, 768]) {
+      await command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      const gwOverflow = await evaluate(`({ overflow: document.documentElement.scrollWidth > window.innerWidth || document.body.scrollWidth > window.innerWidth, scrollWidth: document.documentElement.scrollWidth, innerWidth: window.innerWidth })`);
+      assert.equal(gwOverflow.overflow, false, `RF22-AUD-03: Supplier Gateway horizontal overflow at ${width}px (${gwOverflow.scrollWidth} > ${gwOverflow.innerWidth})`);
+    }
+    await command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+    assert.deepEqual(gatewayConsoleErrors, [], 'RF22-AUD-03: Zero console errors on Supplier Gateway');
     await screenshot('06-supplier-gateway.png');
     await command('Page.navigate', { url: `http://127.0.0.1:${port}` });
     await check(`typeof api !== 'undefined' && typeof store !== 'undefined' && store.user?.username==='quanly'`, 'ERP session is available after returning from the supplier portal');
@@ -1354,11 +1447,84 @@ async function main() {
     await check(`document.querySelector('#modal')?.textContent.includes('Lịch sử thanh toán')`, 'Payables detail modal shows payment history');
     await click('[data-action="close-modal"]');
 
+    // Seed Cancelled & DangNhanHang (partial receiving) POs so ERP B2B lifecycle AX tree covers done, active, concurrent active, err, and pending states
+    server.db.prepare(`INSERT OR IGNORE INTO purchases (id, supplier_id, created_by, approved_by, total_amount, expected_delivery_date, note, status, created_at, confirmed_at, branch_id)
+      VALUES
+        ('PO-BR-CANCEL', 'NCC001', 'NV002', NULL, 10000, '', 'Cancelled AX fixture', 'Cancelled', datetime('now', '+5 seconds'), NULL, 'CN01'),
+        ('PO-BR-PARTIAL', 'NCC001', 'NV002', 'NV002', 20000, '', 'Partial receiving AX fixture', 'DangNhanHang', datetime('now', '+6 seconds'), NULL, 'CN01')`).run();
+    await evaluate(`loadPurchasesData(true)`);
     await click('[data-action="purchases-tab"][data-tab="b2b-console"]');
     await check(`apiState.b2bLoaded && document.querySelectorAll('.b2b-kpi-card').length === 4`, 'B2B Supplier Console KPI strip rendered');
     await check(`document.querySelector('#content')?.textContent.includes('k-browser-main') && !document.querySelector('#content')?.textContent.includes(${JSON.stringify(secret)})`, 'B2B Console displays masked key rotation without exposing secret');
     await click('[data-action="b2b-subtab"][data-subtab="lifecycle"]');
-    await check(`document.querySelectorAll('.b2b-lifecycle').length >= 1`, 'B2B lifecycle tracker rendered');
+    await check(`document.querySelectorAll('ol.b2b-lifecycle').length >= 3 && document.querySelector('#content')?.textContent.includes('PO-BR-CANCEL') && document.querySelector('#content')?.textContent.includes('PO-BR-PARTIAL')`, 'B2B lifecycle tracker rendered');
+    const erpAxLists = await inspectStepperAxTree('Tiến độ vòng đời PO');
+    assert.ok(erpAxLists.length >= 3, 'RF22-AUD-03: ERP B2B lifecycle AX tree lists present');
+    const erpCancelledExpected = [
+      { text: 'PO — Đã từ chối / Có lỗi', current: null },
+      { text: 'Xác nhận — Đã từ chối / Có lỗi', current: null },
+      { text: 'ASN — Chưa thực hiện', current: null },
+      { text: 'GRN — Chưa thực hiện', current: null },
+      { text: 'Hóa đơn — Chưa thực hiện', current: null },
+      { text: 'Công nợ — Chưa thực hiện', current: null },
+    ];
+    const erpPartialExpected = [
+      { text: 'PO — Đã hoàn thành', current: null },
+      { text: 'Xác nhận — Đã hoàn thành', current: null },
+      { text: 'ASN — Đã hoàn thành', current: null },
+      { text: 'GRN — Đang thực hiện', current: 'step' },
+      { text: 'Hóa đơn — Đang thực hiện', current: null },
+      { text: 'Công nợ — Chưa thực hiện', current: null },
+    ];
+    const erpConfirmedExpected = [
+      { text: 'PO — Đã hoàn thành', current: null },
+      { text: 'Xác nhận — Đã hoàn thành', current: null },
+      { text: 'ASN — Đã hoàn thành', current: null },
+      { text: 'GRN — Đã hoàn thành', current: null },
+      { text: 'Hóa đơn — Đã hoàn thành', current: null },
+      { text: 'Công nợ — Đang thực hiện', current: 'step' },
+    ];
+    assert.ok(
+      erpAxLists.every((steps) => steps.filter((s) => s.current === 'step').length <= 1),
+      'RF22-AUD-03-R2: Every ERP lifecycle stepper AX tree exposes at most one current="step" (got: ' + JSON.stringify(erpAxLists) + ')',
+    );
+    assert.ok(
+      erpAxLists.some((steps) => JSON.stringify(steps) === JSON.stringify(erpCancelledExpected)),
+      'RF22-AUD-03: ERP lifecycle AX tree exposes error & pending statuses on Cancelled PO (got: ' + JSON.stringify(erpAxLists) + ')',
+    );
+    const erpPartialAx = erpAxLists.find((steps) => JSON.stringify(steps) === JSON.stringify(erpPartialExpected));
+    assert.ok(
+      erpPartialAx,
+      'RF22-AUD-03-R2: ERP lifecycle AX tree exposes single current="step" on GRN while GRN & Hóa đơn both announce "— Đang thực hiện" for DangNhanHang PO (got: ' + JSON.stringify(erpAxLists) + ')',
+    );
+    assert.ok(
+      erpAxLists.some((steps) => JSON.stringify(steps) === JSON.stringify(erpConfirmedExpected)),
+      'RF22-AUD-03: ERP lifecycle AX tree exposes done & active (+ aria-current="step") statuses on Confirmed PO (got: ' + JSON.stringify(erpAxLists) + ')',
+    );
+    const erpDomCheck = await evaluate(`(() => {
+      const lists = [...document.querySelectorAll('ol.b2b-stepper.b2b-lifecycle')];
+      const allHaveSixLi = lists.length >= 3 && lists.every((ol) => ol.querySelectorAll(':scope > li.b2b-stepper-node').length === 6);
+      const allAtMostOneCurrent = lists.every((ol) => ol.querySelectorAll('[aria-current="step"]').length <= 1);
+      const partialRow = [...document.querySelectorAll('#content tbody tr')].find((tr) => tr.textContent.includes('PO-BR-PARTIAL'));
+      const partialOl = partialRow?.querySelector('ol.b2b-stepper.b2b-lifecycle');
+      const partialCurrentNodes = partialOl ? [...partialOl.querySelectorAll('[aria-current="step"]')] : [];
+      const partialActiveNodes = partialOl ? [...partialOl.querySelectorAll(':scope > li.b2b-stepper-node.active')] : [];
+      const partialValid = partialCurrentNodes.length === 1
+        && partialCurrentNodes[0].querySelector('.b2b-stepper-label')?.textContent === 'GRN'
+        && partialActiveNodes.length === 2
+        && partialActiveNodes.map((n) => n.querySelector('.b2b-stepper-label')?.textContent).join(',') === 'GRN,Hóa đơn';
+      const dotsHidden = lists.every((ol) => [...ol.querySelectorAll('.b2b-stepper-dot')].every((d) => d.getAttribute('aria-hidden') === 'true'));
+      const svgsHidden = lists.every((ol) => [...ol.querySelectorAll('svg')].every((svg) => svg.getAttribute('aria-hidden') === 'true'));
+      const srHidden = lists.every((ol) => [...ol.querySelectorAll('.sr-only')].every((sr) => {
+        const r = sr.getBoundingClientRect();
+        return r.width <= 1 && r.height <= 1;
+      }));
+      return { allHaveSixLi, allAtMostOneCurrent, partialValid, dotsHidden, svgsHidden, srHidden };
+    })()`);
+    assert.deepEqual(erpDomCheck, { allHaveSixLi: true, allAtMostOneCurrent: true, partialValid: true, dotsHidden: true, svgsHidden: true, srHidden: true },
+      'RF22-AUD-03-R2: ERP lifecycle stepper semantic DOM, single aria-current="step" on DangNhanHang, decorative aria-hidden, and .sr-only clipping');
+    console.log('PASS RF22-AUD-03-R2 DangNhanHang ERP lifecycle AX tree:', JSON.stringify(erpPartialAx));
+    console.log('PASS RF22-AUD-03 ERP B2B lifecycle AX tree verified (done, active+aria-current="step", concurrent active, err, pending)');
     await click('[data-action="b2b-subtab"][data-subtab="queue"]');
     await check(`document.querySelector('#content')?.textContent.includes('Đang gửi') && document.querySelector('#content')?.textContent.includes('Cần xử lý')`, 'B2B queue renders IN_PROGRESS and DEAD_LETTER badges');
     await click('[data-action="b2b-replay-modal"][data-id="evt-br-dlq"]');
@@ -1396,9 +1562,12 @@ async function main() {
       await evaluate(`navigate('pos')`);
       await check(`apiState.productsLoaded && !apiState.loading.pos`, `POS loaded at ${width}px`);
       await auditWave3Ui(`pos-${width}px`);
-      await evaluate(`purchasesTab = 'b2b-console'; navigate('purchases')`);
+      await evaluate(`purchasesTab = 'b2b-console'; b2bConsoleSubTab = 'overview'; navigate('purchases')`);
       await check(`apiState.b2bLoaded && !apiState.loading.b2b`, `B2B Console loaded at ${width}px`);
       await auditWave3Ui(`b2b-console-${width}px`);
+      await evaluate(`b2bConsoleSubTab = 'lifecycle'; render()`);
+      await check(`document.querySelectorAll('ol.b2b-lifecycle').length >= 1`, `B2B Lifecycle loaded at ${width}px`);
+      await auditWave3Ui(`b2b-lifecycle-${width}px`);
     }
 
     // 5. Audit Logs Filter, Export CSV/JSON & Multi-Breakpoint Check (admin)

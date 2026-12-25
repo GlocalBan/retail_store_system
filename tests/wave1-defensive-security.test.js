@@ -186,6 +186,151 @@ test('W1-C06 validate all DNS answers and literal targets before dispatch, inclu
   assert.equal(lookups, 1);
 });
 
+test('RF21-AUD-04 reject NAT64, IPv6 documentation, and IPv4 benchmarking ranges unless in allowedOrigins', async (t) => {
+  const { resolveTarget } = require('../src/server/b2b/outbound');
+  let sent = 0;
+  const dispatch = async (url, addresses, allowedOrigins = []) => {
+    const config = transportConfig('retailflow-erp', { ...settings, url, allowedOrigins });
+    const worker = new B2bTransport(null, config, null, {
+      lookup: async () => addresses.map((address) => ({ address })),
+      send: async () => {
+        sent++;
+        return Response.json({ eventId: 'ack' });
+      },
+    });
+    return worker.dispatch({ raw_body: '{}', event_id: 'ack' });
+  };
+  const publicV4 = '93.184.216.34';
+  const publicV6 = '2606:2800:220:1:248:1893:25c8:1946';
+
+  const blockedRanges = [
+    [
+      '64:ff9b::/96 (Well-Known Prefix NAT64 - RFC 6052)',
+      [
+        '64:ff9b::',
+        '64:ff9b::127.0.0.1',
+        '64:ff9b::7f00:1',
+        '64:ff9b::169.254.169.254',
+        '64:ff9b::a9fe:a9fe',
+        '64:ff9b::192.0.2.1',
+        '0064:FF9B:0000:0000:0000:0000:7F00:0001',
+        '64:ff9b::ffff:ffff',
+      ],
+    ],
+    [
+      '64:ff9b:1::/48 (Local-Use Prefix NAT64 - RFC 8215)',
+      [
+        '64:ff9b:1::',
+        '64:ff9b:1::127.0.0.1',
+        '64:ff9b:1::7f00:1',
+        '64:ff9b:1:fffe::169.254.169.254',
+        '64:ff9b:1:ffff:ffff:ffff:ffff:ffff',
+      ],
+    ],
+    [
+      '2001:db8::/32 (Documentation prefix - RFC 3849)',
+      [
+        '2001:db8::',
+        '2001:db8::1',
+        '2001:0db8:85a3::8a2e:370:7334',
+        '2001:db8:ffff:ffff:ffff:ffff:ffff:ffff',
+      ],
+    ],
+    [
+      '198.18.0.0/15 (IPv4 Benchmarking - RFC 2544)',
+      [
+        '198.18.0.0',
+        '198.18.0.1',
+        '198.19.0.1',
+        '198.19.255.254',
+        '198.19.255.255',
+        '::ffff:198.18.0.1',
+      ],
+    ],
+  ];
+
+  for (const [label, addresses] of blockedRanges) {
+    await t.test(label, async () => {
+      for (const address of addresses) {
+        const host = address.includes(':') ? '[' + address + ']' : address;
+        const literalConfig = transportConfig('retailflow-erp', {
+          ...settings,
+          url: 'https://' + host,
+          allowedOrigins: [],
+        });
+        await assert.rejects(
+          resolveTarget(literalConfig, AbortSignal.timeout(1000), async () => [{ address: publicV4 }]),
+          { message: 'Invalid destination' },
+          'literal ' + address,
+        );
+        await assert.rejects(
+          resolveTarget(
+            transportConfig('retailflow-erp', { ...settings, allowedOrigins: [] }),
+            AbortSignal.timeout(1000),
+            async () => [{ address: publicV4 }, { address }],
+          ),
+          { message: 'Invalid destination' },
+          'dns ' + address,
+        );
+        assert.equal(await dispatch('https://' + host, [publicV4]), 'DELIVERY_UNAVAILABLE', address);
+        assert.equal(
+          await dispatch(settings.url, [publicV4, address]),
+          'DELIVERY_UNAVAILABLE',
+          'mixed ' + address,
+        );
+      }
+      assert.equal(sent, 0);
+    });
+  }
+
+  await t.test('preserves public IPs, adjacent outside boundaries, and verbatim DNS lookup', async () => {
+    const allowedAddresses = [
+      publicV4,
+      publicV6,
+      '198.17.255.255',
+      '198.20.0.0',
+      '64:ff9b:0:0:0:1::1',
+      '64:ff9b:2::1',
+      '2001:db7:ffff:ffff:ffff:ffff:ffff:ffff',
+      '2001:db9::1',
+    ];
+    for (const address of allowedAddresses) {
+      let seenOptions = null;
+      const resolved = await resolveTarget(
+        transportConfig('retailflow-erp', { ...settings, allowedOrigins: [] }),
+        AbortSignal.timeout(1000),
+        async (_, options) => {
+          seenOptions = options;
+          return [{ address }];
+        },
+      );
+      assert.equal(resolved, address, 'public/boundary ' + address);
+      assert.deepEqual(seenOptions, { all: true, verbatim: true });
+    }
+  });
+
+  await t.test('allows operator-configured allowedOrigins explicitly', async () => {
+    for (const [url, origin, dns] of [
+      ['https://198.18.0.1', 'https://198.18.0.1', []],
+      ['https://[64:ff9b::127.0.0.1]', 'https://[64:ff9b::7f00:1]', []],
+      [settings.url, settings.url, ['64:ff9b:1::127.0.0.1']],
+      [settings.url, settings.url, ['2001:db8::1']],
+    ]) {
+      assert.equal(
+        await resolveTarget(
+          transportConfig('retailflow-erp', { ...settings, url, allowedOrigins: [origin] }),
+          AbortSignal.timeout(1000),
+          async () => dns.map((address) => ({ address })),
+        ),
+        undefined,
+        'allowedOrigins ' + origin,
+      );
+      assert.equal(await dispatch(url, dns, [origin]), undefined, 'dispatch allowed ' + origin);
+    }
+    assert.equal(sent, 4);
+  });
+});
+
 test('W1-D01,D03 bad quantity and mismatched key leave sale ledgers untouched', async (t) => {
   const { call, login, db } = await fixture(t);
   const token = await login('thungan');

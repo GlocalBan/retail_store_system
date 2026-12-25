@@ -45,6 +45,13 @@ function notify(message, error = false) {
     const safe = e(text);
     if (error) notyf.error(safe);
     else notyf.success(safe);
+    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      setTimeout(() => {
+        document.querySelectorAll('.notyf__dismiss-btn:not([aria-label])').forEach((btn) => {
+          btn.setAttribute('aria-label', 'Đóng thông báo');
+        });
+      }, 0);
+    }
     return;
   }
   const n = document.createElement('div');

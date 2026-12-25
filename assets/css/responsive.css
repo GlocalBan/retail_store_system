@@ -13,8 +13,8 @@
     --sidebar-w: 220px;
   }
   .logo small {
-    font-size: 7.5px;
-    letter-spacing: 0.08em;
+    font-size: 9.5px;
+    letter-spacing: 0.06em;
   }
   .content {
     padding: 20px 22px;
@@ -375,6 +375,16 @@
   }
   body.pos-mode .pos-layout {
     grid-template-columns: minmax(0, 1.48fr) 356px;
+    height: calc(100vh - var(--topbar-h) - 82px);
+  }
+  body.pos-mode .pos-top-strip {
+    margin-bottom: 8px;
+  }
+  body.pos-mode .pos-top-strip .shift-bar {
+    padding: 7px 12px;
+  }
+  body.pos-mode .pos-top-strip .shift-bar .sub {
+    display: none;
   }
 }
 
