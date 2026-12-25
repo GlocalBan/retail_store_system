@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- (#64, PR #89, `RF221-AUD-01`) Bảo toàn trạng thái đối chiếu và thứ tự đồng bộ hàng chờ POS ngoại tuyến khi gặp lỗi tạm thời HTTP `503 DB_BUSY_RETRYABLE`, tra cứu mã thanh toán bằng transaction con (savepoint) trong `pgCheckoutService` khi đối chiếu phiếu ca đã chốt trên PostgreSQL tránh thanh toán trùng, và làm mới ngay `offlineOrders`, `apiState` (`loadPosData(true)`) cùng hộp thoại hàng chờ/biên lai đang mở ngay sau khi đồng bộ thành công một phần mà không kích hoạt đồng bộ lặp đệ quy.
+
 ## [2.2.0] - 2026-12-25
 
 ### Fixed
