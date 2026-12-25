@@ -1116,6 +1116,139 @@ async function main() {
     assert.equal(countSyncedReceipts(), 6);
     await click('[data-action="close-modal"]');
 
+    // RF221-AUD-01: Partial offline replay (A=201, B=503, C unsent) must refresh apiState, outbox, and open modal before retry or reload.
+    const adminToken = await evaluate('getAuthToken()');
+    const sampleProd = server.db.prepare("SELECT category_code, unit_code, supplier_id FROM products WHERE id = 'SP001'").get();
+    const partialRes = await fixtureRequest('POST', '/api/products', {
+      code: 'RF221P1',
+      sku: 'SKU-RF221P1',
+      barcode: '8939999221001',
+      name: 'Sản phẩm kiểm thử đồng bộ một phần RF221',
+      categoryCode: sampleProd.category_code,
+      unitCode: sampleProd.unit_code,
+      supplierId: sampleProd.supplier_id,
+      costPrice: 10000,
+      salePrice: 15000,
+      stockQty: 25,
+      minStock: 1,
+      taxRate: 8,
+      hasExpiry: false,
+    }, adminToken);
+    const partialProdId = partialRes.item.id;
+    assert.equal(server.db.prepare('SELECT stock_qty FROM products WHERE id = ?').get(partialProdId).stock_qty, 25);
+    await evaluate(`loadPosData(true)`);
+    await check(`apiState.products.find(p => p.id === ${JSON.stringify(partialProdId)})?.stockQty === 25`,
+      'RF221-AUD-01 initial POS stock is 25');
+    await evaluate(`(async () => {
+      const userId = store.user.id;
+      const scope = activeBranchContext;
+      const prod = apiState.products.find(p => p.id === ${JSON.stringify(partialProdId)});
+      const unitPrice = prod.salePrice;
+      const quotedTotal = unitPrice + Math.round((unitPrice * Number(prod.taxRate || 0)) / 100);
+      window.__rf221Queued = [];
+      for (const label of ['A', 'B', 'C']) {
+        const key = 'rf221-' + label + '-' + Date.now() + '-' + Math.random().toString(16).slice(2, 8);
+        const body = {
+          items: [{ productId: prod.id, qty: 1 }],
+          paymentMethod: 'CARD',
+          paymentRef: 'RF221-' + label,
+          offlineQuote: {
+            totalAmount: quotedTotal,
+            shiftId: apiState.currentShift?.id || null,
+            lines: [{ productId: prod.id, unitPrice, conversionFactor: 1, taxRate: Number(prod.taxRate || 0), taxCategory: 'TAXABLE' }],
+          },
+        };
+        const receipt = {
+          lines: [{ name: prod.name, qty: 1, unitName: prod.unitName || 'Lon', unitPrice }],
+          subtotal: unitPrice,
+          taxBreakdown: [],
+          total: quotedTotal,
+        };
+        const row = await offlinePosStore.enqueue({ userId, scope, key, body, receipt });
+        window.__rf221Queued.push({ label, key, receiptId: row.body.offlineReceiptId });
+      }
+      await loadOfflineOrders();
+      if (page === 'pos') render();
+      window.__rf221Calls = [];
+      window.__rf221BInjected = false;
+      window.__rf221OrigCheckout = api.checkoutPos;
+      api.checkoutPos = async (body, key, scope) => {
+        const queued = window.__rf221Queued.find(item => item.key === key);
+        if (queued) window.__rf221Calls.push(queued.label);
+        if (queued?.label === 'B' && !window.__rf221BInjected) {
+          window.__rf221BInjected = true;
+          throw Object.assign(new Error('Hệ thống đang bận, vui lòng thử lại.'), {
+            status: 503,
+            code: 'DB_BUSY_RETRYABLE',
+            retryable: true,
+          });
+        }
+        return window.__rf221OrigCheckout(body, key, scope);
+      };
+    })()`);
+    await click('[data-action="offline-orders"]');
+    await check(`document.querySelector('#offline-order-list')?.textContent.includes(window.__rf221Queued[0].receiptId)`,
+      'RF221-AUD-01 offline queue modal lists queued orders A/B/C');
+    await click('[data-action="offline-sync"]');
+    await check(`window.__rf221Calls.join(',') === 'A,B' && offlineSyncPromise === null`,
+      'RF221-AUD-01 first sync sends A (201) then B (503) and leaves C unsent');
+    await delay(150);
+    assert.equal(server.db.prepare('SELECT stock_qty FROM products WHERE id = ?').get(partialProdId).stock_qty, 24);
+    const partialState = await evaluate(`(async () => {
+      const orders = await offlinePosStore.list(store.user.id, activeBranchContext);
+      const idb = Object.fromEntries(window.__rf221Queued.map(q => {
+        const match = orders.find(o => o.key === q.key);
+        return [q.label, match?.result?.status || 'PENDING'];
+      }));
+      const modalRows = {};
+      for (const q of window.__rf221Queued) {
+        const btn = document.querySelector('#offline-order-list [data-id="' + q.key + '"]');
+        modalRows[q.label] = btn?.closest('tr')?.textContent || '';
+      }
+      return {
+        apiStock: apiState.products.find(p => p.id === ${JSON.stringify(partialProdId)})?.stockQty,
+        idb,
+        modalRows,
+        calls: window.__rf221Calls.slice(),
+      };
+    })()`);
+    assert.deepEqual(partialState.calls, ['A', 'B']);
+    assert.deepEqual(partialState.idb, { A: 'SYNCED', B: 'PENDING', C: 'PENDING' });
+    assert.equal(partialState.apiStock, 24, 'RF221-AUD-01 apiState stock must refresh to 24 before retry or reload');
+    assert.ok(partialState.modalRows.A.includes('Đã đồng bộ'), 'RF221-AUD-01 modal row A must show Đã đồng bộ before retry or reload');
+    assert.ok(partialState.modalRows.B.includes('Chờ đồng bộ'), 'RF221-AUD-01 modal row B must stay Chờ đồng bộ');
+    assert.ok(partialState.modalRows.C.includes('Chờ đồng bộ'), 'RF221-AUD-01 modal row C must stay Chờ đồng bộ');
+    // Retry without reload: B succeeds on retry and C follows.
+    await click('[data-action="offline-sync"]');
+    await check(`window.__rf221Calls.join(',') === 'A,B,B,C' && offlineSyncPromise === null`,
+      'RF221-AUD-01 retry replays B then C without re-sending A');
+    await delay(150);
+    assert.equal(server.db.prepare('SELECT stock_qty FROM products WHERE id = ?').get(partialProdId).stock_qty, 22);
+    const rf221Orders = server.db.prepare(
+      'SELECT COUNT(DISTINCT o.id) AS qty FROM orders o JOIN order_items oi ON oi.order_id = o.id WHERE oi.product_id = ?',
+    ).get(partialProdId).qty;
+    assert.equal(rf221Orders, 3);
+    const finalPartialState = await evaluate(`(async () => {
+      const modalRows = {};
+      for (const q of window.__rf221Queued) {
+        const btn = document.querySelector('#offline-order-list [data-id="' + q.key + '"]');
+        modalRows[q.label] = btn?.closest('tr')?.textContent || '';
+      }
+      api.checkoutPos = window.__rf221OrigCheckout;
+      return {
+        apiStock: apiState.products.find(p => p.id === ${JSON.stringify(partialProdId)})?.stockQty,
+        modalRows,
+        calls: window.__rf221Calls.slice(),
+      };
+    })()`);
+    assert.deepEqual(finalPartialState.calls, ['A', 'B', 'B', 'C']);
+    assert.equal(finalPartialState.apiStock, 22);
+    for (const label of ['A', 'B', 'C']) {
+      assert.ok(finalPartialState.modalRows[label].includes('Đã đồng bộ'), `RF221-AUD-01 final modal row ${label}`);
+    }
+    console.log('PASS RF221-AUD-01 partial offline replay refreshes apiState (25->24->22) and modal before retry/reload');
+    await click('[data-action="close-modal"]');
+
     await command('Emulation.setDeviceMetricsOverride', {
       width: 390,
       height: 844,

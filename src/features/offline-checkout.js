@@ -232,32 +232,55 @@ function syncOfflineOrders(reconciliation = null) {
     posConnectionLost = false;
     await loadOfflineOrders();
     if (store.user?.id !== userId || activeBranchContext !== scope) return;
-    if (reconciliation) {
-      const row = offlineOrders.find((item) => item.key === reconciliation.key);
-      if (row?.result?.status === 'SYNCED') return { synced: 0 };
-      if (!row || row !== offlineOrders.find((item) => item.result?.status !== 'SYNCED') || row.result?.code !== 'OFFLINE_SHIFT_CONFLICT') {
-        throw new Error('Hàng chờ đã thay đổi. Vui lòng mở lại phiếu cần đối chiếu.');
+    let synced = 0;
+    let authLost = false;
+    try {
+      if (reconciliation) {
+        const row = offlineOrders.find((item) => item.key === reconciliation.key);
+        if (row?.result?.status === 'SYNCED') return { synced: 0 };
+        if (!row || row !== offlineOrders.find((item) => item.result?.status !== 'SYNCED') || row.result?.code !== 'OFFLINE_SHIFT_CONFLICT') {
+          throw new Error('Hàng chờ đã thay đổi. Vui lòng mở lại phiếu cần đối chiếu.');
+        }
+        const body = { ...row.body, offlineSoldAt: row.body.offlineSoldAt ?? row.createdAt };
+        const { item } = await api.reconcileOfflineCheckout(body, reconciliation.approval, row.key, scope);
+        await offlinePosStore.saveResult({ key: row.key, status: 'SYNCED', orderId: item.id, updatedAt: new Date().toISOString() });
+        synced = 1;
+        return { synced: 1 };
       }
-      const body = { ...row.body, offlineSoldAt: row.body.offlineSoldAt ?? row.createdAt };
-      const { item } = await api.reconcileOfflineCheckout(body, reconciliation.approval, row.key, scope);
-      await offlinePosStore.saveResult({ key: row.key, status: 'SYNCED', orderId: item.id, updatedAt: new Date().toISOString() });
-      return { synced: 1 };
+      const result = await RetailOfflinePos.replayOrders(offlineOrders, async (row) => {
+        if (store.user?.id !== userId || activeBranchContext !== scope) throw Object.assign(new Error('Phiên POS đã thay đổi.'), { status: 401 });
+        const body = { ...row.body, offlineSoldAt: row.body.offlineSoldAt ?? row.createdAt };
+        return (await api.checkoutPos(body, row.key, scope)).item;
+      }, async (row) => {
+        await offlinePosStore.saveResult(row);
+        if (row.status === 'SYNCED') synced += 1;
+      });
+      const exceptions = await offlinePosStore.listExceptions(userId, scope);
+      for (const row of exceptions) {
+        if (store.user?.id !== userId || activeBranchContext !== scope) return;
+        await api.recordPosException(row.body, scope);
+        await offlinePosStore.removeException(row.key);
+      }
+      return result;
+    } catch (err) {
+      if (err?.status === 401) authLost = true;
+      throw err;
+    } finally {
+      if (store.user?.id === userId && activeBranchContext === scope) {
+        await loadOfflineOrders().catch(() => {});
+        if ((synced > 0 || resumed) && !authLost) {
+          await loadPosData(true).catch(() => {});
+        }
+        if (modalContext?.type === 'offline-orders') {
+          await offlineOrdersModal(modalContext).catch(() => {});
+        } else if (modalContext?.type === 'offline-receipt') {
+          const updated = offlineOrders.find((row) => row.key === modalContext.order?.key);
+          if (updated && updated.result?.status !== modalContext.order?.result?.status) {
+            showOfflineReceipt(updated);
+          }
+        }
+      }
     }
-    const result = await RetailOfflinePos.replayOrders(offlineOrders, async (row) => {
-      if (store.user?.id !== userId || activeBranchContext !== scope) throw Object.assign(new Error('Phiên POS đã thay đổi.'), { status: 401 });
-      const body = { ...row.body, offlineSoldAt: row.body.offlineSoldAt ?? row.createdAt };
-      return (await api.checkoutPos(body, row.key, scope)).item;
-    }, (row) => offlinePosStore.saveResult(row));
-    const exceptions = await offlinePosStore.listExceptions(userId, scope);
-    for (const row of exceptions) {
-      if (store.user?.id !== userId || activeBranchContext !== scope) return;
-      await api.recordPosException(row.body, scope);
-      await offlinePosStore.removeException(row.key);
-    }
-    await loadOfflineOrders();
-    if (result.synced || resumed) await loadPosData(true);
-    if (modalContext?.type === 'offline-orders') await offlineOrdersModal(modalContext);
-    return result;
   }
   offlineSyncPromise = run().finally(() => { offlineSyncPromise = null; });
   return offlineSyncPromise;
