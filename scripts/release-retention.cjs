@@ -12,6 +12,26 @@ function windowSize(value = 3) {
   return n;
 }
 
+function parseConfirmMaxAttempts(value = 6) {
+  const raw = String(value);
+  const n = Number(raw);
+  assert.ok(
+    /^\d+$/.test(raw) && Number.isSafeInteger(n) && n >= 1 && n <= 10,
+    'RELEASE_CONFIRM_MAX_ATTEMPTS must be an integer between 1 and 10',
+  );
+  return n;
+}
+
+function parseConfirmDelayMs(value = 2000) {
+  const raw = String(value);
+  const n = Number(raw);
+  assert.ok(
+    /^\d+$/.test(raw) && Number.isSafeInteger(n) && n >= 0 && n <= 15000,
+    'RELEASE_CONFIRM_DELAY_MS must be an integer between 0 and 15000',
+  );
+  return n;
+}
+
 function parseStable(tag) {
   const m = typeof tag === 'string' && /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(tag);
   return m ? m.slice(1).map(BigInt) : null;
@@ -451,15 +471,22 @@ function audit(action, kind, item) {
   console.log(JSON.stringify({ action, kind, ...item }));
 }
 
-async function cli(args, env, request = fetch) {
+async function cli(args, env, request = fetch, options = {}) {
   const keep = windowSize(env.KEEP_STABLE_RELEASES);
   assert.equal(env.PROTECT_MAJOR_ZERO_RELEASES ?? 'true', 'true');
+  const confirmMaxAttempts = parseConfirmMaxAttempts(env.RELEASE_CONFIRM_MAX_ATTEMPTS ?? 6);
+  const confirmDelayMs = parseConfirmDelayMs(env.RELEASE_CONFIRM_DELAY_MS ?? 2000);
   const apply = args.includes('--apply');
   assert.ok(
     args.every((a) => ['--dry-run', '--apply', '--fixture', '--allow-unpublished-gateway'].includes(a)) &&
       (!apply || args.length === 1),
     'Invalid options',
   );
+  const requirePublishedRelease = apply || env.REQUIRE_PUBLISHED_RELEASE === 'true';
+  const sleep =
+    typeof options.sleep === 'function'
+      ? options.sleep
+      : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const fixture = args.includes('--fixture');
   const repo = 'GlocalBan/retail_store_system';
   const tag = env.RELEASE_TAG;
@@ -476,6 +503,11 @@ async function cli(args, env, request = fetch) {
         /^v/.test(tag) &&
         /^[a-f0-9]{40}$/.test(env.TESTED_SHA),
       'Expected verified main release',
+    );
+  } else if (requirePublishedRelease) {
+    assert.ok(
+      parseStable(tag) && /^v/.test(tag),
+      'RELEASE_TAG must be a stable vX.Y.Z tag when REQUIRE_PUBLISHED_RELEASE=true',
     );
   }
   const tokens = resolveTokens(env);
@@ -544,21 +576,72 @@ async function cli(args, env, request = fetch) {
     assert.equal(new Set(rows.map((r) => r.id)).size, rows.length);
     return rows;
   }
+  async function loadReleases() {
+    const rows = await all(releasePath);
+    for (const r of rows) {
+      assert.ok(typeof r.draft === 'boolean' && typeof r.prerelease === 'boolean');
+      if (!r.draft) assert.ok(r.published_at);
+    }
+    return rows;
+  }
   async function inventory() {
     if (fixture) {
       const data = JSON.parse(fs.readFileSync(0, 'utf8'));
       return { releases: data.releases, images: data.packages ?? { [packages[0]]: data.versions } };
     }
-    const releases = await all(releasePath);
-    for (const r of releases) {
-      assert.ok(typeof r.draft === 'boolean' && typeof r.prerelease === 'boolean');
-      if (!r.draft) assert.ok(r.published_at);
+    let releases;
+    if (!requirePublishedRelease) {
+      releases = await loadReleases();
+    } else {
+      for (let attempt = 1; attempt <= confirmMaxAttempts; attempt++) {
+        releases = await loadReleases();
+        const confirmed = releases.find((r) => stable(r) && r.tag_name === tag);
+        if (confirmed) {
+          if (attempt > 1) {
+            audit('RELEASE_CONFIRMED', 'release', {
+              tag,
+              id: confirmed.id,
+              attempt,
+              maxAttempts: confirmMaxAttempts,
+            });
+          }
+          break;
+        }
+        const matching = releases.find((r) => r.tag_name === tag) || null;
+        if (attempt < confirmMaxAttempts) {
+          const waitMs = confirmDelayMs * attempt;
+          audit('RELEASE_CONFIRM_RETRY', 'release', {
+            tag,
+            attempt,
+            maxAttempts: confirmMaxAttempts,
+            delayMs: waitMs,
+            foundDraft: Boolean(matching?.draft),
+            foundPrerelease: Boolean(matching?.prerelease),
+          });
+          await sleep(waitMs);
+        } else {
+          const detail = matching?.draft
+            ? 'found draft release id=' + matching.id
+            : matching?.prerelease
+              ? 'found prerelease id=' + matching.id
+              : matching
+                ? 'release id=' + matching.id + ' is not published stable'
+                : 'not present in ' + releasePath;
+          audit('RELEASE_NOT_CONFIRMED', 'release', {
+            tag,
+            attempts: confirmMaxAttempts,
+            mode: apply ? 'apply' : 'dry-run',
+            foundId: matching?.id ?? null,
+            foundDraft: Boolean(matching?.draft),
+            foundPrerelease: Boolean(matching?.prerelease),
+          });
+          throw new Error(
+            `Published stable release for ${tag} not confirmed after ${confirmMaxAttempts} attempt(s) (${detail}); aborting without deleting any releases or packages.`,
+          );
+        }
+      }
     }
     const plans = planReleases(releases, keep);
-    if (apply && !releases.some((r) => stable(r) && r.tag_name === tag)) {
-      console.log('KEPT: no published stable release for this tag');
-      return { releases, images: {}, skip: true };
-    }
     const hasExcess = plans.some((r) => r.prune);
     if (apply && !hasExcess) {
       if (!tokens.hasDedicatedPackageToken) {
@@ -614,8 +697,7 @@ async function cli(args, env, request = fetch) {
     return { releases, images };
   }
 
-  const { releases, images, skip } = await inventory();
-  if (skip) return;
+  const { releases, images } = await inventory();
   const decisions = planReleases(releases, keep);
   const protectedDigestsByPackage = collectProtectedReleaseDigests(releases, keep);
   // Finish both registry walks and validate all plans before any deletion.

@@ -1436,3 +1436,334 @@ test('RF22-AUD-01-R2: pre-delete guard uses hardened after-label extraction and 
   );
   assert.deepEqual(deleted, [], 'Pre-delete guard must abort with 0 DELETE calls');
 });
+
+test('RF221-REL-01: --apply retries on eventual-consistency lag (<=3 rolling releases) and confirms without skipping silently', async () => {
+  const shaFor = (ch) => ch.repeat(40);
+  const baseReleases = [
+    { id: 1, tag_name: 'v2.0.0', draft: false, prerelease: false, published_at: '2026-12-13T00:00:00Z' },
+    { id: 2, tag_name: 'v2.1.0', draft: false, prerelease: false, published_at: '2026-12-14T00:00:00Z' },
+    { id: 3, tag_name: 'v2.2.0', draft: false, prerelease: false, published_at: '2026-12-25T16:44:49Z' },
+  ];
+  const withNewRelease = [
+    ...baseReleases,
+    { id: 4, tag_name: 'v2.2.1', draft: false, prerelease: false, published_at: '2026-12-25T18:40:03Z' },
+  ];
+
+  let listCalls = 0;
+  let deletes = 0;
+  const delays = [];
+  const logs = [];
+  const origLog = console.log;
+  console.log = (line) => logs.push(line);
+  try {
+    await cli(
+      ['--apply'],
+      {
+        GITHUB_ACTIONS: 'true',
+        GITHUB_JOB: 'retain-releases',
+        GITHUB_ACTOR: 'github-actions[bot]',
+        GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_EVENT_NAME: 'workflow_dispatch',
+        GITHUB_REF: 'refs/heads/main',
+        GITHUB_REPOSITORY: 'GlocalBan/retail_store_system',
+        GITHUB_TOKEN: 'ghs_repo',
+        RELEASE_TAG: 'v2.2.1',
+        TESTED_SHA: shaFor('d'),
+        KEEP_STABLE_RELEASES: '3',
+        PROTECT_MAJOR_ZERO_RELEASES: 'true',
+      },
+      async (url, opts) => {
+        if (opts.method === 'DELETE') deletes++;
+        if (url.includes('/repos/GlocalBan/retail_store_system/releases?')) {
+          listCalls++;
+          return Response.json(listCalls < 3 ? baseReleases : withNewRelease);
+        }
+        throw new Error(`Unexpected call: ${opts.method || 'GET'} ${url}`);
+      },
+      { sleep: async (ms) => delays.push(ms) },
+    );
+  } finally {
+    console.log = origLog;
+  }
+
+  assert.equal(listCalls, 3);
+  assert.deepEqual(delays, [2000, 4000]);
+  assert.equal(deletes, 0);
+  assert.ok(!logs.some((l) => l.includes('KEPT: no published stable release for this tag')));
+  assert.ok(logs.some((l) => l.includes('KEPT: all images (no excess stable releases)')));
+  const events = logs.filter((l) => l.startsWith('{')).map((l) => JSON.parse(l));
+  assert.equal(events.filter((e) => e.action === 'RELEASE_CONFIRM_RETRY').length, 2);
+  const confirmed = events.find((e) => e.action === 'RELEASE_CONFIRMED');
+  assert.equal(confirmed?.tag, 'v2.2.1');
+  assert.equal(confirmed?.attempt, 3);
+  assert.equal(confirmed?.id, 4);
+});
+
+test('RF221-REL-01: --apply retries on eventual-consistency lag with excess rolling releases and prunes safely', async () => {
+  const manifest = 'application/vnd.oci.image.manifest.v1+json';
+  const digest = (ch) => 'sha256:' + ch.repeat(64);
+  const shaFor = (ch) => ch.repeat(40);
+  const erpPinned = digest('a');
+  const gwPinned = digest('b');
+  const shas = {
+    'v2.0.0': shaFor('2'),
+    'v2.2.0': shaFor('4'),
+    'v2.3.0': shaFor('5'),
+    'v2.4.0': shaFor('6'),
+  };
+
+  const state = {
+    releases: [
+      {
+        id: 1,
+        tag_name: 'v2.0.0',
+        draft: false,
+        prerelease: false,
+        published_at: '2025-02-01T00:00:00Z',
+        body: `ERP @${erpPinned} | Gateway @${gwPinned}`,
+      },
+      { id: 2, tag_name: 'v2.1.0', draft: false, prerelease: false, published_at: '2025-03-01T00:00:00Z', body: '' },
+      { id: 3, tag_name: 'v2.2.0', draft: false, prerelease: false, published_at: '2025-04-01T00:00:00Z', body: '' },
+      { id: 4, tag_name: 'v2.3.0', draft: false, prerelease: false, published_at: '2025-05-01T00:00:00Z', body: '' },
+      { id: 5, tag_name: 'v2.4.0', draft: false, prerelease: false, published_at: '2025-06-01T00:00:00Z', body: '' },
+    ],
+    retail_store_system: [
+      { id: 101, name: digest('1'), created_at: '2025-02-01T00:00:00Z', metadata: { container: { tags: ['2.0.0', 'sha-2222222'] } } },
+      { id: 102, name: digest('2'), created_at: '2025-03-01T00:00:00Z', metadata: { container: { tags: ['2.1.0'] } } },
+      { id: 103, name: digest('3'), created_at: '2025-04-01T00:00:00Z', metadata: { container: { tags: ['2.2.0', 'sha-4444444'] } } },
+      { id: 104, name: digest('4'), created_at: '2025-05-01T00:00:00Z', metadata: { container: { tags: ['2.3.0', 'sha-5555555'] } } },
+      { id: 105, name: digest('5'), created_at: '2025-06-01T00:00:00Z', metadata: { container: { tags: ['2.4.0', 'sha-6666666'] } } },
+      { id: 199, name: erpPinned, created_at: '2025-02-01T00:00:00Z', metadata: { container: { tags: [] } } },
+    ],
+    'retail_store_system-gateway': [
+      { id: 201, name: digest('1'), created_at: '2025-02-01T00:00:00Z', metadata: { container: { tags: ['2.0.0', 'sha-2222222'] } } },
+      { id: 202, name: digest('2'), created_at: '2025-03-01T00:00:00Z', metadata: { container: { tags: ['2.1.0'] } } },
+      { id: 203, name: digest('3'), created_at: '2025-04-01T00:00:00Z', metadata: { container: { tags: ['2.2.0', 'sha-4444444'] } } },
+      { id: 204, name: digest('4'), created_at: '2025-05-01T00:00:00Z', metadata: { container: { tags: ['2.3.0', 'sha-5555555'] } } },
+      { id: 205, name: digest('5'), created_at: '2025-06-01T00:00:00Z', metadata: { container: { tags: ['2.4.0', 'sha-6666666'] } } },
+      { id: 299, name: gwPinned, created_at: '2025-02-01T00:00:00Z', metadata: { container: { tags: [] } } },
+    ],
+  };
+
+  let listCalls = 0;
+  const delays = [];
+  const deleted = [];
+  await cli(
+    ['--apply'],
+    {
+      GITHUB_ACTIONS: 'true',
+      GITHUB_JOB: 'retain-releases',
+      GITHUB_ACTOR: 'github-actions[bot]',
+      GITHUB_RUN_ATTEMPT: '1',
+      GITHUB_EVENT_NAME: 'workflow_dispatch',
+      GITHUB_REF: 'refs/heads/main',
+      GITHUB_REPOSITORY: 'GlocalBan/retail_store_system',
+      GITHUB_TOKEN: 'ghs_repo',
+      GHCR_RETENTION_TOKEN: 'ghp_pat',
+      GHCR_RETENTION_USERNAME: 'GlocalBan',
+      RELEASE_TAG: 'v2.4.0',
+      TESTED_SHA: shaFor('6'),
+      KEEP_STABLE_RELEASES: '3',
+      PROTECT_MAJOR_ZERO_RELEASES: 'true',
+      RELEASE_CONFIRM_MAX_ATTEMPTS: '4',
+      RELEASE_CONFIRM_DELAY_MS: '50',
+    },
+    async (url, opts) => {
+      const method = opts.method || 'GET';
+      if (url.startsWith('https://ghcr.io/token?')) return Response.json({ token: 'ghcr_tok' });
+      if (url.startsWith('https://ghcr.io/v2/')) return Response.json({ mediaType: manifest });
+      if (url.includes('/repos/GlocalBan/retail_store_system/releases?')) {
+        listCalls++;
+        if (listCalls === 1) return Response.json(state.releases.filter((r) => r.tag_name !== 'v2.4.0'));
+        return Response.json(state.releases);
+      }
+      if (url.includes('/repos/GlocalBan/retail_store_system/commits/')) {
+        const tagName = decodeURIComponent(url.split('/commits/')[1]);
+        return Response.json({ sha: shas[tagName] });
+      }
+      const relMatch = url.match(/\/repos\/GlocalBan\/retail_store_system\/releases\/(\d+)$/);
+      if (relMatch) {
+        const id = Number(relMatch[1]);
+        if (method === 'DELETE') {
+          deleted.push({ kind: 'release', id });
+          state.releases = state.releases.filter((r) => r.id !== id);
+          return new Response(null, { status: 204 });
+        }
+        return Response.json(state.releases.find((r) => r.id === id));
+      }
+      const pkgListMatch = url.match(/\/users\/GlocalBan\/packages\/container\/([^/]+)\/versions\?/);
+      if (pkgListMatch) return Response.json(state[pkgListMatch[1]]);
+      const pkgItemMatch = url.match(/\/users\/GlocalBan\/packages\/container\/([^/]+)\/versions\/(\d+)$/);
+      if (pkgItemMatch) {
+        const pkg = pkgItemMatch[1];
+        const id = Number(pkgItemMatch[2]);
+        if (method === 'DELETE') {
+          deleted.push({ kind: 'image', pkg, id });
+          state[pkg] = state[pkg].filter((v) => v.id !== id);
+          return new Response(null, { status: 204 });
+        }
+        return Response.json(state[pkg].find((v) => v.id === id));
+      }
+      throw new Error(`Unexpected ${method} ${url}`);
+    },
+    { sleep: async (ms) => delays.push(ms) },
+  );
+
+  assert.deepEqual(delays, [50]);
+  assert.deepEqual(deleted, [
+    { kind: 'image', pkg: 'retail_store_system', id: 102 },
+    { kind: 'image', pkg: 'retail_store_system-gateway', id: 202 },
+    { kind: 'release', id: 2 },
+  ]);
+  assert.ok(state.retail_store_system.some((v) => v.id === 199));
+  assert.ok(state['retail_store_system-gateway'].some((v) => v.id === 299));
+  assert.ok(state.releases.some((r) => r.tag_name === 'v2.0.0'));
+  assert.ok(state.releases.some((r) => r.tag_name === 'v2.2.0'));
+  assert.ok(state.releases.some((r) => r.tag_name === 'v2.3.0'));
+  assert.ok(state.releases.some((r) => r.tag_name === 'v2.4.0'));
+});
+
+test('RF221-REL-01: exhausted retries fail closed for missing, draft, prerelease and required dry-run with 0 deletes', async () => {
+  const shaFor = (ch) => ch.repeat(40);
+  const stableRows = [
+    { id: 1, tag_name: 'v2.0.0', draft: false, prerelease: false, published_at: '2026-12-13T00:00:00Z' },
+    { id: 2, tag_name: 'v2.1.0', draft: false, prerelease: false, published_at: '2026-12-14T00:00:00Z' },
+    { id: 3, tag_name: 'v2.2.0', draft: false, prerelease: false, published_at: '2026-12-25T16:44:49Z' },
+  ];
+  const applyBaseEnv = {
+    GITHUB_ACTIONS: 'true',
+    GITHUB_JOB: 'retain-releases',
+    GITHUB_ACTOR: 'github-actions[bot]',
+    GITHUB_RUN_ATTEMPT: '1',
+    GITHUB_EVENT_NAME: 'workflow_dispatch',
+    GITHUB_REF: 'refs/heads/main',
+    GITHUB_REPOSITORY: 'GlocalBan/retail_store_system',
+    GITHUB_TOKEN: 'ghs_repo',
+    RELEASE_TAG: 'v2.2.1',
+    TESTED_SHA: shaFor('d'),
+    KEEP_STABLE_RELEASES: '3',
+    PROTECT_MAJOR_ZERO_RELEASES: 'true',
+    RELEASE_CONFIRM_MAX_ATTEMPTS: '3',
+    RELEASE_CONFIRM_DELAY_MS: '100',
+  };
+
+  const cases = [
+    {
+      label: 'missing',
+      rows: stableRows,
+      pattern: /Published stable release for v2\.2\.1 not confirmed after 3 attempt\(s\) \(not present/,
+      checkEvent: (e) => e.foundId === null && e.foundDraft === false && e.foundPrerelease === false,
+    },
+    {
+      label: 'draft',
+      rows: [...stableRows, { id: 44, tag_name: 'v2.2.1', draft: true, prerelease: false, published_at: null }],
+      pattern: /found draft release id=44/,
+      checkEvent: (e) => e.foundId === 44 && e.foundDraft === true && e.foundPrerelease === false,
+    },
+    {
+      label: 'prerelease',
+      rows: [...stableRows, { id: 45, tag_name: 'v2.2.1', draft: false, prerelease: true, published_at: '2026-12-25T18:40:00Z' }],
+      pattern: /found prerelease id=45/,
+      checkEvent: (e) => e.foundId === 45 && e.foundDraft === false && e.foundPrerelease === true,
+    },
+  ];
+
+  for (const c of cases) {
+    const delays = [];
+    const logs = [];
+    let deletes = 0;
+    let packageCalls = 0;
+    const origLog = console.log;
+    console.log = (line) => logs.push(line);
+    try {
+      await assert.rejects(
+        cli(
+          ['--apply'],
+          applyBaseEnv,
+          async (url, opts) => {
+            if (opts.method === 'DELETE') deletes++;
+            if (url.includes('/packages/')) packageCalls++;
+            if (url.includes('/repos/GlocalBan/retail_store_system/releases?')) return Response.json(c.rows);
+            throw new Error(`Unexpected call (${c.label}): ${url}`);
+          },
+          { sleep: async (ms) => delays.push(ms) },
+        ),
+        c.pattern,
+      );
+    } finally {
+      console.log = origLog;
+    }
+    assert.deepEqual(delays, [100, 200], c.label);
+    assert.equal(deletes, 0, c.label);
+    assert.equal(packageCalls, 0, c.label);
+    const notConfirmed = logs
+      .filter((l) => l.startsWith('{'))
+      .map((l) => JSON.parse(l))
+      .find((e) => e.action === 'RELEASE_NOT_CONFIRMED');
+    assert.ok(notConfirmed && c.checkEvent(notConfirmed), `${c.label}: expected RELEASE_NOT_CONFIRMED metadata`);
+  }
+
+  // --dry-run with REQUIRE_PUBLISHED_RELEASE=true retries and fails closed when unconfirmed
+  const dryDelays = [];
+  await assert.rejects(
+    cli(
+      ['--dry-run'],
+      {
+        GITHUB_TOKEN: 'ghs_repo',
+        RELEASE_TAG: 'v2.2.1',
+        REQUIRE_PUBLISHED_RELEASE: 'true',
+        RELEASE_CONFIRM_MAX_ATTEMPTS: '2',
+        RELEASE_CONFIRM_DELAY_MS: '25',
+      },
+      async (url) => {
+        if (url.includes('/repos/GlocalBan/retail_store_system/releases?')) return Response.json(stableRows);
+        throw new Error(`Unexpected dry-run call: ${url}`);
+      },
+      { sleep: async (ms) => dryDelays.push(ms) },
+    ),
+    /Published stable release for v2\.2\.1 not confirmed after 2 attempt\(s\)/,
+  );
+  assert.deepEqual(dryDelays, [25]);
+
+  // --dry-run with REQUIRE_PUBLISHED_RELEASE=true requires valid stable RELEASE_TAG
+  await assert.rejects(
+    cli(
+      ['--dry-run'],
+      { GITHUB_TOKEN: 'ghs_repo', REQUIRE_PUBLISHED_RELEASE: 'true' },
+      async () => {
+        throw new Error('Should not call API without valid RELEASE_TAG');
+      },
+    ),
+    /RELEASE_TAG must be a stable vX\.Y\.Z tag when REQUIRE_PUBLISHED_RELEASE=true/,
+  );
+
+  // --dry-run without REQUIRE_PUBLISHED_RELEASE still works without RELEASE_TAG
+  await cli(
+    ['--dry-run'],
+    { GITHUB_TOKEN: 'ghs_repo' },
+    async (url) => {
+      if (url.includes('/repos/GlocalBan/retail_store_system/releases?')) return Response.json(stableRows);
+      if (url.includes('/commits/')) return Response.json({ sha: shaFor('a') });
+      if (url.includes('/packages/')) return Response.json([]);
+      throw new Error(`Unexpected default dry-run call: ${url}`);
+    },
+  );
+});
+
+test('RF221-REL-01: invalid retry env bounds fail closed before any API call', async () => {
+  const noFetch = async () => {
+    throw new Error('Must not call API when retry env bounds are invalid');
+  };
+  for (const bad of ['0', '11', 'abc']) {
+    await assert.rejects(
+      cli(['--dry-run'], { GITHUB_TOKEN: 'ghs_repo', RELEASE_CONFIRM_MAX_ATTEMPTS: bad }, noFetch),
+      /RELEASE_CONFIRM_MAX_ATTEMPTS must be an integer between 1 and 10/,
+    );
+  }
+  for (const bad of ['-1', '20000']) {
+    await assert.rejects(
+      cli(['--dry-run'], { GITHUB_TOKEN: 'ghs_repo', RELEASE_CONFIRM_DELAY_MS: bad }, noFetch),
+      /RELEASE_CONFIRM_DELAY_MS must be an integer between 0 and 15000/,
+    );
+  }
+});
