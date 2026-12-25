@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- (`RF221-REL-01`) Kịch bản lưu giữ GHCR (`scripts/release-retention.cjs` và `.github/workflows/cd.yml`) bổ sung cơ chế retry có giới hạn kèm linear backoff (`REQUIRE_PUBLISHED_RELEASE=true`, `RELEASE_CONFIRM_MAX_ATTEMPTS=6`, `RELEASE_CONFIRM_DELAY_MS=2000`) để chờ GitHub Release vừa tạo đồng bộ trên Releases List API, ghi log cấu trúc `RELEASE_CONFIRM_RETRY` / `RELEASE_CONFIRMED` / `RELEASE_NOT_CONFIRMED`, và fail-closed (mã thoát `1`, `0` lệnh `DELETE`) nếu vẫn chưa xác nhận được release ổn định (thiếu, `draft` hoặc `prerelease`).
+
 ## [2.2.1] - 2026-12-26
 
 ### Fixed
