@@ -13,7 +13,8 @@ const {
   safeText,
   cleanRow,
 } = require('../src/server/bll/pgBackupFormat');
-const { documents, resetParams } = require('../src/server/dal/pgBackup');
+const { documents, resetParams, projectValue } = require('../src/server/dal/pgBackup');
+const { reconcileBackupLedger } = require('../scripts/verify-backup-ledger.cjs');
 
 function manifest() {
   const data = Object.fromEntries(Array.from(tables.values(), (key) => [key, []]));
@@ -94,6 +95,11 @@ test('setval parameters preserve exact populated high water and start empty sequ
 test('snapshot codecs keep exact numeric, boolean, civil date and UTC microseconds', () => {
   assert.equal(normalize('numeric', '442.5600'), '442.5600');
   assert.equal(normalize('int8', '9007199254740993'), '9007199254740993');
+  assert.equal(normalize('int8', '9223372036854775807'), '9223372036854775807');
+  assert.equal(normalize('int8', '-9223372036854775808'), '-9223372036854775808');
+  assert.equal(normalize('int8', 9007199254740993n), '9007199254740993');
+  assert.throws(() => normalize('int8', 9007199254740992), RangeError);
+  assert.throws(() => normalize('int8', '9223372036854775808'), RangeError);
   assert.equal(normalize('int8', '28'), 28);
   assert.equal(normalize('bool', true), 1);
   assert.equal(normalize('bool', false), 0);
@@ -124,4 +130,80 @@ test('snapshot strips nested credentials and paths without changing signed B2B p
   const validateRow = (row) => validateRows([{ key: 'thamSo', columns }], { thamSo: [row] });
   assert.throws(() => validateRow(config), { code: 'INVALID_BACKUP_ROW' });
   assert.throws(() => validateRow({ ...config, extra: 1 }), { code: 'INVALID_BACKUP_COLUMN' });
+});
+
+test('Issue #62: PG restore rejects valid-digest stock_movements drift/negatives before transaction and preserves int64', () => {
+  assert.equal(projectValue({ name: 'stock_before', type: 'int8' }), '"stock_before"::text AS "stock_before"');
+  let txCalls = 0;
+  const service = new SystemService(
+    {
+      engine: 'postgres',
+      transaction() {
+        txCalls++;
+        throw Error('Unexpected transaction');
+      },
+    },
+    {},
+  );
+  const admin = { role_code: 'ADMIN' };
+  const makeWithMovement = (row) => {
+    const snap = manifest();
+    snap.data.branches.push({ id: 'CN01', name: 'Chi nhánh chính' });
+    snap.counts.branches = 1;
+    const productStock =
+      row.stock_after !== undefined && !String(row.stock_after).startsWith('-')
+        ? row.stock_after
+        : 7;
+    snap.data.products.push({ id: 'SP001', sku: 'SP001', stock_qty: productStock });
+    snap.counts.products = 1;
+    snap.data.stockMovements.push({
+      id: 'MOV-1',
+      product_id: 'SP001',
+      stock_before: 10,
+      delta: -3,
+      stock_after: 7,
+      doc_type: 'BAN_HANG',
+      doc_id: 'HD001',
+      batch_code: 'LO1',
+      actor_id: 'NV001',
+      actor_name: 'Admin',
+      note: '',
+      created_at: '2026-05-01T10:00:00.000Z',
+      branch_id: 'CN01',
+      ...row,
+    });
+    snap.counts.stockMovements = 1;
+    snap.digest = digest(snap);
+    return snap;
+  };
+
+  // Formula mismatch (10 + (-3) != 8), negative balances, and >2^53 off-by-1 all reject before tx
+  for (const badRow of [
+    { stock_before: 10, delta: -3, stock_after: 8 },
+    { stock_before: -1, delta: 2, stock_after: 1 },
+    { stock_before: 1, delta: -2, stock_after: -1 },
+    { stock_before: '9007199254740992', delta: 0, stock_after: '9007199254740993' },
+  ]) {
+    const snap = makeWithMovement(badRow);
+    assert.throws(() => service.restoreBackupSnapshot(admin, snap), {
+      statusCode: 400,
+      code: 'INVALID_BACKUP_INVARIANT',
+    });
+    const report = reconcileBackupLedger(snap);
+    assert.equal(report.ok, false);
+    assert.equal(report.status, 'INVALID');
+    assert.ok(report.errors.length >= 1);
+  }
+  assert.equal(txCalls, 0);
+
+  // Valid 64-bit integer movement passes validate() and offline reconciliation
+  const valid64 = makeWithMovement({
+    stock_before: '9007199254740992',
+    delta: 1,
+    stock_after: '9007199254740993',
+  });
+  validate(valid64);
+  const okReport = reconcileBackupLedger(valid64);
+  assert.equal(okReport.ok, true);
+  assert.equal(okReport.errors.length, 0);
 });

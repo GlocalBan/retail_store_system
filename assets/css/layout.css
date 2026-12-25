@@ -35,9 +35,9 @@
 }
 .logo small {
   display: block;
-  font-size: 9px;
+  font-size: 10.5px;
   font-weight: 600;
-  letter-spacing: 0.12em;
+  letter-spacing: 0.08em;
   color: var(--muted);
   margin-top: 2px;
   white-space: nowrap;
@@ -322,8 +322,8 @@ body.sidebar-collapsed .sidebar .sidebar-user-actions {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex: 1 1 160px;
-  min-width: 140px;
+  flex: 1 1 200px;
+  min-width: 170px;
   overflow: hidden;
 }
 .topbar-left .breadcrumb {
@@ -337,9 +337,9 @@ body.sidebar-collapsed .sidebar .sidebar-user-actions {
 }
 .global-search {
   position: relative;
-  width: 248px;
-  min-width: 185px;
-  max-width: 28%;
+  width: 224px;
+  min-width: 175px;
+  max-width: 24%;
   flex-shrink: 1;
 }
 .global-search input {

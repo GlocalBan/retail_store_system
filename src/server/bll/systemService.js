@@ -1,7 +1,14 @@
 'use strict';
-const { backfillOrderPayments, backfillProductTaxRates, backfillProductUnits, normalizeBranchCatalog, withTransaction } = require('../dal/database.js');
+const {
+  backfillOrderPayments,
+  backfillProductTaxRates,
+  backfillProductUnits,
+  normalizeBranchCatalog,
+  openDatabase,
+  withTransaction,
+} = require('../dal/database.js');
 const { BRANCH_TABLES, REGISTER_TABLES, withBranchScope } = require('../dal/branchScope.js');
-const { withBulkRestore, tableColumns: getTableColumns } = require('../dal/dbAdapter.js');
+const { withBulkRestore } = require('../dal/dbAdapter.js');
 const { B2B_BACKUP_TABLES, hasInvalidB2bOwnership } = require('../b2b/erpSchema.js');
 const { NghiepVuException, NotFoundException, assertRule } = require('./errors.js');
 
@@ -29,6 +36,40 @@ function auditPaginationInteger(value, field, fallback) {
 
 const SUPPORTED_BACKUP_VERSIONS = new Set(['retailflow-sqlite-v1', 'retailflow-sqlite-v2']);
 const REQUIRED_BACKUP_KEYS = ['thamSo', 'categories', 'units', 'products'];
+
+function isLegacySqliteV1Backup(snapshot) {
+  return Boolean(
+    snapshot &&
+      typeof snapshot === 'object' &&
+      !Array.isArray(snapshot) &&
+      String(snapshot.schemaVersion || '') === 'retailflow-sqlite-v1' &&
+      snapshot.formatVersion === undefined,
+  );
+}
+
+// Mirrors normalizeBranchCatalog() in src/server/dal/database.js:
+// SQLite restore migrates legacy 'CN001' -> 'CN01' in branches and branch_suppliers,
+// deletes 'CN001' from branches, and always ensures default branch 'CN01' exists.
+// Operational tables (branch_inventory, product_batches, stock_movements, etc.) are
+// not rewritten from 'CN001' during restore and must reference the normalized catalog.
+function normalizeLegacyBackupBranchId(branchId, { table = 'branches' } = {}) {
+  if (branchId === 'CN001' && (table === 'branches' || table === 'branch_suppliers')) {
+    return 'CN01';
+  }
+  return branchId;
+}
+
+function getSqliteNormalizedBranchIds(data) {
+  const normalized = new Set(['CN01']);
+  if (Array.isArray(data?.branches)) {
+    for (const row of data.branches) {
+      if (row && typeof row === 'object' && typeof row.id === 'string' && row.id.trim().length > 0) {
+        normalized.add(normalizeLegacyBackupBranchId(row.id, { table: 'branches' }));
+      }
+    }
+  }
+  return normalized;
+}
 
 // Complete allowlist of operational tables (excludes auth/RBAC & append-only audit_logs).
 // Ordered in parent-first dependency order; deletions run in reverse order.
@@ -83,6 +124,613 @@ const BACKUP_TABLES = [
 ];
 
 const BACKUP_KEY_SET = new Set(BACKUP_TABLES.map((t) => t.key));
+
+const INT64_MIN = -(1n << 63n);
+const INT64_MAX = (1n << 63n) - 1n;
+const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
+const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
+
+function normalizeSqliteExportValue(v) {
+  if (typeof v === 'bigint') {
+    if (v >= MIN_SAFE_BIGINT && v <= MAX_SAFE_BIGINT) return Number(v);
+    return v.toString();
+  }
+  return v;
+}
+
+function normalizeSqliteExportRow(row) {
+  const out = {};
+  for (const key of Object.keys(row)) {
+    out[key] = normalizeSqliteExportValue(row[key]);
+  }
+  return out;
+}
+
+function normalizeSqliteRestoreIntValue(val, table, col, rowIndex) {
+  if (val === undefined || val === null) return null;
+  if (typeof val === 'boolean') return val ? 1 : 0;
+  if (typeof val === 'bigint') {
+    assertRule(
+      val >= INT64_MIN && val <= INT64_MAX,
+      `Giá trị cột "${col}" dòng #${rowIndex + 1} bảng "${table}" vượt phạm vi số nguyên 64-bit có dấu.`,
+      400,
+      'INVALID_BACKUP_INVARIANT',
+    );
+    return val >= MIN_SAFE_BIGINT && val <= MAX_SAFE_BIGINT ? Number(val) : val;
+  }
+  if (typeof val === 'number') {
+    assertRule(
+      Number.isSafeInteger(val),
+      `Giá trị cột "${col}" dòng #${rowIndex + 1} bảng "${table}" phải là số nguyên trong phạm vi an toàn của JSON.`,
+      400,
+      'INVALID_BACKUP_INVARIANT',
+    );
+    return val;
+  }
+  if (typeof val === 'string') {
+    assertRule(
+      /^[+-]?\d+$/.test(val),
+      `Giá trị cột "${col}" dòng #${rowIndex + 1} bảng "${table}" phải là chuỗi số nguyên 64-bit chuẩn.`,
+      400,
+      'INVALID_BACKUP_INVARIANT',
+    );
+    const big = BigInt(val);
+    assertRule(
+      big >= INT64_MIN && big <= INT64_MAX,
+      `Giá trị cột "${col}" dòng #${rowIndex + 1} bảng "${table}" vượt phạm vi số nguyên 64-bit có dấu.`,
+      400,
+      'INVALID_BACKUP_INVARIANT',
+    );
+    return big >= MIN_SAFE_BIGINT && big <= MAX_SAFE_BIGINT ? Number(big) : big;
+  }
+  throw new NghiepVuException(
+    `Giá trị cột "${col}" dòng #${rowIndex + 1} bảng "${table}" không phải số nguyên 64-bit hợp lệ.`,
+    400,
+    'INVALID_BACKUP_INVARIANT',
+  );
+}
+
+const PG_EXTRA_BRANCH_TABLES = [
+  { key: 'users', table: 'users', columns: [{ column: 'branch_id', notnull: true, dflt_value: "'CN01'" }] },
+  { key: 'auditLogs', table: 'audit_logs', columns: [{ column: 'branch_id', notnull: false, dflt_value: null }] },
+  {
+    key: 'supervisorOverrides',
+    table: 'supervisor_overrides',
+    columns: [{ column: 'branch_id', notnull: true, dflt_value: "'CN01'" }],
+  },
+];
+
+let cachedSqliteBackupSchemaMeta = null;
+
+function buildSqliteBackupSchemaMetadata(db) {
+  const meta = new Map();
+  for (const def of BACKUP_TABLES) {
+    const colInfo = db
+      .prepare('SELECT name, type, "notnull", dflt_value, pk FROM pragma_table_info(?) ORDER BY cid')
+      .all(def.table);
+    const fkInfo = db
+      .prepare('SELECT "table", "from", "to" FROM pragma_foreign_key_list(?)')
+      .all(def.table);
+    const colByName = new Map();
+    const colSet = new Set();
+    const intColSet = new Set();
+    const notNullColSet = new Set();
+    const requiredColSet = new Set();
+    for (const c of colInfo) {
+      colByName.set(c.name, c);
+      colSet.add(c.name);
+      if (/INT/i.test(String(c.type || ''))) {
+        intColSet.add(c.name);
+      }
+      if (Number(c.notnull) === 1) {
+        notNullColSet.add(c.name);
+        const isAutoRowidPk = Number(c.pk) === 1 && /^INTEGER$/i.test(String(c.type || '').trim());
+        if (c.dflt_value === null && !isAutoRowidPk) {
+          requiredColSet.add(c.name);
+        }
+      }
+    }
+    const branchFkColumns = [];
+    const seenBranchCols = new Set();
+    for (const fk of fkInfo) {
+      if (fk.table === 'branches' && fk.to === 'id' && !seenBranchCols.has(fk.from)) {
+        seenBranchCols.add(fk.from);
+        const colMeta = colByName.get(fk.from);
+        branchFkColumns.push({
+          column: fk.from,
+          notnull: Number(colMeta?.notnull) === 1,
+          dflt_value: colMeta?.dflt_value ?? null,
+        });
+      }
+    }
+    const branchRefColumns = [...branchFkColumns];
+    if (colByName.has('branch_id') && !seenBranchCols.has('branch_id')) {
+      const branchCol = colByName.get('branch_id');
+      branchRefColumns.push({
+        column: 'branch_id',
+        notnull: Number(branchCol.notnull) === 1,
+        dflt_value: branchCol.dflt_value ?? null,
+      });
+    }
+    meta.set(def.key, {
+      table: def.table,
+      colSet,
+      intColSet,
+      notNullColSet,
+      requiredColSet,
+      branchFkColumns,
+      branchRefColumns,
+    });
+  }
+  return meta;
+}
+
+function openInMemorySqliteSchemaDb() {
+  const hadDbClient = Object.hasOwn(process.env, 'DB_CLIENT');
+  const prevDbClient = process.env.DB_CLIENT;
+  process.env.DB_CLIENT = 'sqlite';
+  try {
+    return openDatabase(':memory:');
+  } finally {
+    if (hadDbClient) {
+      process.env.DB_CLIENT = prevDbClient;
+    } else {
+      delete process.env.DB_CLIENT;
+    }
+  }
+}
+
+function getSqliteBackupSchemaMetadata(db) {
+  if (db) return buildSqliteBackupSchemaMetadata(db);
+  if (!cachedSqliteBackupSchemaMeta) {
+    const memDb = openInMemorySqliteSchemaDb();
+    try {
+      cachedSqliteBackupSchemaMeta = buildSqliteBackupSchemaMetadata(memDb);
+    } finally {
+      memDb.close();
+    }
+  }
+  return cachedSqliteBackupSchemaMeta;
+}
+
+function validateSqliteBackupColumns(data, { db = null, onError = null } = {}) {
+  const schemaMeta = getSqliteBackupSchemaMetadata(db);
+  const reportOrThrow = (errInfo) => {
+    if (typeof onError === 'function') {
+      onError(errInfo);
+      return;
+    }
+    throw new NghiepVuException(errInfo.message, 400, errInfo.code);
+  };
+
+  for (const def of BACKUP_TABLES) {
+    const tableMeta = schemaMeta.get(def.key);
+    const rows = data[def.key];
+    if (!rows || !tableMeta) continue;
+    const { colSet, intColSet, notNullColSet, requiredColSet } = tableMeta;
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      const rowKeys = Object.keys(row);
+      for (const col of rowKeys) {
+        if (!colSet.has(col)) {
+          reportOrThrow({
+            code: 'INVALID_BACKUP_COLUMN',
+            table: def.table,
+            key: def.key,
+            rowIndex: i + 1,
+            column: col,
+            message: `Cột "${col}" không tồn tại trong bảng "${def.table}".`,
+          });
+          continue;
+        }
+        const val = row[col];
+        if ((val === null || val === undefined) && notNullColSet.has(col)) {
+          reportOrThrow({
+            code: 'INVALID_BACKUP_INVARIANT',
+            table: def.table,
+            key: def.key,
+            rowIndex: i + 1,
+            column: col,
+            message: `Cột "${col}" dòng #${i + 1} bảng "${def.table}" không được để trống (NULL).`,
+          });
+          continue;
+        }
+        if (intColSet.has(col)) {
+          try {
+            normalizeSqliteRestoreIntValue(val, def.table, col, i);
+          } catch (err) {
+            reportOrThrow({
+              code: err?.code || 'INVALID_BACKUP_INVARIANT',
+              table: def.table,
+              key: def.key,
+              rowIndex: i + 1,
+              column: col,
+              message: err?.message || `Giá trị cột "${col}" dòng #${i + 1} bảng "${def.table}" không hợp lệ.`,
+            });
+          }
+        }
+      }
+      for (const reqCol of requiredColSet) {
+        if (!Object.hasOwn(row, reqCol)) {
+          reportOrThrow({
+            code: 'INVALID_BACKUP_INVARIANT',
+            table: def.table,
+            key: def.key,
+            rowIndex: i + 1,
+            column: reqCol,
+            message: `Thiếu cột bắt buộc "${reqCol}" dòng #${i + 1} bảng "${def.table}".`,
+          });
+        }
+      }
+    }
+  }
+
+  return schemaMeta;
+}
+
+function validateSqliteBackupBranches(snapshot, { db = null, schemaMeta = null, onError = null } = {}) {
+  const data = snapshot?.data;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+  const resolvedMeta = schemaMeta || getSqliteBackupSchemaMetadata(db);
+  const isLegacyV1 = isLegacySqliteV1Backup(snapshot);
+  const knownBranchIds = getSqliteNormalizedBranchIds(data);
+  const reportOrThrow = (errInfo) => {
+    if (typeof onError === 'function') {
+      onError(errInfo);
+      return;
+    }
+    throw new NghiepVuException(errInfo.message, 400, 'INVALID_BACKUP_INVARIANT');
+  };
+
+  for (const def of BACKUP_TABLES) {
+    const tableMeta = resolvedMeta.get(def.key);
+    const branchCols = tableMeta?.branchRefColumns;
+    if (!branchCols || branchCols.length === 0) continue;
+    const rows = data[def.key];
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+
+      for (const colSpec of branchCols) {
+        const { column, notnull, dflt_value: defaultValue } = colSpec;
+        const hasProp = Object.hasOwn(row, column);
+        if (hasProp) {
+          const rawBranchId = row[column];
+          if (rawBranchId === null || rawBranchId === undefined) {
+            if (!notnull) continue;
+            reportOrThrow({
+              code: 'INVALID_BRANCH_ID',
+              table: def.table,
+              key: def.key,
+              rowIndex: i + 1,
+              column,
+              message: `Bảng "${def.table}" dòng #${i + 1} có mã chi nhánh (${column}) không hợp lệ.`,
+            });
+            continue;
+          }
+          if (typeof rawBranchId !== 'string' || !rawBranchId.trim()) {
+            reportOrThrow({
+              code: 'INVALID_BRANCH_ID',
+              table: def.table,
+              key: def.key,
+              rowIndex: i + 1,
+              column,
+              message: `Bảng "${def.table}" dòng #${i + 1} có mã chi nhánh (${column}) không hợp lệ.`,
+            });
+            continue;
+          }
+          const normalizedBranchId = normalizeLegacyBackupBranchId(rawBranchId, { table: def.table });
+          if (!knownBranchIds.has(normalizedBranchId)) {
+            reportOrThrow({
+              code: 'ORPHAN_BRANCH_REFERENCE',
+              table: def.table,
+              key: def.key,
+              rowIndex: i + 1,
+              column,
+              branchId: rawBranchId,
+              message: `Bảng "${def.table}" dòng #${i + 1} tham chiếu mã chi nhánh (${column}) "${rawBranchId}" không tồn tại trong bảng "branches".`,
+            });
+          }
+        } else {
+          if (!notnull) continue;
+          const canOmitInLegacyV1 = isLegacyV1 && defaultValue !== null;
+          if (!canOmitInLegacyV1) {
+            reportOrThrow({
+              code: 'INVALID_BRANCH_ID',
+              table: def.table,
+              key: def.key,
+              rowIndex: i + 1,
+              column,
+              message: `Bảng "${def.table}" dòng #${i + 1} thiếu mã chi nhánh (${column}).`,
+            });
+          }
+        }
+      }
+    }
+  }
+}
+
+function validatePostgresBackupBranches(snapshot, { schemaMeta = null, onError = null } = {}) {
+  const data = snapshot?.data;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+  const resolvedMeta = schemaMeta || getSqliteBackupSchemaMetadata();
+  const knownBranchIds = new Set();
+  if (Array.isArray(data.branches)) {
+    for (const row of data.branches) {
+      if (row && typeof row === 'object' && typeof row.id === 'string' && row.id.trim().length > 0) {
+        knownBranchIds.add(row.id);
+      }
+    }
+  }
+  const reportOrThrow = (errInfo) => {
+    if (typeof onError === 'function') {
+      onError(errInfo);
+      return;
+    }
+    throw new NghiepVuException(errInfo.message, 400, 'INVALID_BACKUP_INVARIANT');
+  };
+
+  const tableSpecs = [];
+  for (const def of BACKUP_TABLES) {
+    const tableMeta = resolvedMeta.get(def.key);
+    if (tableMeta?.branchRefColumns?.length) {
+      tableSpecs.push({ key: def.key, table: def.table, columns: tableMeta.branchRefColumns });
+    }
+  }
+  for (const extra of PG_EXTRA_BRANCH_TABLES) {
+    tableSpecs.push(extra);
+  }
+
+  for (const spec of tableSpecs) {
+    const rows = data[spec.key];
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+
+      for (const colSpec of spec.columns) {
+        const { column, notnull } = colSpec;
+        const hasProp = Object.hasOwn(row, column);
+        if (hasProp) {
+          const rawBranchId = row[column];
+          if (rawBranchId === null || rawBranchId === undefined) {
+            if (!notnull) continue;
+            reportOrThrow({
+              code: 'INVALID_BRANCH_ID',
+              table: spec.table,
+              key: spec.key,
+              rowIndex: i + 1,
+              column,
+              message: `Bảng "${spec.table}" dòng #${i + 1} có mã chi nhánh (${column}) không hợp lệ.`,
+            });
+            continue;
+          }
+          if (typeof rawBranchId !== 'string' || !rawBranchId.trim()) {
+            reportOrThrow({
+              code: 'INVALID_BRANCH_ID',
+              table: spec.table,
+              key: spec.key,
+              rowIndex: i + 1,
+              column,
+              message: `Bảng "${spec.table}" dòng #${i + 1} có mã chi nhánh (${column}) không hợp lệ.`,
+            });
+            continue;
+          }
+          if (!knownBranchIds.has(rawBranchId)) {
+            reportOrThrow({
+              code: 'ORPHAN_BRANCH_REFERENCE',
+              table: spec.table,
+              key: spec.key,
+              rowIndex: i + 1,
+              column,
+              branchId: rawBranchId,
+              message: `Bảng "${spec.table}" dòng #${i + 1} tham chiếu mã chi nhánh (${column}) "${rawBranchId}" không tồn tại trong bảng "branches".`,
+            });
+          }
+        } else {
+          if (!notnull) continue;
+          reportOrThrow({
+            code: 'INVALID_BRANCH_ID',
+            table: spec.table,
+            key: spec.key,
+            rowIndex: i + 1,
+            column,
+            message: `Bảng "${spec.table}" dòng #${i + 1} thiếu mã chi nhánh (${column}).`,
+          });
+        }
+      }
+    }
+  }
+}
+
+let cachedSqliteConstraintProbeDb = null;
+
+function getSqliteConstraintProbeDb() {
+  if (!cachedSqliteConstraintProbeDb) {
+    const memDb = openInMemorySqliteSchemaDb();
+    memDb.exec('PRAGMA foreign_keys = OFF');
+    memDb.exec('DROP TRIGGER IF EXISTS trg_stock_movements_no_update');
+    memDb.exec('DROP TRIGGER IF EXISTS trg_stock_movements_no_delete');
+    memDb.exec('DROP TRIGGER IF EXISTS trg_customer_point_transactions_no_update');
+    memDb.exec('DROP TRIGGER IF EXISTS trg_customer_point_transactions_no_delete');
+    for (let i = BACKUP_TABLES.length - 1; i >= 0; i--) {
+      memDb.prepare(`DELETE FROM "${BACKUP_TABLES[i].table}"`).run();
+    }
+    cachedSqliteConstraintProbeDb = memDb;
+  }
+  return cachedSqliteConstraintProbeDb;
+}
+
+function validateSqliteBackupConstraints(data, { schemaMeta = null, onError = null } = {}) {
+  const resolvedMeta = schemaMeta || getSqliteBackupSchemaMetadata();
+  const probeDb = getSqliteConstraintProbeDb();
+  const reportOrThrow = (errInfo) => {
+    if (typeof onError === 'function') {
+      onError(errInfo);
+      return;
+    }
+    throw new NghiepVuException(errInfo.message, 400, 'INVALID_BACKUP_INVARIANT');
+  };
+
+  probeDb.exec('PRAGMA foreign_keys = OFF');
+  probeDb.exec('BEGIN');
+  try {
+    for (const def of BACKUP_TABLES) {
+      const rows = data[def.key];
+      const tableMeta = resolvedMeta.get(def.key);
+      if (!Array.isArray(rows) || rows.length === 0 || !tableMeta) continue;
+
+      const { colSet, intColSet, notNullColSet, requiredColSet } = tableMeta;
+      const stmtCache = new Map();
+
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (!row || typeof row !== 'object' || Array.isArray(row)) continue;
+        const cols = Object.keys(row);
+        if (cols.length === 0) continue;
+
+        let rowStructurallyInsertable = true;
+        for (const reqCol of requiredColSet) {
+          if (!Object.hasOwn(row, reqCol)) {
+            rowStructurallyInsertable = false;
+            break;
+          }
+        }
+        if (!rowStructurallyInsertable) continue;
+
+        const vals = [];
+        for (const c of cols) {
+          if (!colSet.has(c)) {
+            rowStructurallyInsertable = false;
+            break;
+          }
+          const v = row[c];
+          if ((v === undefined || v === null) && notNullColSet.has(c)) {
+            rowStructurallyInsertable = false;
+            break;
+          }
+          if (v === undefined || v === null) {
+            vals.push(null);
+          } else if (intColSet.has(c)) {
+            try {
+              vals.push(normalizeSqliteRestoreIntValue(v, def.table, c, i));
+            } catch {
+              rowStructurallyInsertable = false;
+              break;
+            }
+          } else {
+            vals.push(v);
+          }
+        }
+        if (!rowStructurallyInsertable) continue;
+
+        const sig = cols.join(',');
+        let stmt = stmtCache.get(sig);
+        if (!stmt) {
+          const colSql = cols.map((c) => `"${c}"`).join(', ');
+          const phSql = cols.map(() => '?').join(', ');
+          stmt = probeDb.prepare(`INSERT INTO "${def.table}" (${colSql}) VALUES (${phSql})`);
+          stmtCache.set(sig, stmt);
+        }
+        try {
+          stmt.run(...vals);
+        } catch (err) {
+          const rawMsg = String(err?.message || 'vi phạm ràng buộc CSDL');
+          const isCheck = /CHECK constraint failed/i.test(rawMsg);
+          const isUnique = /UNIQUE constraint failed|PRIMARY KEY/i.test(rawMsg);
+          const code = isCheck
+            ? 'CHECK_CONSTRAINT_FAILED'
+            : isUnique
+              ? 'UNIQUE_CONSTRAINT_FAILED'
+              : 'INVALID_BACKUP_INVARIANT';
+          reportOrThrow({
+            code,
+            table: def.table,
+            key: def.key,
+            rowIndex: i + 1,
+            sqliteMessage: rawMsg,
+            message: `Bảng "${def.table}" dòng #${i + 1} vi phạm ràng buộc SQLite (${rawMsg}).`,
+          });
+        }
+      }
+    }
+  } finally {
+    try {
+      probeDb.exec('ROLLBACK');
+    } catch {
+      // Ignore if already rolled back.
+    }
+  }
+}
+
+function validateSqliteBackupStructure(snapshot) {
+  assertRule(
+    Boolean(snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)),
+    'Tệp sao lưu không đúng định dạng JSON đối tượng.',
+    400,
+    'INVALID_BACKUP_SCHEMA',
+  );
+  assertRule(
+    SUPPORTED_BACKUP_VERSIONS.has(String(snapshot.schemaVersion || '')),
+    `Phiên bản sao lưu "${snapshot.schemaVersion || ''}" không được hỗ trợ.`,
+    400,
+    'INVALID_BACKUP_VERSION',
+  );
+  const data = snapshot.data;
+  assertRule(
+    Boolean(data && typeof data === 'object' && !Array.isArray(data)),
+    'Thiếu mục dữ liệu (data) trong tệp sao lưu.',
+    400,
+    'INVALID_BACKUP_SCHEMA',
+  );
+
+  for (const key of Object.keys(data)) {
+    assertRule(
+      BACKUP_KEY_SET.has(key),
+      `Bản sao lưu chứa bảng không hợp lệ hoặc không được phép phục hồi: "${key}".`,
+      400,
+      'INVALID_BACKUP_TABLE',
+    );
+    assertRule(
+      Array.isArray(data[key]),
+      `Dữ liệu bảng "${key}" trong bản sao lưu phải là một danh sách (Array).`,
+      400,
+      'INVALID_BACKUP_SCHEMA',
+    );
+  }
+
+  for (const reqKey of REQUIRED_BACKUP_KEYS) {
+    assertRule(
+      Array.isArray(data[reqKey]) && data[reqKey].length > 0,
+      `Bản sao lưu thiếu dữ liệu cốt lõi bắt buộc ("${reqKey}").`,
+      400,
+      'INVALID_BACKUP_SCHEMA',
+    );
+  }
+
+  for (const key of Object.keys(data)) {
+    const rows = data[key];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      assertRule(
+        Boolean(row && typeof row === 'object' && !Array.isArray(row)),
+        `Dòng #${i + 1} của bảng "${key}" không hợp lệ.`,
+        400,
+        'INVALID_BACKUP_ROW',
+      );
+      assertRule(
+        Object.keys(row).length > 0,
+        `Dòng #${i + 1} của bảng "${key}" bị rỗng.`,
+        400,
+        'INVALID_BACKUP_ROW',
+      );
+    }
+  }
+}
 
 const RECREATE_STOCK_MOVEMENT_TRIGGERS_SQL = `
 CREATE TRIGGER IF NOT EXISTS trg_stock_movements_no_update
@@ -320,17 +968,19 @@ class SystemService {
       const data = {};
       const counts = {};
       for (const def of BACKUP_TABLES) {
-        const rows = this.db.prepare(`SELECT * FROM "${def.table}" ORDER BY ${def.orderBy}`).all();
+        const stmt = this.db.prepare(`SELECT * FROM "${def.table}" ORDER BY ${def.orderBy}`);
+        stmt.setReadBigInts(true);
+        const rows = stmt.all().map(normalizeSqliteExportRow);
         data[def.key] = rows;
         counts[def.key] = rows.length;
       }
-      const userStubs = this.db
-        .prepare(
-          `SELECT id, username, full_name, email, phone, role_code, supplier_id, branch_id, created_at, updated_at
-           FROM users
-           ORDER BY id ASC`,
-        )
-        .all();
+      const userStubsStmt = this.db.prepare(
+        `SELECT id, username, full_name, email, phone, role_code, supplier_id, branch_id, created_at, updated_at
+         FROM users
+         ORDER BY id ASC`,
+      );
+      userStubsStmt.setReadBigInts(true);
+      const userStubs = userStubsStmt.all().map(normalizeSqliteExportRow);
       this.repos.auditLogs.append({
         actor,
         action: 'SYSTEM_BACKUP',
@@ -376,78 +1026,21 @@ class SystemService {
         };
       }).catch(error => { throw storage.translateError(error); });
     }
-    assertRule(
-      Boolean(snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot)),
-      'Tệp sao lưu không đúng định dạng JSON đối tượng.',
-      400,
-      'INVALID_BACKUP_SCHEMA',
-    );
-    assertRule(
-      SUPPORTED_BACKUP_VERSIONS.has(String(snapshot.schemaVersion || '')),
-      `Phiên bản sao lưu "${snapshot.schemaVersion || ''}" không được hỗ trợ.`,
-      400,
-      'INVALID_BACKUP_VERSION',
-    );
+    validateSqliteBackupStructure(snapshot);
     const data = snapshot.data;
-    assertRule(
-      Boolean(data && typeof data === 'object' && !Array.isArray(data)),
-      'Thiếu mục dữ liệu (data) trong tệp sao lưu.',
-      400,
-      'INVALID_BACKUP_SCHEMA',
-    );
 
-    for (const key of Object.keys(data)) {
-      assertRule(
-        BACKUP_KEY_SET.has(key),
-        `Bản sao lưu chứa bảng không hợp lệ hoặc không được phép phục hồi: "${key}".`,
-        400,
-        'INVALID_BACKUP_TABLE',
-      );
-      assertRule(
-        Array.isArray(data[key]),
-        `Dữ liệu bảng "${key}" trong bản sao lưu phải là một danh sách (Array).`,
-        400,
-        'INVALID_BACKUP_SCHEMA',
-      );
-    }
+    // Build column allowlist, NOT NULL, and INTEGER affinity map from live SQLite schema and validate all rows upfront
+    const schemaMeta = validateSqliteBackupColumns(data, { db: this.db });
 
-    for (const reqKey of REQUIRED_BACKUP_KEYS) {
-      assertRule(
-        Array.isArray(data[reqKey]) && data[reqKey].length > 0,
-        `Bản sao lưu thiếu dữ liệu cốt lõi bắt buộc ("${reqKey}").`,
-        400,
-        'INVALID_BACKUP_SCHEMA',
-      );
-    }
+    // Validate branch ownership (all discovered branches(id) FK columns, BRANCH_TABLES, and B2B transport tables) BEFORE mutating target DB
+    validateSqliteBackupBranches(snapshot, { db: this.db, schemaMeta });
 
-    // Build column allowlist from live SQLite schema and validate all rows upfront
-    const tableColumns = new Map();
-    for (const def of BACKUP_TABLES) {
-      const cols = getTableColumns(this.db, def.table);
-      tableColumns.set(def.key, new Set(cols));
-      const rows = data[def.key];
-      if (!rows) continue;
-      const colSet = tableColumns.get(def.key);
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        assertRule(
-          Boolean(row && typeof row === 'object' && !Array.isArray(row)),
-          `Dòng #${i + 1} của bảng "${def.key}" không hợp lệ.`,
-          400,
-          'INVALID_BACKUP_ROW',
-        );
-        const rowKeys = Object.keys(row);
-        assertRule(rowKeys.length > 0, `Dòng #${i + 1} của bảng "${def.key}" bị rỗng.`, 400, 'INVALID_BACKUP_ROW');
-        for (const col of rowKeys) {
-          assertRule(
-            colSet.has(col),
-            `Cột "${col}" không tồn tại trong bảng "${def.table}".`,
-            400,
-            'INVALID_BACKUP_COLUMN',
-          );
-        }
-      }
-    }
+    // Validate negative balances and stock_movements arithmetic BEFORE mutating target data.
+    const { validateBackupBalances } = require('./pgBackupFormat');
+    validateBackupBalances(data);
+
+    // Enforce 100% of SQLite CHECK, NOT NULL, and UNIQUE constraints across all 56 backup tables BEFORE mutating target DB
+    validateSqliteBackupConstraints(data, { schemaMeta });
 
     const restoredCounts = {};
     let totalRows = 0;
@@ -471,8 +1064,10 @@ class SystemService {
           totalRows += rows.length;
           if (rows.length === 0) continue;
 
+          const { intColSet } = schemaMeta.get(def.key);
           const stmtCache = new Map();
-          for (const row of rows) {
+          for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
             const cols = Object.keys(row);
             const sig = cols.join(',');
             let stmt = stmtCache.get(sig);
@@ -484,7 +1079,8 @@ class SystemService {
             }
             const vals = cols.map((c) => {
               const v = row[c];
-              return v === undefined ? null : v;
+              if (v === undefined || v === null) return null;
+              return intColSet.has(c) ? normalizeSqliteRestoreIntValue(v, def.table, c, i) : v;
             });
             try {
               stmt.run(...vals);
@@ -619,55 +1215,68 @@ class SystemService {
             'INVALID_BACKUP_INVARIANT',
           );
         }
+        const invalidMovementStmt = this.db.prepare(
+          `SELECT id, stock_before, delta, stock_after
+           FROM stock_movements
+           WHERE stock_before < 0 OR stock_after < 0 OR (stock_before + delta) != stock_after
+           LIMIT 1`,
+        );
+        invalidMovementStmt.setReadBigInts(true);
+        const invalidMovement = invalidMovementStmt.get();
+        if (invalidMovement) {
+          throw new NghiepVuException(
+            `Bản sao lưu vi phạm bất biến thẻ kho tại dòng "${invalidMovement.id}": tồn đầu (${invalidMovement.stock_before}) + biến động (${invalidMovement.delta}) không khớp tồn cuối (${invalidMovement.stock_after}).`,
+            400,
+            'INVALID_BACKUP_INVARIANT',
+          );
+        }
         const todayVn = vietnamDay(Date.now());
         const exportedMs = snapshot.exportedAt ? Date.parse(String(snapshot.exportedAt)) : NaN;
         const snapshotDateVn = Number.isFinite(exportedMs)
           ? vietnamDay(exportedMs)
           : '';
         // F-01A: Validate internal snapshot consistency at export time, then sweep newly-expired batches to 'HetHan'
-        const stockDrift = snapshotDateVn
-          ? this.db
-              .prepare(
-                `SELECT p.id, p.sku, p.stock_qty,
-                        COALESCE((
-                          SELECT SUM(b.qty_remaining) FROM product_batches b
-                          WHERE b.product_id = p.id AND b.branch_id = 'CN01'
-                            AND b.qty_remaining > 0
-                            AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
-                            AND (b.expiry_date = '' OR b.expiry_date > ?)
-                        ), 0) AS salable_sum
-                 FROM products p
-                 WHERE EXISTS (SELECT 1 FROM product_batches b2 WHERE b2.product_id = p.id AND b2.branch_id = 'CN01')
-                   AND p.stock_qty != COALESCE((
-                     SELECT SUM(b.qty_remaining) FROM product_batches b
-                     WHERE b.product_id = p.id AND b.branch_id = 'CN01'
-                       AND b.qty_remaining > 0
-                       AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
-                       AND (b.expiry_date = '' OR b.expiry_date > ?)
-                   ), 0)
-                 LIMIT 1`,
-              )
-              .get(snapshotDateVn, snapshotDateVn)
-          : this.db
-              .prepare(
-                `SELECT p.id, p.sku, p.stock_qty,
-                        COALESCE((
-                          SELECT SUM(b.qty_remaining) FROM product_batches b
-                          WHERE b.product_id = p.id AND b.branch_id = 'CN01'
-                            AND b.qty_remaining > 0
-                            AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
-                        ), 0) AS salable_sum
-                 FROM products p
-                 WHERE EXISTS (SELECT 1 FROM product_batches b2 WHERE b2.product_id = p.id AND b2.branch_id = 'CN01')
-                   AND p.stock_qty != COALESCE((
-                     SELECT SUM(b.qty_remaining) FROM product_batches b
-                     WHERE b.product_id = p.id AND b.branch_id = 'CN01'
-                       AND b.qty_remaining > 0
-                       AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
-                   ), 0)
-                 LIMIT 1`,
-              )
-              .get();
+        const stockDriftStmt = snapshotDateVn
+          ? this.db.prepare(
+              `SELECT p.id, p.sku, p.stock_qty,
+                      COALESCE((
+                        SELECT SUM(b.qty_remaining) FROM product_batches b
+                        WHERE b.product_id = p.id AND b.branch_id = 'CN01'
+                          AND b.qty_remaining > 0
+                          AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
+                          AND (b.expiry_date = '' OR b.expiry_date > ?)
+                      ), 0) AS salable_sum
+               FROM products p
+               WHERE EXISTS (SELECT 1 FROM product_batches b2 WHERE b2.product_id = p.id AND b2.branch_id = 'CN01')
+                 AND p.stock_qty != COALESCE((
+                   SELECT SUM(b.qty_remaining) FROM product_batches b
+                   WHERE b.product_id = p.id AND b.branch_id = 'CN01'
+                     AND b.qty_remaining > 0
+                     AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
+                     AND (b.expiry_date = '' OR b.expiry_date > ?)
+                 ), 0)
+               LIMIT 1`,
+            )
+          : this.db.prepare(
+              `SELECT p.id, p.sku, p.stock_qty,
+                      COALESCE((
+                        SELECT SUM(b.qty_remaining) FROM product_batches b
+                        WHERE b.product_id = p.id AND b.branch_id = 'CN01'
+                          AND b.qty_remaining > 0
+                          AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
+                      ), 0) AS salable_sum
+               FROM products p
+               WHERE EXISTS (SELECT 1 FROM product_batches b2 WHERE b2.product_id = p.id AND b2.branch_id = 'CN01')
+                 AND p.stock_qty != COALESCE((
+                   SELECT SUM(b.qty_remaining) FROM product_batches b
+                   WHERE b.product_id = p.id AND b.branch_id = 'CN01'
+                     AND b.qty_remaining > 0
+                     AND b.status NOT IN ('HetHan', 'DaHuy', 'DaHet')
+                 ), 0)
+               LIMIT 1`,
+            );
+        stockDriftStmt.setReadBigInts(true);
+        const stockDrift = snapshotDateVn ? stockDriftStmt.get(snapshotDateVn, snapshotDateVn) : stockDriftStmt.get();
         if (stockDrift) {
           throw new NghiepVuException(
             `Bản sao lưu lệch tồn kho giữa sản phẩm "${stockDrift.sku}" (${stockDrift.stock_qty}) và tổng lô khả dụng (${stockDrift.salable_sum}). Đã hủy phục hồi.`,
@@ -686,9 +1295,11 @@ class SystemService {
           assertRule(!branchDrift, 'Tồn khả dụng theo chi nhánh không khớp với các lô hàng.', 400, 'INVALID_BACKUP_INVARIANT');
           this._sweepBranchExpiry(todayVn);
         }
-        const negCustomers = this.db
-          .prepare('SELECT id, name, loyalty_points FROM customers WHERE loyalty_points < 0 LIMIT 1')
-          .get();
+        const negCustomersStmt = this.db.prepare(
+          'SELECT id, name, loyalty_points FROM customers WHERE loyalty_points < 0 LIMIT 1',
+        );
+        negCustomersStmt.setReadBigInts(true);
+        const negCustomers = negCustomersStmt.get();
         if (negCustomers) {
           throw new NghiepVuException(
             `Bản sao lưu vi phạm bất biến dữ liệu: khách hàng "${negCustomers.name}" có số dư điểm âm (${negCustomers.loyalty_points}).`,
@@ -696,15 +1307,15 @@ class SystemService {
             'INVALID_BACKUP_INVARIANT',
           );
         }
-        const pointsDrift = this.db
-          .prepare(
-            `SELECT c.id, c.name, c.loyalty_points,
-                    COALESCE((SELECT SUM(pt.delta_points) FROM customer_point_transactions pt WHERE pt.customer_id = c.id), 0) AS ledger_sum
-             FROM customers c
-             WHERE c.loyalty_points != COALESCE((SELECT SUM(pt.delta_points) FROM customer_point_transactions pt WHERE pt.customer_id = c.id), 0)
-             LIMIT 1`,
-          )
-          .get();
+        const pointsDriftStmt = this.db.prepare(
+          `SELECT c.id, c.name, c.loyalty_points,
+                  COALESCE((SELECT SUM(pt.delta_points) FROM customer_point_transactions pt WHERE pt.customer_id = c.id), 0) AS ledger_sum
+           FROM customers c
+           WHERE c.loyalty_points != COALESCE((SELECT SUM(pt.delta_points) FROM customer_point_transactions pt WHERE pt.customer_id = c.id), 0)
+           LIMIT 1`,
+        );
+        pointsDriftStmt.setReadBigInts(true);
+        const pointsDrift = pointsDriftStmt.get();
         if (pointsDrift) {
           throw new NghiepVuException(
             `Bản sao lưu lệch số dư điểm khách hàng "${pointsDrift.name}" (${pointsDrift.loyalty_points}) so với sổ cái (${pointsDrift.ledger_sum}). Đã hủy phục hồi.`,
@@ -736,4 +1347,20 @@ class SystemService {
   }
 }
 
-module.exports = { SystemService, BACKUP_TABLES };
+module.exports = {
+  SystemService,
+  BACKUP_TABLES,
+  BACKUP_KEY_SET,
+  SUPPORTED_BACKUP_VERSIONS,
+  REQUIRED_BACKUP_KEYS,
+  isLegacySqliteV1Backup,
+  normalizeLegacyBackupBranchId,
+  getSqliteNormalizedBranchIds,
+  normalizeSqliteRestoreIntValue,
+  getSqliteBackupSchemaMetadata,
+  validateSqliteBackupColumns,
+  validateSqliteBackupBranches,
+  validatePostgresBackupBranches,
+  validateSqliteBackupConstraints,
+  validateSqliteBackupStructure,
+};

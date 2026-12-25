@@ -64,12 +64,16 @@ function dashboardView() {
         { value: Number(queues.expiredBatchCount || 0), color: '#DC2626' },
       ], { height: 9, ariaLabel: 'Phân bổ hạn sử dụng FEFO' })
     : '';
+  const pendingDocsCount =
+    Number(queues.draftPurchases || 0) + Number(queues.pendingAudits || 0) + Number(queues.pendingReturns || 0);
   const opsBar = typeof rfStackedBarSvg === 'function'
     ? rfStackedBarSvg([
         { value: Number(queues.draftPurchases || 0), color: '#1D4ED8' },
-        { value: Number(queues.pendingAudits || 0), color: '#D97706' },
-        { value: Number(queues.pendingReturns || 0), color: '#DC2626' },
-      ], { height: 9, ariaLabel: 'Phân bổ chứng từ chờ duyệt' })
+        { value: Number(queues.pendingAudits || 0), color: '#0F766E' },
+        { value: Number(queues.pendingReturns || 0), color: '#7C3AED' },
+        { value: Number(queues.lowStockCount || 0), color: '#D97706' },
+        { value: Number(queues.expiredBatchCount || 0), color: '#DC2626' },
+      ], { height: 9, ariaLabel: 'Phân bổ hàng đợi cần xử lý' })
     : '';
 
   return (
@@ -123,10 +127,10 @@ function dashboardView() {
         <div class="between"><small class="muted">Giá trị rủi ro: <strong class="money">${money(d.nearExpirySummary?.atRiskCostValue || 0)}</strong></small>${store.can('inventory') ? action('navigate', 'Mở Kho FEFO →', '', 'ghost xs', 'data-page="inventory"') : ''}</div>
       </div>
       <div class="dash-mini-card">
-        <div class="dash-mini-head"><span>Hàng đợi Duyệt &amp; B2B</span><span class="badge ${Number(queues.totalAttentionCount || 0) > 0 ? 'yellow' : 'green'}"><i class="dot"></i>${number(queues.totalAttentionCount || 0)} việc</span></div>
-        <div class="dash-mini-val">${number(queues.draftPurchases || 0)} PO · ${number(queues.pendingAudits || 0)} kiểm kê · ${number(queues.pendingReturns || 0)} trả</div>
+        <div class="dash-mini-head"><span>Hàng đợi Duyệt &amp; Kho</span><span class="badge ${Number(queues.totalAttentionCount || 0) > 0 ? 'yellow' : 'green'}"><i class="dot"></i>${number(queues.totalAttentionCount || 0)} việc</span></div>
+        <div class="dash-mini-val">${number(pendingDocsCount)} chứng từ · ${number(Number(queues.lowStockCount || 0) + Number(queues.expiredBatchCount || 0))} cảnh báo</div>
         ${opsBar}
-        <div class="between"><small class="muted">Ưu tiên xử lý trong ca làm việc</small>${store.can('purchases') ? action('navigate', 'B2B Console →', '', 'ghost xs', 'data-page="purchases"') : ''}</div>
+        <div class="between"><small class="muted">${number(queues.draftPurchases || 0)} PO · ${number(queues.pendingAudits || 0)} kiểm kê · ${number(queues.pendingReturns || 0)} trả</small>${store.can('purchases') ? action('navigate', 'B2B Console →', '', 'ghost xs', 'data-page="purchases"') : ''}</div>
       </div>
     </div>` +
     `<div class="dashboard-grid">

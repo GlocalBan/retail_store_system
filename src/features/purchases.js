@@ -609,12 +609,19 @@ function b2bLifecycleSteps(po) {
     ['Hóa đơn', isCancelled ? '' : fullyReceived ? 'done' : hasGrn ? 'active' : ''],
     ['Công nợ', isCancelled ? '' : fullyReceived ? 'active' : ''],
   ];
-  return `<div class="b2b-stepper b2b-lifecycle" role="list" aria-label="Tiến độ vòng đời PO">${steps
-    .map(([label, state], idx) => `<div class="b2b-stepper-node ${state}" role="listitem">
-      <span class="b2b-stepper-dot">${state === 'done' ? '✓' : state === 'err' ? '!' : idx + 1}</span>
-      <span class="b2b-stepper-label">${e(label)}</span>
-    </div>`)
-    .join('')}</div>`;
+  const stateLabels = {
+    done: ' — Đã hoàn thành',
+    active: ' — Đang thực hiện',
+    err: ' — Đã từ chối / Có lỗi',
+  };
+  const currentStepIdx = steps.findIndex(([, state]) => state === 'active');
+  const doneSvg = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+  return `<ol class="b2b-stepper b2b-lifecycle" role="list" aria-label="Tiến độ vòng đời PO">${steps
+    .map(([label, state], idx) => `<li class="b2b-stepper-node${state ? ' ' + state : ''}"${idx === currentStepIdx ? ' aria-current="step"' : ''}>
+      <span class="b2b-stepper-dot" aria-hidden="true">${state === 'done' ? doneSvg : state === 'err' ? '!' : idx + 1}</span>
+      <span class="b2b-stepper-label">${e(label)}</span><span class="sr-only">${e(stateLabels[state] || ' — Chưa thực hiện')}</span>
+    </li>`)
+    .join('')}</ol>`;
 }
 
 function b2bConsoleView() {

@@ -27,7 +27,8 @@ function el(tag, value = '', attributes = {}) {
 
 function message(text, error = false) {
   feedback.textContent = text;
-  feedback.className = error ? 'error' : '';
+  feedback.className = error ? 'portal-feedback error' : 'portal-feedback';
+  feedback.setAttribute('role', error ? 'alert' : 'status');
 }
 
 function signedOut() {
@@ -57,19 +58,24 @@ function button(label, run) {
 
 function field(label, name, type = 'text', value = '', attributes = {}) {
   const node = el('label', label);
-  node.append(el('input', '', { name, type, value, ...attributes }));
+  node.append(el('input', '', { name, type, value, 'aria-label': label, ...attributes }));
   return node;
 }
 
-function table(head, rows) {
+function table(head, rows, numericCols = []) {
+  const numSet = new Set(numericCols);
   const box = el('div', '', { class: 'scroll' });
   const grid = el('table');
   const header = grid.createTHead().insertRow();
-  header.append(...head.map((title) => el('th', title, { scope: 'col' })));
+  header.append(...head.map((title, idx) => el('th', title, { scope: 'col', ...(numSet.has(idx) ? { class: 'num' } : {}) })));
   const body = grid.createTBody();
   for (const fields of rows) {
     const row = body.insertRow();
-    for (const value of fields) row.insertCell().append(value instanceof Node ? value : String(value ?? ''));
+    fields.forEach((value, idx) => {
+      const cell = row.insertCell();
+      if (numSet.has(idx)) cell.className = 'num';
+      cell.append(value instanceof Node ? value : String(value ?? ''));
+    });
   }
   box.append(grid);
   return box;
@@ -163,8 +169,30 @@ function invoiceForm(order, asn, save) {
 function setActiveNav(id) {
   for (const btnId of ['orders', 'outbox']) {
     const node = document.querySelector('#' + btnId);
-    if (node) node.classList.toggle('active', btnId === id);
+    if (node) {
+      const isCurrent = btnId === id;
+      node.classList.toggle('active', isCurrent);
+      node.setAttribute('aria-current', isCurrent ? 'page' : 'false');
+    }
   }
+}
+
+function checkIconSvg() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '12');
+  svg.setAttribute('height', '12');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '3');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', 'M20 6 9 17l-5-5');
+  svg.append(path);
+  return svg;
 }
 
 function portalEmpty(title, subtitle) {
@@ -174,20 +202,33 @@ function portalEmpty(title, subtitle) {
   return wrap;
 }
 
+const stepperStateLabels = {
+  done: ' — Đã hoàn thành',
+  active: ' — Đang thực hiện',
+  err: ' — Đã từ chối / Có lỗi',
+};
+
 function orderStepper(item) {
-  const wrap = el('div', '', { class: 'portal-stepper', role: 'list', 'aria-label': 'Tiến độ xử lý đơn hàng' });
+  const wrap = el('ol', '', { class: 'portal-stepper', role: 'list', 'aria-label': 'Tiến độ xử lý đơn hàng' });
+  const isCancelled = item.status === 'CANCELLED';
   const hasAsn = (item.asns || []).length > 0;
   const hasInv = (item.asns || []).some((a) => Boolean(a.invoice));
   const agreed = item.status === 'AGREED' || hasAsn;
+  const awaitingConfirm = item.status === 'AWAITING_SUPPLIER' || item.status === 'AWAITING_ERP';
   const steps = [
-    ['Nhận PO', 'done'],
-    ['Xác nhận', agreed ? 'done' : item.status === 'AWAITING_SUPPLIER' ? 'active' : ''],
-    ['Giao hàng ASN', hasAsn ? 'done' : agreed ? 'active' : ''],
-    ['Hóa đơn & Đối chiếu', hasInv ? 'done' : hasAsn ? 'active' : ''],
+    ['Nhận PO', isCancelled ? 'err' : 'done'],
+    ['Xác nhận', isCancelled ? 'err' : agreed ? 'done' : awaitingConfirm ? 'active' : ''],
+    ['Giao hàng ASN', isCancelled ? '' : hasAsn ? 'done' : agreed ? 'active' : ''],
+    ['Hóa đơn & Đối chiếu', isCancelled ? '' : hasInv ? 'done' : hasAsn ? 'active' : ''],
   ];
   steps.forEach(([label, state], idx) => {
-    const node = el('div', '', { class: 'portal-step ' + state, role: 'listitem' });
-    node.append(el('span', state === 'done' ? '✓' : String(idx + 1), { class: 'step-dot' }), el('span', label));
+    const attrs = { class: state ? 'portal-step ' + state : 'portal-step' };
+    if (state === 'active') attrs['aria-current'] = 'step';
+    const node = el('li', '', attrs);
+    const dot = el('span', state === 'done' ? '' : state === 'err' ? '!' : String(idx + 1), { class: 'step-dot', 'aria-hidden': 'true' });
+    if (state === 'done') dot.append(checkIconSvg());
+    const statusText = stepperStateLabels[state] || ' — Chưa thực hiện';
+    node.append(dot, el('span', label), el('span', statusText, { class: 'sr-only' }));
     wrap.append(node);
   });
   return wrap;
@@ -218,9 +259,11 @@ async function orderList() {
     head,
     kpis,
     items.length
-      ? table(['Chi nhánh', 'Mã PO', 'Phiên bản', 'Trạng thái'], items.map((order) => [
-          order.branchId, button(order.purchaseId, () => orderDetail(order)), el('span', 'v' + order.revision, { class: 'num' }), statusPill(order.status),
-        ]))
+      ? table(['Chi nhánh', 'Mã PO', 'Phiên bản', 'Trạng thái'], items.map((order) => {
+          const poBtn = button(order.purchaseId, () => orderDetail(order));
+          poBtn.className = 'po-link-btn';
+          return [order.branchId, poBtn, 'v' + order.revision, statusPill(order.status)];
+        }), [2])
       : portalEmpty('Chưa nhận đơn đặt hàng nào', 'Các đơn PO từ hệ thống RetailFlow ERP sẽ xuất hiện tại đây.'),
   );
 }
@@ -243,16 +286,24 @@ async function orderDetail(order) {
   actWrap.append(statusPill(item.status), backBtn);
   head.append(titleWrap, actWrap);
   const refBtn = button('Làm mới PO', () => orderDetail(order));
-  refBtn.className = 'btn-secondary';
+  refBtn.className = 'btn-secondary portal-detail-refresh';
+  const orderTotal = item.items.reduce((sum, row) => sum + Number(row.qty || 0) * Number(row.unitCost || 0), 0);
+  const totalBar = el('div', '', { class: 'portal-order-total' });
+  totalBar.append(
+    el('span', 'Tổng giá trị đơn hàng (' + item.items.length + ' mặt hàng)'),
+    el('strong', amount.format(orderTotal) + ' ₫'),
+  );
   view.replaceChildren(
     head,
     refBtn,
     orderStepper(item),
-    table(['Sản phẩm', 'Số lượng', 'Đơn giá (₫)'], item.items.map((row) => [
+    table(['Sản phẩm', 'Số lượng', 'Đơn giá (₫)', 'Thành tiền (₫)'], item.items.map((row) => [
       row.productName || row.productId,
-      el('span', amount.format(row.qty), { class: 'num' }),
-      el('span', amount.format(row.unitCost) + ' ₫', { class: 'num' }),
-    ])),
+      amount.format(row.qty),
+      amount.format(row.unitCost) + ' ₫',
+      amount.format(Number(row.qty || 0) * Number(row.unitCost || 0)) + ' ₫',
+    ]), [1, 2, 3]),
+    totalBar,
   );
   if (item.status === 'AWAITING_SUPPLIER') {
     for (const [action, label] of [['ACCEPT', 'Xác nhận giao đủ'], ['COUNTER', 'Đề xuất lại'], ['REJECT', 'Từ chối PO']]) {
@@ -261,19 +312,34 @@ async function orderDetail(order) {
   }
   if (item.status === 'AGREED') view.append(asnForm(item, save));
   for (const asn of item.asns) {
-    view.append(el('h3', 'ASN ' + asn.asnNo), el('p', [asn.carrierName, asn.trackingNo, asn.expectedArrivalDate,
-      asn.receipt?.receiptId || 'Chờ nhận hàng', asn.invoice?.invoiceNo || 'Chờ hóa đơn'].join(' · ')));
-    if (!asn.invoice) view.append(invoiceForm(item, asn, save));
+    const card = el('article', '', { class: 'portal-card' });
+    const cardHead = el('div', '', { class: 'portal-card-head' });
+    const badges = el('div', '', { class: 'replay-inline' });
+    badges.append(
+      el('span', asn.receipt?.receiptId || 'Chờ nhận hàng', { class: 'badge ' + (asn.receipt?.receiptId ? 'green' : 'yellow') }),
+      el('span', asn.invoice?.invoiceNo || 'Chờ hóa đơn', { class: 'badge ' + (asn.invoice?.invoiceNo ? 'green' : 'blue') }),
+    );
+    cardHead.append(el('h3', 'ASN ' + asn.asnNo), badges);
+    const meta = el('p', [asn.carrierName, asn.trackingNo, asn.expectedArrivalDate].filter(Boolean).join(' · '), { class: 'portal-card-meta' });
+    card.append(cardHead, meta);
+    if (!asn.invoice) card.append(invoiceForm(item, asn, save));
+    view.append(card);
   }
   for (const claim of item.claims) {
-    view.append(el('h3', 'Debit note · ' + amount.format(claim.amount) + ' ₫'), el('p', claim.reason));
-    if (claim.resolution) view.append(el('p', labels[claim.resolution.action]));
-    else {
-      view.append(formPanel('Chấp nhận credit', [field('Mã credit note', 'ref', 'text', '', { required: '', minlength: 3 })],
+    const card = el('article', '', { class: 'portal-card' });
+    const cardHead = el('div', '', { class: 'portal-card-head' });
+    cardHead.append(
+      el('h3', 'Debit note · ' + amount.format(claim.amount) + ' ₫'),
+      claim.resolution ? statusPill(claim.resolution.action) : el('span', 'Chờ phản hồi', { class: 'badge yellow' }),
+    );
+    card.append(cardHead, el('p', claim.reason, { class: 'muted' }));
+    if (!claim.resolution) {
+      card.append(formPanel('Chấp nhận credit', [field('Mã credit note', 'ref', 'text', '', { required: '', minlength: 3 })],
         (data) => save('claims', { debitNoteId: claim.debitNoteId, action: 'ACCEPT_CREDIT', creditRef: data.get('ref') })),
       formPanel('Tranh chấp', [field('Lý do', 'reason', 'text', '', { required: '', minlength: 3 })],
         (data) => save('claims', { debitNoteId: claim.debitNoteId, action: 'DISPUTE_CLAIM', reason: data.get('reason') })));
     }
+    view.append(card);
   }
 }
 
@@ -322,7 +388,9 @@ async function outbox() {
   head.append(el('h2', 'Theo dõi đồng bộ & DLQ'), refBtn);
   view.replaceChildren(head, kpis, items.length ?
     table(['Mã liên kết', 'Sự kiện', 'Lần gửi', 'Trạng thái', 'Thao tác'], items.map((row) => [
-      row.correlationId, row.eventType, row.attempts,
+      el('code', row.correlationId, { class: 'portal-code-pill' }),
+      el('span', row.eventType, { class: 'portal-code-pill' }),
+      String(row.attempts),
       (() => {
         const wrap = el('div');
         wrap.append(statusPill(row.status));
@@ -330,7 +398,7 @@ async function outbox() {
         return wrap;
       })(),
       replayCell(row),
-    ])) : portalEmpty('Hàng đợi đồng bộ sạch', 'Chưa phát sinh sự kiện gửi đi hoặc lỗi cần xử lý.'));
+    ]), [2]) : portalEmpty('Hàng đợi đồng bộ sạch', 'Chưa phát sinh sự kiện gửi đi hoặc lỗi cần xử lý.'));
 }
 
 login.addEventListener('submit', async (event) => {
