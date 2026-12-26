@@ -420,6 +420,9 @@ jobs:
           RELEASE_SHA: ${{ inputs.release_sha }}
           KEEP_STABLE_RELEASES: '3'
           PROTECT_MAJOR_ZERO_RELEASES: 'true'
+          REQUIRE_PUBLISHED_RELEASE: 'true'
+          RELEASE_CONFIRM_MAX_ATTEMPTS: '6'
+          RELEASE_CONFIRM_DELAY_MS: '2000'
         run: |
           if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo 'KEPT: not a stable version'
